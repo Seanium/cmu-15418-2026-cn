@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 20：硬件内存一致性模型——SC、TSO、PSO 与 Relaxed 内存序 · 交互精学版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="Store Buffer 导致的写-读重排、SC-for-DRF 契约、x86 TSO 与 ARM 内存屏障" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../20_consistency/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link active" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 20 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 20：硬件内存一致性模型——SC、TSO、PSO 与 Relaxed 内存序</h1>
+        <p class="chapter-subtitle">Store Buffer 导致的写-读重排、SC-for-DRF 契约、x86 TSO 与 ARM 内存屏障</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../20_consistency/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在并行计算机体系结构栈中，<strong>缓存一致性（Cache Coherence，L10–L12）</strong> 与 <strong>内存一致性模型（Memory Consistency Model，本讲 L20）</strong> 共同构成了共享内存正确性的基石。即便硬件完美实现了 MESI 或目录式缓存一致性协议，现代乱序多核处理器依然会打破程序员直觉中的“全局串行交错”语义。本精学指南从微架构数据通路（Store Buffer、Coalescing Write Buffer、Invalidation Queue、ROB）出发，构建完整的四类重排矩阵，逐周期推演三大经典 Litmus Test（<code>SB</code>、<code>MP</code>、<code>IRIW</code>），并打通从 <strong>SC-for-DRF 理论</strong> 到 <strong>C++11 内存序在 x86-64 / ARMv8 汇编映射</strong> 的底层全链路。</p>
+<h2 id="体系结构定位coherence-与-consistency-的本质边界">体系结构定位：Coherence 与 Consistency 的本质边界</h2>
+<p>学习内存一致性模型的第一道门槛，是彻底厘清它与缓存一致性（Cache Coherence）之间的正交边界：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">维度</th>
+<th style="text-align:left">缓存一致性（Cache Coherence）</th>
+<th style="text-align:left">内存一致性模型（Memory Consistency Model）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>作用域</strong></td>
+<td style="text-align:left"><strong>单一内存地址（同一缓存块）</strong> 的读写顺序</td>
+<td style="text-align:left"><strong>多个不同内存地址（跨缓存块）</strong> 之间的访存全局可见顺序</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>核心不变量</strong></td>
+<td style="text-align:left">SWMR（单写多读）与数据值传播不变量：所有核对同一地址的写序达成一致</td>
+<td style="text-align:left">定义各核内部程序序（<code>po</code>）在跨核观测中哪些必须保留、哪些允许重排</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>硬件实现层次</strong></td>
+<td style="text-align:left">缓存控制器状态机（MSI/MESI/MOESI）、监听总线或目录控制器</td>
+<td style="text-align:left">核内流水线（ROB、LSQ）、Store Buffer、Invalidation Queue、互连排序规则</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>软件可见契约</strong></td>
+<td style="text-align:left">对程序员几乎完全透明（仅影响伪共享等性能指标）</td>
+<td style="text-align:left"><strong>直接暴露为 ISA 与编程语言内存模型契约</strong>，决定锁、无锁结构与并发程序正确性</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>核心工程洞察：MESI 完美运行 $\neq$ 顺序一致性（SC）</strong>
+缓存一致性仅确保“对地址 <code>X</code> 的所有写入存在唯一全局顺序”且“对地址 <code>Y</code> 的所有写入存在唯一全局顺序”；但它<strong>完全不约束</strong>核 0 对 <code>X</code> 的写入与随后对 <code>Y</code> 的读取（或对 <code>Y</code> 的写入）之间的相对先后关系。核内的 <strong>Store Buffer</strong> 与 <strong>Invalidation Queue</strong> 位于核心流水线与 L1 缓存控制器之间，处于 MESI 一致性域的“外侧”，正是跨地址重排的直接硬件源头。</p>
+</div>
+<h2 id="硬件微架构根源store-buffer-与-invalidation-queue-通路图解">硬件微架构根源：Store Buffer 与 Invalidation Queue 通路图解</h2>
+<p>现代超标量乱序处理器为了隐藏数十至数百周期的访存延迟，在核内执行引擎与 MESI 缓存子系统之间插入了两级关键的异步解耦队列：<strong>写缓冲（Store Buffer）</strong> 与 <strong>失效队列（Invalidation Queue）</strong>。下图展示了双核处理器中这两类硬件队列与 L1 缓存的完整微架构连接关系：</p>
+<pre><code class="hljs language-text">+--------------------------------------+          +--------------------------------------+
+|                Core 0                |          |                Core 1                |
+|  +--------------------------------+  |          |  +--------------------------------+  |
+|  |   OoO Execution Engine &amp; ROB   |  |          |  |   OoO Execution Engine &amp; ROB   |  |
+|  | (Speculative Load / Load Queue)|  |          |  | (Speculative Load / Load Queue)|  |
+|  +---------------+----------------+  |          |  +---------------+----------------+  |
+|        | Load    | Store    ^        |          |        | Load    | Store    ^        |
+|        |         v          |Bypass  |          |        |         v          |Bypass  |
+|        |  +--------------+  |(Fwd)   |          |        |  +--------------+  |(Fwd)   |
+|        |  | Store Buffer |--+        |          |        |  | Store Buffer |--+        |
+|        |  | (FIFO or OOO)|           |          |        |  | (FIFO or OOO)|           |
+|        |  +------+-------+           |          |        |  +------+-------+           |
+|        v         | Drain (on M state)|          |        v         | Drain (on M state)|
+|  +---------------+----------------+  |          |  +---------------+----------------+  |
+|  |       L1 Data Cache (MESI)     |  |          |  |       L1 Data Cache (MESI)     |  |
+|  +-------+----------------+-------+  |          |  +-------+----------------+-------+  |
+|          |                ^          |          |          |                ^          |
+|          | BusRd /        | Apply    |          |          | BusRd /        | Apply    |
+|          | BusRdX         | Inv      |          |          | BusRdX         | Inv      |
+|          |         +------+-------+  |          |          |         +------+-------+  |
+|          |         | Invalidation |  |          |          |         | Invalidation |  |
+|          |         |    Queue     |  |          |          |         |    Queue     |  |
+|          |         +------+-------+  |          |          |         +------+-------+  |
++----------+----------------+----------+          +----------+----------------+----------+
+           |                ^                                |                ^
+===========+================+================================+================+===========
+                        Coherent Interconnect / Snoop Bus / Directory
+                                             |
+                                    +--------+--------+
+                                    | Shared LLC/DRAM |
+                                    +-----------------+
+</code></pre>
+<p>结合该硬件通路，可以精确追溯导致四类跨地址重排的微架构根因：</p>
+<ol>
+<li><strong>Store Buffer 引发 <code>W → R</code> 重排</strong>：当 Core 0 执行 <code>Store X = 1</code> 时，若 <code>X</code> 在本地 L1 中处于 <code>S</code> 或 <code>I</code> 状态，Core 0 需向总线发送 <code>BusRdX</code> / <code>BusUpgr</code> 获取独占权（<code>M</code> 状态）。为避免流水线停顿数十周期，Core 0 将 <code>(X, 1)</code> 写入 <strong>Store Buffer</strong> 即宣告该指令退休，紧接着发出的 <code>Load Y</code> 直接绕过 Store Buffer 命中本地 L1（返回旧值 <code>Y</code>）。于是，<strong><code>Load Y</code> 的全局生效点早于 <code>Store X</code> 刷入 L1 的序列化点</strong>。</li>
+<li><strong>Store-to-Load Forwarding（本地写缓冲旁路）</strong>：如果 Core 0 在 <code>Store X = 1</code> 之后紧接着读取<strong>同一个地址</strong> <code>Load X</code>，硬件通过 CAM（内容寻址存储器）检索 Store Buffer 并将 <code>1</code> 直接前递给 Load，从而维护单核程序序语义；但此时其他核仍无法观测到 <code>X = 1</code>。</li>
+<li><strong>Coalescing / OOO Write Buffer 引发 <code>W → W</code> 重排</strong>：如果 Store Buffer 不是严格 FIFO 排空，而是允许对不同缓存行的写操作按缓存命中情况乱序提交或写合并（例如 <code>X</code> 未命中 L1 仍在等 <code>BusRdX</code>，而随后的 <code>Store Ready = 1</code> 恰好在 L1 处于 <code>M</code> 状态直接写入），就会导致 <code>Ready = 1</code> 先于 <code>X = 1</code> 对其他核可见。</li>
+<li><strong>Invalidation Queue 引发 <code>R → R</code> 重排</strong>：当 Core 1 收到来自 Core 0 的 <code>Invalidate(A)</code> 消息时，为了立即回复 <code>Invalidate Ack</code>（不阻塞 Core 0 的写完成），Core 1 将失效请求先压入 <strong>Invalidation Queue</strong>，而 L1 中 <code>A</code> 的缓存行暂时仍标记为有效（<code>S</code>）。若 Core 1 此时先读到新的 <code>Ready = 1</code>（通过 <code>BusRd</code>），随后读取 <code>A</code> 时直接命中尚未被失效队列清理的 L1 陈旧副本，就会出现 <code>R → R</code> 逻辑重排。</li>
+<li><strong>乱序推测加载与非阻塞缓存引发 <code>R → R</code> 与 <code>R → W</code> 重排</strong>：在乱序处理器 ROB 中，若较早的 <code>Load Ready</code> 发生 L1 缺失，后续无依赖的 <code>Load A</code> 可能提前推测命中 L1 绑定旧值；同理，若较早的 <code>Load</code> 阻塞而较晚的 <code>Store</code> 提前提交至外部可见层（在弱序架构中无严格控制依赖约束时），即构成 <code>R → W</code> 重排。</li>
+</ol>
+<p>官方课件 Slide 14 用可视化方式展示了这种核内乱序窗口在跨线程观测下呈现的效果——在无内存屏障约束时，各线程发射窗口内的独立访存事件在全局序列化时间轴上的落点顺序可被硬件任意交错：</p>
+<figure class="book-figure"><img src="../../assets/images/20_consistency_s14.png" alt="Slide 14：各线程乱序执行窗口与缓冲机制导致跨线程观测到的访存全局生效顺序发生任意交错" loading="lazy" /><figcaption>Slide 14：各线程乱序执行窗口与缓冲机制导致跨线程观测到的访存全局生效顺序发生任意交错</figcaption></figure>
+<h2 id="内存一致性模型谱系完整四类重排矩阵">内存一致性模型谱系：完整四类重排矩阵</h2>
+<p>以 Lamport（1979）的<strong>顺序一致性（SC）</strong>为基准锚点，不同硬件体系结构选择性地放宽了 <code>W→R</code>、<code>W→W</code>、<code>R→R</code>、<code>R→W</code> 四类程序序约束，以及 <strong>Store-Buffer Forwarding</strong> 与 <strong>Write Atomicity（写原子性 / 多副本原子性）</strong> 特性。</p>
+<figure class="book-figure"><img src="../../assets/images/20_consistency_s19.png" alt="Slide 19：Lamport 顺序一致性（SC）单端口全局序列化抽象——任意时刻全局仅存在唯一的线性访存全序" loading="lazy" /><figcaption>Slide 19：Lamport 顺序一致性（SC）单端口全局序列化抽象——任意时刻全局仅存在唯一的线性访存全序</figcaption></figure>
+<p>下表汇总了四大主流内存一致性模型的核心约束矩阵（其中 <strong>禁止</strong> 表示硬件严格保证程序序不可违背；<strong>允许</strong> 表示在无显式屏障时硬件可重排）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">访存序 / 微架构特性</th>
+<th style="text-align:center">SC（顺序一致性）</th>
+<th style="text-align:center">TSO（x86-64 / SPARC TSO）</th>
+<th style="text-align:center">PSO（SPARC PSO）</th>
+<th style="text-align:center">Relaxed（ARMv8 / IBM POWER）</th>
+<th style="text-align:left">对应微架构诱因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>W → R</code>（写后读，不同地址）</strong></td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:left">每核私有 Store Buffer 延迟写刷出，后续 Load 绕过直读 L1</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>W → W</code>（写后写，不同地址）</strong></td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:left">合并/乱序写缓冲（Coalescing / OOO Write Buffer）或分布式多路径互连</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>R → R</code>（读后读，不同地址）</strong></td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:left">乱序推测 Load、非阻塞缓存乱序返回、Invalidation Queue 延迟生效</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>R → W</code>（读后写，不同地址）</strong></td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center">禁止</td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:left">较早 Load 缺失阻塞时，无依赖的后续 Store 提前对外提交</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Store-Buffer Forwarding（读自己写）</strong></td>
+<td style="text-align:center">不适用（无缓冲）</td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:center"><strong>允许</strong></td>
+<td style="text-align:left">Load 命中本核尚未刷入 L1 的 Store Buffer 条目（维护单核语义，破坏严格写原子性）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Write Atomicity（多副本原子性）</strong></td>
+<td style="text-align:center"><strong>强多副本原子</strong></td>
+<td style="text-align:center"><strong>其他多副本原子（Other-MCA）</strong></td>
+<td style="text-align:center"><strong>其他多副本原子（Other-MCA）</strong></td>
+<td style="text-align:center"><strong>ARMv8.2+：Other-MCA；IBM POWER / 旧版 ARMv7：非多副本原子</strong></td>
+<td style="text-align:left">写操作是否必须经由全局统一序列化点后，才能对除写者外的任意其他核可见</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>关键术语辨析：Other-Multi-Copy Atomicity（其他多副本原子性）</strong>
+严格的 Multi-Copy Atomicity（MCA）要求一次写入必须在同一逻辑瞬间对<strong>包括写者自身在内的所有核心</strong>同时可见——但只要存在 Store-Buffer Forwarding，写者核心总能比其他核心更早读到自己的写值，因此几乎所有现代 CPU（包括 x86-64 与 ARMv8）都不满足严格 MCA。取而代之的是 <strong>Other-Multi-Copy Atomicity（Other-MCA）</strong>：允许写者通过本地 Store Buffer 提前读到自己写的值，但一旦该写入对<strong>任何一个其他核心</strong>可见，就必须逻辑上对<strong>所有其他核心</strong>同时可见（即不会出现核心 2 看到写值而核心 3 仍看到旧值的传递分裂）。</p>
+</div>
+<h2 id="三大经典-litmus-test-逐周期硬件微架构推演">三大经典 Litmus Test 逐周期硬件微架构推演</h2>
+<p>Litmus Test（石蕊测试）是检验内存一致性模型强弱的最小多线程程序片段。下面我们通过微架构状态表，逐周期推演 <strong>Dekker / Store Buffering（<code>SB</code>）</strong>、<strong>Message Passing（<code>MP</code>）</strong> 与 <strong>Independent Reads of Independent Writes（<code>IRIW</code>）</strong>。</p>
+<h3 id="案例一dekker-store-bufferingsb对应-slide-21">案例一：Dekker / Store Buffering（<code>SB</code>，对应 Slide 21）</h3>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 初始状态：want[0] = 0, want[1] = 0（位于不同缓存行）</span>
+<span class="hljs-comment">// Core 0                          // Core 1</span>
+want[<span class="hljs-number">0</span>] = <span class="hljs-number">1</span>;   <span class="hljs-comment">// (a) Store X      want[1] = 1;   // (c) Store Y</span>
+x = want[<span class="hljs-number">1</span>];   <span class="hljs-comment">// (b) Load  Y      y = want[0];   // (d) Load  X</span>
+<span class="hljs-comment">// 异常结果观测目标：x == 0 &amp;&amp; y == 0</span>
+</code></pre>
+<ul>
+<li><strong>SC 判定</strong>：<strong>禁止</strong>。若 <code>x == 0</code>，则必有 $b \to c$；结合程序序 $a \to b$ 与 $c \to d$，导出全局全序 $a \to b \to c \to d$，因此 $d$ 必读到 <code>want[0] == 1</code>，与 <code>y == 0</code> 矛盾。</li>
+<li><strong>x86-64 TSO 判定</strong>：<strong>允许（且在真实 Intel/AMD CPU 上极易复现）</strong>。</li>
+</ul>
+<p><strong>逐周期微架构推演（假设初始时 <code>want[0]</code> 与 <code>want[1]</code> 均以 <code>S</code> 状态同时驻留在 Core 0 和 Core 1 的 L1 缓存中）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">时钟周期</th>
+<th style="text-align:left">Core 0 流水线与 Store Buffer / L1</th>
+<th style="text-align:left">Core 1 流水线与 Store Buffer / L1</th>
+<th style="text-align:left">总线 / 全局视角</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong>T1</strong></td>
+<td style="text-align:left">执行 <code>(a) want[0] = 1</code>；L1 中 <code>want[0]</code> 为 <code>S</code> 态（无写权限），将 <code>(want[0], 1)</code> 压入 <strong>SB0</strong>，向总线发出 <code>BusUpgr(want[0])</code></td>
+<td style="text-align:left">执行 <code>(c) want[1] = 1</code>；L1 中 <code>want[1]</code> 为 <code>S</code> 态，将 <code>(want[1], 1)</code> 压入 <strong>SB1</strong>，向总线发出 <code>BusUpgr(want[1])</code></td>
+<td style="text-align:left">两条升级请求正在仲裁与传输中</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>T2</strong></td>
+<td style="text-align:left">乱序/非阻塞执行 <code>(b) x = want[1]</code>；检查 <strong>SB0</strong> 无 <code>want[1]</code> 匹配 $\to$ <strong>绕过 SB0 直接读 L1</strong>，命中 <code>S</code> 态旧值 <strong><code>x = 0</code></strong>！</td>
+<td style="text-align:left">乱序/非阻塞执行 <code>(d) y = want[0]</code>；检查 <strong>SB1</strong> 无 <code>want[0]</code> 匹配 $\to$ <strong>绕过 SB1 直接读 L1</strong>，命中 <code>S</code> 态旧值 <strong><code>y = 0</code></strong>！</td>
+<td style="text-align:left">此时两核的 <code>Load</code> 均已完成绑定</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>T3</strong></td>
+<td style="text-align:left">收到 Core 1 的 <code>BusUpgr(want[1])</code>，将 L1 中 <code>want[1]</code> 置为 <code>I</code>；同时获得 <code>want[0]</code> 的 <code>M</code> 权，<strong>SB0</strong> 刷出 <code>want[0] = 1</code> 至 L1</td>
+<td style="text-align:left">收到 Core 0 的 <code>BusUpgr(want[0])</code>，将 L1 中 <code>want[0]</code> 置为 <code>I</code>；同时获得 <code>want[1]</code> 的 <code>M</code> 权，<strong>SB1</strong> 刷出 <code>want[1] = 1</code> 至 L1</td>
+<td style="text-align:left">全局内存最终 <code>want[0]=1, want[1]=1</code>，但寄存器结果已定格为 <strong><code>(x=0, y=0)</code></strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>硬件修复机理</strong>：在 Core 0 的 <code>(a)</code> 与 <code>(b)</code> 之间、以及 Core 1 的 <code>(c)</code> 与 <code>(d)</code> 之间均插入 <code>MFENCE</code>（或将 <code>(a)</code>、<code>(c)</code> 改为隐含 <code>LOCK</code> 前缀的 <code>XCHG</code>）。当执行 <code>MFENCE</code> 时，流水线停顿并强制等待 <strong>SB0 排空</strong>（即获得 <code>M</code> 态并将 <code>want[0] = 1</code> 提交到 L1，且对方 L1 的旧副本已被失效）之后，才允许发射 <code>(b) x = want[1]</code>，从而彻底消除 <code>(0, 0)</code>。</p>
+<hr>
+<h3 id="案例二message-passingmp对应-slide-20-amp-36">案例二：Message Passing（<code>MP</code>，对应 Slide 20 &amp; 36）</h3>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 初始状态：A = 0, Ready = 0（位于不同缓存行）</span>
+<span class="hljs-comment">// Core 0（生产者）                 // Core 1（消费者）</span>
+A = <span class="hljs-number">1</span>;         <span class="hljs-comment">// (a) Store A      x = Ready;     // (c) Load Ready</span>
+Ready = <span class="hljs-number">1</span>;     <span class="hljs-comment">// (b) Store Ready  y = A;         // (d) Load A</span>
+<span class="hljs-comment">// 异常结果观测目标：x == 1 &amp;&amp; y == 0</span>
+</code></pre>
+<ul>
+<li><strong>SC 判定</strong>：<strong>禁止</strong>（$a \to b \to c \to d$ 与 $y=0 \implies d \to a$ 矛盾）。</li>
+<li><strong>x86-64 TSO 判定</strong>：<strong>禁止！</strong> 这是一个高频易错点：x86 TSO 的 Store Buffer 严格按 <strong>FIFO 顺序排空</strong>（维持 <code>W→W</code>），且核心不延迟应用失效或硬件维护 <code>R→R</code> 序（若推测 Load 在提交前收到针对该缓存行的失效消息，ROB 会触发 Memory Ordering Machine Clear 冲刷重执行）。因此 <code>MP</code> 在 x86-64 上不会出现 <code>(1, 0)</code>（前提是编译器未对代码重排！）。</li>
+<li><strong>PSO / ARM / Weak Relaxed 判定</strong>：<strong>允许</strong>，且存在<strong>两条完全独立的硬件故障路径</strong>均可单独制造出 <code>(x=1, y=0)</code>：</li>
+</ul>
+<h4>路径 A：发送端 <code>W → W</code> 重排（PSO 合并/乱序写缓冲）</h4>
+<p>假设初始时 Core 0 的 L1 独占 <code>Ready</code>（<code>M</code> 态），但缺失 <code>A</code>（<code>I</code> 态，位于 Core 1 的 L1 中处于 <code>S</code> 或 <code>M</code> 态）：</p>
+<ol>
+<li><strong>T1</strong>：Core 0 执行 <code>(a) A = 1</code>，未命中 L1，将 <code>(A, 1)</code> 暂存写缓冲并发出 <code>BusRdX(A)</code>。</li>
+<li><strong>T2</strong>：Core 0 执行 <code>(b) Ready = 1</code>，直接命中本地 L1 的 <code>M</code> 态！在 PSO/ARM 允许 <code>W→W</code> 重排的写缓冲下，<code>Ready = 1</code> 立刻提交至 L1 并可被总线嗅探。</li>
+<li><strong>T3</strong>：Core 1 执行 <code>(c) x = Ready</code>，经总线 <code>BusRd(Ready)</code> 从 Core 0 的 L1 读到 <strong><code>x = 1</code></strong>。</li>
+<li><strong>T4</strong>：Core 1 执行 <code>(d) y = A</code>，由于 Core 0 的 <code>BusRdX(A)</code> 尚未完成仲裁或仍在互连中，Core 1 直接命中本地 L1 旧副本，读到 <strong><code>y = 0</code></strong>！</li>
+</ol>
+<h4>路径 B：接收端 <code>R → R</code> 重排（Invalidation Queue 延迟生效，即便发送端严格有序！）</h4>
+<p>假设 Core 0 严格按序完成了 <code>A = 1</code> 和 <code>Ready = 1</code>，但 Core 1 配备了 Invalidation Queue，且初始时 Core 1 的 L1 持有 <code>A = 0</code>（<code>S</code> 态）、未缓存 <code>Ready</code>（<code>I</code> 态）：</p>
+<ol>
+<li><strong>T1</strong>：Core 0 写入 <code>A = 1</code>，向 Core 1 发送 <code>Invalidate(A)</code>；Core 1 立即回复 <code>Ack</code>，但仅将 <code>Invalidate(A)</code> 压入 <strong>Invalidation Queue（IQ1）</strong>，尚未真正擦除 L1 中的 <code>A = 0</code>。</li>
+<li><strong>T2</strong>：Core 0 收到 <code>Ack</code> 后确认 <code>A = 1</code> 已完成，接着写入 <code>Ready = 1</code>（提交到 Core 0 的 L1）。</li>
+<li><strong>T3</strong>：Core 1 执行 <code>(c) x = Ready</code>，L1 缺失，发起 <code>BusRd(Ready)</code> 从 Core 0 取得最新值 <strong><code>x = 1</code></strong>。</li>
+<li><strong>T4</strong>：Core 1 紧接着执行 <code>(d) y = A</code>，直接命中本地 L1 中尚未被 <strong>IQ1</strong> 清理的 <code>S</code> 态缓存行，读出陈旧值 <strong><code>y = 0</code></strong>！</li>
+</ol>
+<div class="callout"><p><strong>双侧屏障配对定律（为什么 Slide 36 必须在 <code>[2]</code> 和 <code>[5]</code> 同时加屏障）</strong></p>
+<ul>
+<li>仅在发送端 <code>[2]</code> 插入写屏障（如 ARM <code>DMB ISHST</code> / <code>STLR</code>），只能堵死<strong>路径 A</strong>（强制写缓冲按序刷出 <code>A=1</code> 后再写 <code>Ready=1</code>），完全无法阻止接收端 <strong>IQ1</strong> 或乱序推测加载触发<strong>路径 B</strong>；</li>
+<li>仅在接收端 <code>[5]</code> 插入读屏障（如 ARM <code>DMB ISHLD</code> / <code>LDAR</code>），只能堵死<strong>路径 B</strong>（强制排空 IQ1 后再执行 <code>Load A</code>），无法阻止发送端触发<strong>路径 A</strong>；</li>
+<li>唯有<strong>生产者 Release（<code>[2]</code>）与消费者 Acquire（<code>[5]</code>）成对配合</strong>，才能建立跨核 <code>synchronizes-with</code> 关系，彻底封杀 <code>(1, 0)</code>！</li>
+</ul>
+</div>
+<hr>
+<h3 id="案例三iriwindependent-reads-of-independent-writes独立写与独立读">案例三：IRIW（Independent Reads of Independent Writes，独立写与独立读）</h3>
+<p><code>IRIW</code> 是检验体系结构是否满足<strong>多副本原子性（Other-Multi-Copy Atomicity）</strong>的黄金标准测试，涉及 4 个核心与 2 个独立共享变量：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 初始状态：X = 0, Y = 0</span>
+<span class="hljs-comment">// Core 0        // Core 1        // Core 2              // Core 3</span>
+X = <span class="hljs-number">1</span>;           Y = <span class="hljs-number">1</span>;           r0 = X;   <span class="hljs-comment">// (c)       r2 = Y;   // (e)</span>
+                                  r1 = Y;   <span class="hljs-comment">// (d)       r3 = X;   // (f)</span>
+<span class="hljs-comment">// 异常结果观测目标：r0 == 1 &amp;&amp; r1 == 0 &amp;&amp; r2 == 1 &amp;&amp; r3 == 0</span>
+</code></pre>
+<ul>
+<li><strong>直觉含义</strong>：Core 2 观测到“先发生 <code>X = 1</code>，后发生 <code>Y = 1</code>”（<code>r0=1, r1=0</code>）；而与此同时，Core 3 观测到“先发生 <code>Y = 1</code>，后发生 <code>X = 1</code>”（<code>r2=1, r3=0</code>）。两个独立的写操作在不同观察者眼中呈现出<strong>相互矛盾的全局先后顺序</strong>。</li>
+<li><strong>SC 与 x86-64 TSO 判定</strong>：<strong>禁止！</strong>
+<ul>
+<li>证明：在 Other-MCA 系统中，<code>X = 1</code> 存在唯一的全局对外可见时刻 $t_X$，<code>Y = 1</code> 存在唯一的全局对外可见时刻 $t_Y$。若无 <code>R→R</code> 重排（TSO 禁止 <code>R→R</code>），则 <code>r0=1, r1=0</code> 严格推出 $t_X < t_Y$；而 <code>r2=1, r3=0</code> 严格推出 $t_Y < t_X$，构成矛盾！</li>
+</ul>
+</li>
+<li><strong>非多副本原子架构（如 IBM POWER、早期 ARMv7）判定</strong>：<strong>允许——即便 Core 2 与 Core 3 内部完全没有发生 <code>R→R</code> 指令重排！</strong>
+<ul>
+<li><strong>微架构成因</strong>：假设 Core 0 与 Core 2 共享同一个物理核心的 SMT 写缓冲（或位于同一多芯片 Socket / 共享 L2 节点内），Core 1 与 Core 3 位于另一个 Socket 内。Core 0 写入 <code>X = 1</code> 后，该值先通过近端共享缓冲/节点对 Core 2 可见（<code>r0 = 1</code>），但尚未跨片间互连传播到远端 Socket 的 Core 3（导致 Core 3 读到 <code>r3 = 0</code>）；对称地，Core 1 的 <code>Y = 1</code> 先对同节点的 Core 3 可见（<code>r2 = 1</code>），尚未传播到 Core 2（导致 <code>r1 = 0</code>）。</li>
+</ul>
+</li>
+<li><strong>架构演进差异</strong>：
+<ul>
+<li><strong>x86-64</strong>：原生禁止 IRIW（无需任何屏障）。</li>
+<li><strong>ARMv8.2+</strong>：架构规范正式收紧为 <strong>Other-Multi-Copy Atomic</strong>——只要在 Core 2 的 <code>(c)(d)</code> 之间与 Core 3 的 <code>(e)(f)</code> 之间保证 <code>R→R</code> 顺序（例如插入 <code>DMB ISHLD</code> 或使用地址依赖 / <code>LDAR</code>），即严格禁止 IRIW。</li>
+<li><strong>IBM POWER</strong>：属于非多副本原子模型，仅靠轻量级 <code>lwsync</code> 或读依赖<strong>不足以</strong>禁止 IRIW，必须使用重量级全局屏障 <code>sync</code>（<code>hwsync</code>）。</li>
+</ul>
+</li>
+</ul>
+<h2 id="弱序释放一致性与-sc-for-drf-契约">弱序、释放一致性与 SC-for-DRF 契约</h2>
+<p>在硬件层面，为了避免像 SC 那样将处理器利用率压低至 17%–42%（Gupta et al., ISCA '91），同时又让程序员免于在每一行普通代码上手动推理微架构重排，体系结构界与编程语言界确立了现代并发系统的基石契约——<strong>SC-for-DRF（Sequential Consistency for Data-Race-Free Programs，Adve &amp; Hill 1990）</strong>。</p>
+<h3 id="weak-orderingwo与-release-consistencyrc的演进">Weak Ordering（WO）与 Release Consistency（RC）的演进</h3>
+<figure class="book-figure"><img src="../../assets/images/20_consistency_s32.png" alt="Slide 32：弱序模型（WO）——在 SYNCH 边界之间释放全部单核重排优化，在 SYNCH 前后双向排空以保证合理同步程序的 SC 等价性" loading="lazy" /><figcaption>Slide 32：弱序模型（WO）——在 SYNCH 边界之间释放全部单核重排优化，在 SYNCH 前后双向排空以保证合理同步程序的 SC 等价性</figcaption></figure>
+<p>对比 Slide 32（WO）与 Slide 37（RC）的访存约束方向，可以用<strong>单向渗透屏障模型</strong>（工程界常称 <em>Roach Motel</em> 语义）精确刻画 Release Consistency 对 WO 的优化：</p>
+<pre><code class="hljs language-text">  [ 区段 1：临界区之前的访存 ]
+        |   (在 RC 下可向下移入临界区！)
+        v
+  ==== ACQUIRE (单向屏障：阻止下方访存上浮) ====
+        ^   (严禁越过 ACQUIRE 上移！)
+  [ 区段 2：临界区内部受保护的访存 ]
+        v   (严禁越过 RELEASE 下移！)
+  ==== RELEASE (单向屏障：阻止上方访存下沉) ====
+        ^   (在 RC 下可向上移入临界区！)
+        |
+  [ 区段 3：临界区之后的访存 ]
+</code></pre>
+<ul>
+<li><strong>为何允许区段 1 下移、区段 3 上移？</strong> 将原本位于临界区外的操作移入锁保护范围内，只会缩小外部并发窗口、<strong>增强</strong>互斥保护，绝不会引入原本不存在的数据竞争；</li>
+<li><strong>为何严禁区段 2 上浮或下沉？</strong> 若临界区内的共享数据读写逃逸到 <code>ACQUIRE</code> 之前或 <code>RELEASE</code> 之后，就会在未持有锁的状态下暴露给其他线程，直接酿成数据竞争！</li>
+</ul>
+<h3 id="内存屏障的真实微架构语义澄清">内存屏障的真实微架构语义澄清</h3>
+<figure class="book-figure"><img src="../../assets/images/20_consistency_s35.png" alt="Slide 35：MFENCE 并非数据广播推送指令，而是通过停顿本核流水线与排空队列，在全局事件流中建立跨核可观测的局部偏序" loading="lazy" /><figcaption>Slide 35：MFENCE 并非数据广播推送指令，而是通过停顿本核流水线与排空队列，在全局事件流中建立跨核可观测的局部偏序</figcaption></figure>
+<p>从硬件状态机视角解读 Slide 35 的核心结论：</p>
+<ul>
+<li>执行 <code>MFENCE</code> 的核心<strong>不会向其他核心发送任何“强制刷新数据包”</strong>；</li>
+<li><code>MFENCE</code> 所做的仅仅是<strong>本地化阻塞</strong>：挂起本核后续访存发射，直到本核 <strong>Store Buffer 全部排空到全局一致性域</strong>（获得对应缓存行 <code>M</code> 态并收到全部 <code>Invalidate Ack</code>）且本核所有在途 <code>Load</code> 均完成值绑定；</li>
+<li>由此在全局时间轴上强行构造出一道偏序切割线（Partial Order Cut）：本核屏障之前的所有访存操作 $O_{\text{pre}}$ 必然全局先于屏障之后的所有访存操作 $O_{\text{post}}$，记为 $O_{\text{pre}} \prec O_{\text{post}}$。</li>
+</ul>
+<h3 id="sc-for-drf-定理与-c11-内存序到-x86-64-armv8-的汇编映射">SC-for-DRF 定理与 C++11 内存序到 x86-64 / ARMv8 的汇编映射</h3>
+<p>C++11 / C11 与 Rust 内存模型将 <strong>Release Consistency（Acquire/Release）</strong> 与 <strong>SC-for-DRF</strong> 正式纳入语言规范，通过三个偏序关系定义跨线程可见性：</p>
+<ol>
+<li><strong>Sequenced-Before（<code>sb</code>）</strong>：同一线程内的程序求值顺序；</li>
+<li><strong>Synchronizes-With（<code>sw</code>）</strong>：若线程 A 对原子变量 <code>M</code> 执行 <code>store(v, memory_order_release)</code>，且线程 B 对同一个 <code>M</code> 执行 <code>load(memory_order_acquire)</code> 读到了值 <code>v</code>（或该 release 写所主导的 release sequence 中的值），则称 A 的 store 与 B 的 load 建立同步关系 $\text{Store}_A \xrightarrow{\text{sw}} \text{Load}_B$；</li>
+<li><strong>Happens-Before（<code>hb</code>）</strong>：<code>sb</code> 与 <code>sw</code> 的传递闭包：
+\[a \xrightarrow{\text{sb}} b \;\land\; b \xrightarrow{\text{sw}} c \;\land\; c \xrightarrow{\text{sb}} d \;\implies\; a \xrightarrow{\text{hb}} d\]</li>
+</ol>
+<p><strong>SC-for-DRF 定理</strong>：如果一个程序在顺序一致性（SC）语义下的所有可能执行路径中均不存在数据竞争（即任意两个不同线程的冲突非原子访存都已被 <code>hb</code> 偏序串联），那么该程序在遵循语言规范的任意弱序硬件平台上执行，其可观测行为<strong>严格等价于 SC 机器</strong>。</p>
+<h4>C++11 原子操作在 x86-64（TSO）与 ARMv8（AArch64）上的编译映射对照表</h4>
+<p>下表揭示了系统性能优化中最具实战价值的底层真相——<strong>为什么同样的 <code>acquire</code>/<code>release</code> 代码在 x86-64 上几乎“免费”，而在 ARMv8 上必须付出显式硬件排序指令代价</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">C++11 原子操作</th>
+<th style="text-align:left">语义约束</th>
+<th style="text-align:left">x86-64（TSO）汇编映射</th>
+<th style="text-align:left">ARMv8（AArch64）汇编映射</th>
+<th style="text-align:left">微架构开销深度解析</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>load(relaxed)</code></td>
+<td style="text-align:left">仅保证单地址原子性，无跨地址序</td>
+<td style="text-align:left"><code>MOV reg, [mem]</code></td>
+<td style="text-align:left"><code>LDR reg, [mem]</code></td>
+<td style="text-align:left">两端均无硬件屏障，仅保证对齐访存原子</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>store(relaxed)</code></td>
+<td style="text-align:left">仅保证单地址原子性，无跨地址序</td>
+<td style="text-align:left"><code>MOV [mem], reg</code></td>
+<td style="text-align:left"><code>STR reg, [mem]</code></td>
+<td style="text-align:left">允许写入 Store Buffer / 乱序写缓冲</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>load(acquire)</code></td>
+<td style="text-align:left">禁止后续 <code>R</code>/<code>W</code> 上浮越过此 Load（阻断 <code>R→R</code>, <code>R→W</code>）</td>
+<td style="text-align:left"><strong><code>MOV reg, [mem]</code></strong>（零额外硬件指令！）</td>
+<td style="text-align:left"><strong><code>LDAR reg, [mem]</code></strong>（或 <code>LDR + DMB ISHLD</code>）</td>
+<td style="text-align:left"><strong>x86 TSO 硬件天生禁止 <code>R→R</code> 与 <code>R→W</code></strong>，故仅需阻止编译器重排；ARMv8 需 <code>LDAR</code> 禁止后续访存提前</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>store(release)</code></td>
+<td style="text-align:left">禁止先前 <code>R</code>/<code>W</code> 下沉越过此 Store（阻断 <code>R→W</code>, <code>W→W</code>）</td>
+<td style="text-align:left"><strong><code>MOV [mem], reg</code></strong>（零额外硬件指令！）</td>
+<td style="text-align:left"><strong><code>STLR reg, [mem]</code></strong>（或 <code>DMB ISH + STR</code>）</td>
+<td style="text-align:left"><strong>x86 TSO 硬件天生禁止 <code>R→W</code> 与 <code>W→W</code></strong>（FIFO Store Buffer），故仅需编译器屏障；ARMv8 需 <code>STLR</code> 等待先前访存完成</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>load(seq_cst)</code></td>
+<td style="text-align:left">全局单一 SC 序列 + Acquire 语义</td>
+<td style="text-align:left"><strong><code>MOV reg, [mem]</code></strong>（与 <code>store(seq_cst)</code> 配套）</td>
+<td style="text-align:left"><strong><code>LDAR reg, [mem]</code></strong></td>
+<td style="text-align:left">x86 只需在 <code>store(seq_cst)</code> 端排空写缓冲，即可阻止 <code>W→R</code>；ARMv8 的 <code>LDAR</code> 配合 <code>STLR</code> 天然满足 RCsc</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>store(seq_cst)</code></td>
+<td style="text-align:left">全局单一 SC 序列 + Release 语义 + 阻断 <code>W→R</code></td>
+<td style="text-align:left"><strong><code>XCHG [mem], reg</code></strong>（或 <code>MOV + MFENCE</code>）</td>
+<td style="text-align:left"><strong><code>STLR reg, [mem]</code></strong></td>
+<td style="text-align:left"><strong>x86 TSO 唯一违背 SC 的是 <code>W→R</code></strong>，因此 <code>store(seq_cst)</code> 必须用隐含 <code>LOCK</code> 的 <code>XCHG</code> 或 <code>MFENCE</code> 排空 Store Buffer（代价约 20–40 周期）！</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>atomic_thread_fence(seq_cst)</code></td>
+<td style="text-align:left">独立全向内存屏障</td>
+<td style="text-align:left"><strong><code>MFENCE</code></strong>（或 <code>LOCK OR [rsp], 0</code>）</td>
+<td style="text-align:left"><strong><code>DMB ISH</code></strong></td>
+<td style="text-align:left">强行停顿核内流水线并排空 Store Buffer 与同步域</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>为什么 ARMv8 的 <code>LDAR</code> / <code>STLR</code> 在 <code>seq_cst</code> 下无需额外 <code>DMB</code>？</strong>
+ARMv8 指令集专门定义了 <strong>RCsc（Release Consistency with sequentially consistent synchronization）</strong> 硬件原语：<code>LDAR</code>（Load-Acquire）与 <code>STLR</code>（Store-Release）不仅分别承担单向 Acquire/Release 语义，硬件还额外保证 <strong>程序序上 <code>STLR</code> 之后的 <code>LDAR</code> 绝不会被重排（禁止 <code>STLR → LDAR</code> 的 <code>W→R</code> 重排）</strong>！这一精妙的 ISA 设计，使得 C++11 的 <code>memory_order_seq_cst</code> 在 ARMv8 上可以直接编译为单条 <code>STLR</code>/<code>LDAR</code> 指令，而不必退化为更重型的全核 <code>DMB ISH</code> 屏障。</p>
+</div>
+<div class="callout"><p><strong>高危工程陷阱：<code>volatile</code> $\neq$ <code>std::atomic</code>（C/C++ 中切勿用 <code>volatile</code> 做线程同步）</strong>
+在 C/C++ 中，<code>volatile</code> 的唯一语义是告知编译器“不要将对该内存位置的访问优化缓存到寄存器中，也不要合并/消除相邻的 <code>volatile</code> 访问”（主要用于 MMIO 硬件寄存器与信号处理函数）。它<strong>既不保证多核写操作原子性，也不会发射任何 <code>MFENCE</code>/<code>LDAR</code>/<code>STLR</code> 硬件屏障，甚至不阻止编译器将普通非 <code>volatile</code> 访存越过 <code>volatile</code> 变量进行重排</strong>。跨线程同步必须严格使用 C++11 <code>&lt;atomic&gt;</code> 或显式并发原语。</p>
+</div>
+<h2 id="深度推导与-litmus-test-实战演练">深度推导与 Litmus Test 实战演练</h2>
+<details class="problem-details"><summary>实战推导 1：修复 Slide 39 中的 Peterson 互斥锁（x86-64 TSO vs ARMv8 vs C++11）</summary><div class="details-body"><p><strong>题目（对应课件 Slide 39 读者练习）</strong>：考察经典双线程 Peterson 互斥算法（线程 <code>i</code> 与对方线程 <code>j = 1 - i</code>，初始 <code>want[0] = want[1] = false, turn = 0</code>）：</p>
+<pre><code class="hljs language-c">want[i] = <span class="hljs-literal">true</span>;                  <span class="hljs-comment">// (1) Store want[i]</span>
+turn = j;                        <span class="hljs-comment">// (2) Store turn</span>
+<span class="hljs-keyword">while</span> (want[j] &amp;&amp; turn == j)     <span class="hljs-comment">// (3) Load want[j], (4) Load turn</span>
+    <span class="hljs-keyword">continue</span>;
+<span class="hljs-comment">/* ... critical section ... */</span>   <span class="hljs-comment">// (5) CS loads &amp; stores</span>
+want[i] = <span class="hljs-literal">false</span>;                 <span class="hljs-comment">// (6) Store want[i]</span>
+</code></pre>
+<ol>
+<li>在 <strong>x86-64（TSO）</strong> 架构上，哪些访存重排会导致两个线程同时进入临界区？应当在何处插入何种最小开销的屏障？为什么 <code>SFENCE</code> 和 <code>LFENCE</code> 在此处均无法修复该漏洞？</li>
+<li>在 <strong>ARMv8（Relaxed）</strong> 或 <strong>C++11 <code>&lt;atomic&gt;</code></strong> 中，需要为每条操作指定怎样的最小完备内存序？</li>
+</ol>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>x86-64（TSO）故障分析与最小修复</strong>：</p>
+<ul>
+<li><strong>关键重排点</strong>：在 <code>(2) turn = j</code>（Store）与 <code>(3) Load want[j]</code>（Load）之间构成 <strong><code>W → R</code> 对</strong>！在 TSO 硬件上，线程 0 将 <code>want[0] = true</code> 和 <code>turn = 1</code> 压入 Store Buffer 后尚未刷入 L1，就直接绕过 Store Buffer 读取旧值 <code>want[1] == false</code>；对称地，线程 1 也绕过 Store Buffer 读取旧值 <code>want[0] == false</code>。两线程均立即跳出 <code>while</code> 循环，<strong>同时闯入临界区，互斥彻底失效</strong>（本质上退化为 <code>SB</code> 异常）！</li>
+<li><strong>其他顺序在 x86 TSO 下是否安全？</strong>
+<ul>
+<li><code>(1) Store want[i]</code> $\to$ <code>(2) Store turn</code> 是 <code>W → W</code>，x86 TSO 原生保证；</li>
+<li><code>(3)/(4) Load</code> $\to$ <code>(5) CS</code> 是 <code>R → R</code> / <code>R → W</code>，x86 TSO 原生保证；</li>
+<li><code>(5) CS</code> $\to$ <code>(6) Store want[i] = false</code> 是 <code>R → W</code> / <code>W → W</code>，x86 TSO 原生保证（但需加编译器屏障 <code>asm volatile(&quot;&quot; ::: &quot;memory&quot;)</code> 防止编译器将临界区代码移出）。</li>
+</ul>
+</li>
+<li><strong>x86 最小修复方案</strong>：仅需在 <code>(2) turn = j</code> 与 <code>(3) while (...)</code> 之间插入<strong>一条 <code>MFENCE</code></strong>（或用 <code>XCHG</code> 执行 <code>turn = j</code>），强制将 <code>want[i] = true</code> 与 <code>turn = j</code> 全部从 Store Buffer 排空至 L1 之后，再读取 <code>want[j]</code>！</li>
+<li><strong>为何 <code>SFENCE</code> 和 <code>LFENCE</code> 无效？</strong> <code>SFENCE</code> 仅约束 <code>W → W</code>（无法阻止后续 <code>Load want[j]</code> 绕过写缓冲提前读），<code>LFENCE</code> 仅约束 <code>R → R</code>（不等待之前的 <code>Store</code> 从 Store Buffer 排空）。只有 <code>MFENCE</code>（或 <code>LOCK</code> 前缀指令）才能阻断 <code>W → R</code>！</li>
+</ul>
+</li>
+<li>
+<p><strong>ARMv8 / C++11 跨平台最小完备原子序方案</strong>：
+在 ARMv8 等全放松架构上，<code>(1)→(2)</code> 的 <code>W→W</code>、<code>(3)→(5)</code> 的 <code>R→R/W</code>、<code>(5)→(6)</code> 的 <code>R/W→W</code> 均可能重排，且 <code>(1)/(2)</code> 到 <code>(3)</code> 的 <code>W→R</code> 需要全局顺序保证：</p>
+<ul>
+<li><code>(1)</code> <code>want[i].store(true, std::memory_order_relaxed);</code>（紧跟 <code>(2)</code> 的 <code>seq_cst</code> / <code>acq_rel</code> 即可兜底其不晚于 <code>(2)</code> 可见，为稳妥和满足 SC 全序亦可使用 <code>seq_cst</code> 或在 <code>(2)</code> 使用 <code>exchange(j, memory_order_acq_rel)</code> + 屏障；最清晰且保证 SC 互锁的标准写法如下）</li>
+<li>标准且高效的 C++11 写法：<pre><code class="hljs language-cpp">want[i].<span class="hljs-built_in">store</span>(<span class="hljs-literal">true</span>, std::memory_order_relaxed);
+<span class="hljs-comment">// exchange 既写入 turn=j，又施加全向 seq_cst 屏障：阻止 want[i]=true 下沉，且阻止后续 load 上浮</span>
+turn.<span class="hljs-built_in">exchange</span>(j, std::memory_order_acq_rel); <span class="hljs-comment">// 注：若不借助 seq_cst，还需确保与对方 load want[j] 构成 SB 阻断，故应使用 memory_order_seq_cst！</span>
+</code></pre>
+更严谨地分析：由于 Peterson 锁依赖类似 <code>SB</code> 的跨变量全序（线程 0 写 <code>want[0]</code> 后读 <code>want[1]</code>，线程 1 写 <code>want[1]</code> 后读 <code>want[0]</code>），必须让 <code>want[i]</code> 的写与 <code>want[j]</code> 的读同处单一 <code>seq_cst</code> 全序中（或者显式使用 <code>std::atomic_thread_fence(std::memory_order_seq_cst)</code>）：<pre><code class="hljs language-cpp">want[i].<span class="hljs-built_in">store</span>(<span class="hljs-literal">true</span>, std::memory_order_relaxed);
+turn.<span class="hljs-built_in">store</span>(j, std::memory_order_relaxed);
+std::<span class="hljs-built_in">atomic_thread_fence</span>(std::memory_order_seq_cst); <span class="hljs-comment">// 阻断 (1)(2) 与 (3)(4) 间 W-&gt;R 及 W-&gt;W</span>
+<span class="hljs-keyword">while</span> (want[j].<span class="hljs-built_in">load</span>(std::memory_order_acquire) &amp;&amp;
+       turn.<span class="hljs-built_in">load</span>(std::memory_order_relaxed) == j) {
+    <span class="hljs-comment">// spin</span>
+}
+<span class="hljs-comment">/* ... critical section ... */</span>
+want[i].<span class="hljs-built_in">store</span>(<span class="hljs-literal">false</span>, std::memory_order_release);     <span class="hljs-comment">// 阻止临界区访存下沉到解锁之后</span>
+</code></pre>
+</li>
+<li>验证：如果 <code>(1)</code> 与 <code>(2)</code> 之间无屏障，若线程 0 的 <code>turn = 1</code> 先于 <code>want[0] = true</code> 被观测，可能发生：线程 0 写 <code>turn = 1</code> $\to$ 线程 1 写 <code>want[1] = true</code>、写 <code>turn = 0</code>、读 <code>want[0] == false</code> 进入临界区 $\to$ 线程 0 再写 <code>want[0] = true</code>、读 <code>turn == 0</code> 也进入临界区！因此 <strong><code>(1)</code> 与 <code>(2)</code> 之间也必须保证 <code>W → W</code> 有序</strong>！即 <code>(2)</code> 必须至少为 <code>turn.store(j, std::memory_order_release)</code>（或 <code>turn.exchange(j, std::memory_order_seq_cst)</code>），以保证 <code>want[i] = true</code> 先于 <code>turn = j</code> 对外可见，且 <code>want[j].load(memory_order_acquire)</code> 配合 <code>seq_cst</code> 屏障保证互斥与临界区隔离。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>实战推导 2：Slide 36 屏障定位穷举证明 &amp; RC 相邻临界区单向渗透分析</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>在 Slide 36 的 <code>MP</code> 案例（<code>P0: [1] A=1; [2] Ready=1; [3]</code> 与 <code>P1: [4] x=Ready; [5] y=A; [6]</code>）中，为什么在 <code>[1]</code>、<code>[3]</code>、<code>[4]</code>、<code>[6]</code> 这四个位置插入 <code>MFENCE</code> 对修复 <code>(x=1, y=0)</code> 毫无帮助？</li>
+<li>考察线程 0 依次执行两个独立临界区时的 Release Consistency（<code>ACQUIRE</code>/<code>RELEASE</code>）单向屏障行为：<pre><code class="hljs language-c"><span class="hljs-comment">// 临界区 1 结束：</span>
+X = <span class="hljs-number">1</span>;                 <span class="hljs-comment">// (a)</span>
+RELEASE(L1);           <span class="hljs-comment">// (b) 对应 store(release)</span>
+<span class="hljs-comment">// 临界区 2 开始：</span>
+ACQUIRE(L2);           <span class="hljs-comment">// (c) 对应 load(acquire)</span>
+r = Y;                 <span class="hljs-comment">// (d)</span>
+</code></pre>
+在纯 <code>Acquire</code>/<code>Release</code> 语义（非 <code>seq_cst</code>）下，<code>(c) ACQUIRE(L2)</code> 能否重排到 <code>(b) RELEASE(L1)</code> 之前？这会引发什么后果？</li>
+</ol>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>Slide 36 四个错误候选点的反证</strong>：</p>
+<ul>
+<li><strong><code>[1]</code></strong>：位于 <code>A=1</code> 之前，仅阻止比 <code>A=1</code> 更早的访存与 <code>A=1</code> 重排，对 <code>A=1</code> 和 <code>Ready=1</code> 之间的 <code>W→W</code> 重排零约束；</li>
+<li><strong><code>[3]</code></strong>：位于 <code>Ready=1</code> 之后，当执行到 <code>[3]</code> 时，<code>Ready=1</code> 可能早已先于 <code>A=1</code> 对 <code>P1</code> 可见，为时已晚；</li>
+<li><strong><code>[4]</code></strong>：位于 <code>x=Ready</code> 之前，无法阻止 <code>P1</code> 推测提前读取 <code>y=A</code> 或从 Invalidation Queue 未清理的旧缓存读取 <code>A</code>；</li>
+<li><strong><code>[6]</code></strong>：位于 <code>y=A</code> 之后，当屏障执行时 <code>y</code> 早已绑定旧值 <code>0</code>。</li>
+<li><strong>唯一最小正确解</strong>：<code>[2]</code>（隔离 <code>A=1</code> 与 <code>Ready=1</code>）+ <code>[5]</code>（隔离 <code>x=Ready</code> 与 <code>y=A</code>）。</li>
+</ul>
+</li>
+<li>
+<p><strong><code>RELEASE</code> 紧跟 <code>ACQUIRE</code> 的“双向穿透”效应</strong>：</p>
+<ul>
+<li>根据 Release Consistency 的单向定义：
+<ul>
+<li><code>RELEASE(L1)</code> 只禁止<strong>它之前的访存</strong>下沉到它之后，<strong>并不禁止</strong>它之后的访存上浮到它之前；</li>
+<li><code>ACQUIRE(L2)</code> 只禁止<strong>它之后的访存</strong>上浮到它之前，<strong>并不禁止</strong>它之前的访存下沉到它之后！</li>
+</ul>
+</li>
+<li>因此，在纯 <code>RCpc</code>（如 x86 TSO 映射的 <code>MOV</code> 实现 <code>release</code>/<code>acquire</code>）语义下，<strong><code>ACQUIRE(L2)</code>（一次 Load）完全合法地重排到 <code>RELEASE(L1)</code>（一次 Store）之前</strong>（这就是 <code>W → R</code> 重排）！进而 <code>(d) r = Y</code> 虽不能越过 <code>ACQUIRE(L2)</code>，但可以随着 <code>ACQUIRE(L2)</code> 整体提前到 <code>RELEASE(L1)</code> 之前，甚至与 <code>(a) X = 1</code> 发生交错！</li>
+<li><strong>工程结论</strong>：
+<ul>
+<li>如果 <code>L1</code> 与 <code>L2</code> 保护的是互不相干的数据结构，这种重排是安全且提升性能的；</li>
+<li>但如果两个线程通过 <code>L1</code> 与 <code>L2</code> 构成类似 Dekker/SB 的跨锁协议（线程 0 释放 <code>L1</code> 后立刻探测 <code>L2</code>，线程 1 释放 <code>L2</code> 后立刻探测 <code>L1</code>），仅用 <code>acquire</code>/<code>release</code> 会违反全局顺序一致性，此时必须升级为 <code>memory_order_seq_cst</code>（在 x86 上插入 <code>MFENCE</code>/<code>XCHG</code>，或在 ARMv8 上依赖 <code>STLR → LDAR</code> 的 RCsc 硬件排序）来阻断 <code>RELEASE → ACQUIRE</code> 重排！</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>实战推导 3：三核因果传递性 <code>WRC</code>（Slide 18）与双核 Load Buffering <code>LB</code> 深度诊断</summary><div class="details-body"><p><strong>题目</strong>：考察以下两个高级 Litmus Test（所有共享变量初始均为 <code>0</code>）：</p>
+<p><strong>测试 A：<code>WRC</code>（Write-to-Read Causality，对应 Slide 18 的三核缓存副本案例）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Core 0          // Core 1               // Core 2</span>
+A = <span class="hljs-number">1</span>;             r0 = A;                 r1 = B;
+                   B = <span class="hljs-number">1</span>;                  r2 = A;
+<span class="hljs-comment">// 目标结果：r0 == 1 &amp;&amp; r1 == 1 &amp;&amp; r2 == 0</span>
+</code></pre>
+<p><strong>测试 B：<code>LB</code>（Load Buffering，读缓冲 / 因果循环测试）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Core 0                    // Core 1</span>
+r0 = X;                      r1 = Y;
+Y = <span class="hljs-number">1</span>;                       X = <span class="hljs-number">1</span>;
+<span class="hljs-comment">// 目标结果：r0 == 1 &amp;&amp; r1 == 1</span>
+</code></pre>
+<p>请分别分析 <code>WRC</code> 与 <code>LB</code> 的目标结果在 <strong>SC</strong>、<strong>x86-64 TSO</strong>、<strong>ARMv8（无屏障）</strong> 与 <strong>IBM POWER（无屏障）</strong> 下是否可能发生，并给出硬件诱因与 C++11 最小修复内存序。</p>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong><code>WRC</code>（<code>r0=1, r1=1, r2=0</code>）分析</strong>：</p>
+<ul>
+<li><strong>SC</strong>：<strong>禁止</strong>（<code>A=1</code> $\to$ <code>r0=A</code> $\to$ <code>B=1</code> $\to$ <code>r1=B</code> $\to$ <code>r2=A</code>，故 <code>r2</code> 必为 <code>1</code>）。</li>
+<li><strong>x86-64 TSO</strong>：<strong>禁止！</strong> 原因：(1) TSO 禁止 Core 1 的 <code>R→W</code> 重排（<code>B=1</code> 必晚于 <code>r0=A</code>）；(2) TSO 禁止 Core 2 的 <code>R→R</code> 重排（<code>r2=A</code> 必晚于 <code>r1=B</code>）；(3) x86 满足 <strong>Other-Multi-Copy Atomicity</strong>——一旦 Core 1 读到 <code>A=1</code>，<code>A=1</code> 已对全局所有其他核可见，故随后 Core 2 读 <code>A</code> 必为 <code>1</code>。</li>
+<li><strong>ARMv8（无屏障）</strong>：<strong>允许！</strong> 诱因包括 Core 1 发生 <code>R→W</code> 重排（先推测写出 <code>B=1</code>）或 Core 2 发生 <code>R→R</code> 重排（提前读到旧 <code>A=0</code>）。</li>
+<li><strong>IBM POWER（无屏障）</strong>：<strong>允许</strong>，且即便在 Core 1 和 Core 2 内部施加局部序，若无多副本原子传播（<code>lwsync</code> / <code>sync</code>），仍可能因非多副本原子性（如 Slide 18 所示，<code>A=1</code> 先到 Core 1 而迟到 Core 2）出现 <code>r2=0</code>。</li>
+<li><strong>C++11 最小修复方案（实现累积传递 Release-Acquire 链）</strong>：
+<ul>
+<li>Core 0: <code>A.store(1, memory_order_release);</code></li>
+<li>Core 1: <code>r0 = A.load(memory_order_acquire); B.store(1, memory_order_release);</code></li>
+<li>Core 2: <code>r1 = B.load(memory_order_acquire); r2 = A.load(memory_order_relaxed);</code></li>
+<li>推导：<code>A=1</code> $\xrightarrow{\text{sw}}$ <code>r0=A</code> $\xrightarrow{\text{sb}}$ <code>B=1</code> $\xrightarrow{\text{sw}}$ <code>r1=B</code> $\xrightarrow{\text{sb}}$ <code>r2=A</code>，由 <code>happens-before</code> 传递性强制 <code>A=1</code> $\xrightarrow{\text{hb}}$ <code>r2=A</code>，彻底封杀 <code>r2 == 0</code>！</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>
+<p><strong><code>LB</code>（<code>r0=1, r1=1</code>）分析</strong>：</p>
+<ul>
+<li><strong>SC</strong>：<strong>禁止</strong>。若 <code>r0=1</code>，必有 <code>X=1</code> $\to$ <code>r0=X</code> $\to$ <code>Y=1</code> $\to$ <code>r1=Y</code>，与 <code>r1=1</code> 形成环路矛盾。</li>
+<li><strong>x86-64 TSO</strong>：<strong>禁止！</strong> 因为 TSO 严格禁止 <code>R → W</code> 重排（现代乱序 CPU 绝不允许未提交的推测性 <code>Store</code> 提前对外可见）。</li>
+<li><strong>ARMv8 / IBM POWER（架构规范层面）</strong>：<strong>允许！</strong> 在架构抽象规范下，由于 <code>r0 = X</code> 与 <code>Y = 1</code> 之间既无数据依赖也无控制依赖，弱序模型允许 <code>R → W</code> 重排（Store 提前于无依赖的 Load 执行），从而在理论上产出 <code>r0=1, r1=1</code>（注：在微架构实现上，真实 CPU 为避免“凭空生值 / Out-of-Thin-Air”悖论，很少将推测 Store 提前暴露给外部缓存，但<strong>编译器优化</strong>在 <code>memory_order_relaxed</code> 下完全可能直接将 <code>Y = 1</code> 挪到 <code>r0 = X</code> 之前，导致真实运行时复现 <code>r0=1, r1=1</code>！）。</li>
+<li><strong>C++11 最小修复方案</strong>：仅需阻止至少一侧的 <code>R → W</code> 重排即可打破环路——例如将 Core 0 的读升级为 <code>r0 = X.load(memory_order_acquire)</code>（或将 <code>Y.store(1, memory_order_release)</code>），阻止 <code>Y=1</code> 上浮到 <code>r0=X</code> 之前；对称地在两侧使用 <code>acquire</code>/<code>release</code> 可完全保证 <code>LB</code> 在任意架构与编译器下禁止 <code>(1, 1)</code>。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../19_virtualmemory/"><span class="pager-dir">← 上一节 (Lec 19)</span><span class="pager-title">L19 多核虚拟内存与 TLB</span></a>
+        <a class="pager-card next" href="../20_heterogeneity/"><span class="pager-dir">下一节 (Lec 20B) →</span><span class="pager-title">L20B 异构多核与能效架构</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#体系结构定位coherence-与-consistency-的本质边界">体系结构定位：Coherence 与 Consistency 的本质边界</a></li><li class="toc-h2"><a href="#硬件微架构根源store-buffer-与-invalidation-queue-通路图解">硬件微架构根源：Store Buffer 与 Invalidation Queue 通路图解</a></li><li class="toc-h2"><a href="#内存一致性模型谱系完整四类重排矩阵">内存一致性模型谱系：完整四类重排矩阵</a></li><li class="toc-h2"><a href="#三大经典-litmus-test-逐周期硬件微架构推演">三大经典 Litmus Test 逐周期硬件微架构推演</a></li><li class="toc-h3"><a href="#案例一dekker-store-bufferingsb对应-slide-21">案例一：Dekker / Store Buffering（SB，对应 Slide 21）</a></li><li class="toc-h3"><a href="#案例二message-passingmp对应-slide-20-amp-36">案例二：Message Passing（MP，对应 Slide 20 &amp;amp; 36）</a></li><li class="toc-h3"><a href="#案例三iriwindependent-reads-of-independent-writes独立写与独立读">案例三：IRIW（Independent Reads of Independent Writes，独立写与独立读）</a></li><li class="toc-h2"><a href="#弱序释放一致性与-sc-for-drf-契约">弱序、释放一致性与 SC-for-DRF 契约</a></li><li class="toc-h3"><a href="#weak-orderingwo与-release-consistencyrc的演进">Weak Ordering（WO）与 Release Consistency（RC）的演进</a></li><li class="toc-h3"><a href="#内存屏障的真实微架构语义澄清">内存屏障的真实微架构语义澄清</a></li><li class="toc-h3"><a href="#sc-for-drf-定理与-c11-内存序到-x86-64-armv8-的汇编映射">SC-for-DRF 定理与 C++11 内存序到 x86-64 / ARMv8 的汇编映射</a></li><li class="toc-h2"><a href="#深度推导与-litmus-test-实战演练">深度推导与 Litmus Test 实战演练</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

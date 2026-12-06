@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 20C：硬件专用化（DSA）与领域定制加速器设计原理 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="去除通用控制开销、专用数据通路、片上局部缓冲与 AI/图形加速器演进" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/20_specialization_csd/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link active" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 20C · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 20C：硬件专用化（DSA）与领域定制加速器设计原理</h1>
+        <p class="chapter-subtitle">去除通用控制开销、专用数据通路、片上局部缓冲与 AI/图形加速器演进</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/20_specialization_csd/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲源自 CMU 计算机科学系 Nathan Beckmann 教授在 CMU 15-418/618 中的专题讲义（原题 <em>The Inexorable Rise of Hardware Specialization</em>），系统剖析了现代处理器架构从“通用单核性能缩放”走向“异构多核与领域专用加速器（DSA）”的底层物理驱动力与体系结构演进逻辑。课程从 Apple A12/M1 与 Intel Alder Lake 的芯片版图出发，沿着摩尔定律、Pollack 经验法则、登纳德缩放终结、暗硅（Dark Silicon）危机与 Hill-Marty 多核阿姆达尔模型展开定量推导，进而结合 Mark Horowitz、Bill Dally、Conservation Cores / Hameed 等经典能效拆解研究，阐明专用加速器如何通过消除通用指令控制开销、定制数据通路、引入片上暂存器（Scratchpad SRAM）与低精度算术突破能效墙，并在最后直面加速器时代的阿姆达尔瓶颈、可编程性困境与粗粒度可重构阵列（CGRA / Plasticine）等前沿探索。</p>
+<hr>
+<h2 id="一当今芯片世界通用-cpu-已退居硅片一隅">一、当今芯片世界：通用 CPU 已退居硅片一隅</h2>
+<p>现代计算芯片早已不再是“几颗大型通用 CPU 占据绝大部分硅片面积”的形态，无论是移动端、桌面端还是服务器平台，<strong>高度异构与模块专用化</strong>已成为不可逆转的工程现实：</p>
+<ul>
+<li><strong>移动 SoC（Apple A12，2019）</strong>：单颗处理器芯片上集成了多达 <strong>42 个不同的 IP 功能模块</strong>（Credit: Emma Wang &amp; Sophia Shao, Harvard VLSI Arch die photo analysis），包括高性能大核 CPU、高能效小核 CPU、GPU、“神经引擎（Neural Engine）”以及另外 <strong>38 个专用硬件加速模块</strong>（图像信号处理 ISP、视频编解码、安全飞地、显示引擎、内存控制器等）。传统通用 CPU 仅占整颗芯片面积的一小部分。</li>
+<li><strong>笔记本处理器（Apple M1）</strong>：同样延续极致的 SoC 专用化布局（Credit: Hector Martin），集成大核 CPU、小核 CPU、大规模 GPU、Neural Engine、专用视频编码器、PCIe 控制器以及大量固定功能加速器。</li>
+<li><strong>传统 x86 处理器（Intel Alder Lake）</strong>：即使是长期以同构通用大核著称的 Intel，也在桌面/移动处理器中全面转向异构架构（Credit: Nemez），将高性能大核（P-Core）、高能效小核（E-Core）、集成 GPU 与专用媒体/加速引擎整合在同一芯片上。</li>
+</ul>
+<h3 id="本讲四大核心结论takeaways">本讲四大核心结论（Takeaways）</h3>
+<ol>
+<li><strong>计算硬件正在远离传统的完全可编程通用核心</strong>（Traditional, fully programmable cores）。</li>
+<li><strong>“非冯·诺依曼（Non-von Neumann）”计算架构</strong>正成为在后登纳德时代延续性能与能效扩展的关键路径。</li>
+<li><strong>软件编程范式严重滞后</strong>：面向高度专用化、异构与空间计算硬件“应当如何编写程序”，目前尚无令人完全信服的统一答案。</li>
+<li><strong>可编程性与硬件能效之间的最佳平衡点</strong>（Programmability vs. Efficiency）仍是计算机体系结构与系统领域最具挑战性的开放问题。</li>
+</ol>
+<hr>
+<h2 id="二为何必须关注硬件性能缩放与算法-硬件协同">二、为何必须关注硬件？性能缩放与算法-硬件协同</h2>
+<p>过去数十年，计算机硬件性能呈指数级增长；整个计算机科学与软件生态的一个基本前提是：这种性能与能效的持续扩展极具价值，我们希望它能够延续下去。</p>
+<p>在讨论“性能提升究竟来自算法、硬件，还是两者共同驱动”时，Leiserson 等人在 <em>Science</em> 2020 年论文《There's plenty of room at the top》中以<strong>最大流（Max-flow）算法</strong>随时间的性能演进为例指出：</p>
+<ul>
+<li>在过去数十年间，<strong>算法创新</strong>与<strong>硬件工艺/架构进步</strong>贡献了相近数量级的端到端性能提升；</li>
+<li>但两者如今都面临明显的<strong>边际收益递减（diminishing returns）</strong>——单纯依赖传统通用硬件自动提速的时代已经结束，唯有将硬件体系结构演进、底层算法重构与软件工程协同结合，才能继续挖掘性能红利。</li>
+</ul>
+<hr>
+<h2 id="三摩尔定律与经典单核性能缩放模型">三、摩尔定律与经典单核性能缩放模型</h2>
+<p>要理解硬件为何必然走向专用化，必须回到半导体工艺缩放（Technology Scaling）的第一性原理。</p>
+<h3 id="1-摩尔定律的几何红利">1. 摩尔定律的几何红利</h3>
+<ul>
+<li><strong>摩尔定律（Moore's Law）</strong>：大约每 18 个月（实际工程周期常以约 2 年为一代），单位面积上的晶体管数量翻倍（$2\times$）。</li>
+<li><strong>尺寸微缩带来的速度红利</strong>：更小的晶体管具有更短的沟道长度与更低的寄生电容，因此开关速度更快、工作频率更高。</li>
+</ul>
+<p>记一代工艺演进后晶体管总数由 $N$ 增至 $N'$，工作频率由 $f$ 增至 $f'$：</p>
+<p>\[
+N' = 2N, \qquad f' = \sqrt{2}\, f
+\]</p>
+<h3 id="2-乐观模型-vs-悲观模型">2. 乐观模型 vs. 悲观模型</h3>
+<p>我们可以用两个极端边界刻画工艺微缩带来的潜在性能收益（以 3 年跨越两代工艺、晶体管数量变为 $4\times$ 为直观对照）：</p>
+<ul>
+<li><strong>乐观性能模型（Optimistic Performance Model）</strong>：假设新增的每一倍晶体管都能线性转化为并行“有用计算”（3 年后原本 1 份计算单元扩展为 4 份并行计算单元），则总性能正比于晶体管数量与频率之积：</li>
+</ul>
+<p>\[
+\text{Performance}_{\text{opt}} = N \cdot f \implies \frac{N' f'}{N f} = 2\sqrt{2} \approx 2.83\times \text{ / 工艺代}
+\]</p>
+<ul>
+<li><strong>悲观性能模型（Pessimistic Performance Model）</strong>：若体系结构无法利用多出来的晶体管（新增硅片只能闲置），则性能只能被动依赖频率提升：</li>
+</ul>
+<p>\[
+\text{Performance}_{\text{pess}} = f \implies \frac{f'}{f} = \sqrt{2} \approx 1.41\times \text{ / 工艺代}
+\]</p>
+<p>在乐观模型（$2\sqrt{2}\times$/代）与悲观模型（$\sqrt{2}\times$/代）之间存在巨大的性能鸿沟。<strong>计算机体系结构（Computer Architecture）</strong>的核心使命，正是设计微架构机制将工艺新增的晶体管转化为实际性能。</p>
+<h3 id="3-更贴近历史的单核模型pollack-经验法则">3. 更贴近历史的单核模型（Pollack 经验法则）</h3>
+<p>在单核微处理器黄金时代，架构师把每一代新增的晶体管投入更深流水线、超标量宽发射、乱序执行窗口（ROB/RS）、更大的分支预测器与片上缓存，构造出“更大的单核 CPU”。然而，3 年后晶体管数量翻 4 倍的大核 CPU，其单线程性能远未达到 $4\times$（仅凭单核复杂化只能换来亚线性收益）。</p>
+<p>一个更贴近历史（且仍略偏乐观）的经验模型即 <strong>Pollack 法则（Pollack's Rule）</strong>：单核性能与晶体管面积/数量的平方根成正比：</p>
+<p>\[
+\text{Performance}_{\text{realistic}} \approx \sqrt{N} \cdot f
+\]</p>
+<p>代入一代工艺演进（$N' = 2N, f' = \sqrt{2}f$）：</p>
+<p>\[
+\frac{\sqrt{N'}\, f'}{\sqrt{N}\, f} = \sqrt{2} \cdot \sqrt{2} = 2\times \text{ / 工艺代}
+\]</p>
+<p>这一简化模型与真实历史上单核微处理器的实测性能趋势高度吻合：传统通用 CPU 以牺牲一部分理论硬件扩展率为代价，<strong>弥合了乐观与悲观之间约一半的鸿沟，同时维持了极佳的顺序编程易用性</strong>。</p>
+<hr>
+<h2 id="四房间里的大象功耗墙与登纳德缩放的终结">四、房间里的大象：功耗墙与登纳德缩放的终结</h2>
+<p>单核缩放的故事如果只看晶体管数量和频率，看似还能继续演进；但真正颠覆整个芯片产业的，是<strong>功耗与散热（Power &amp; Energy）</strong>。</p>
+<h3 id="1-cmos-动态功耗与几何缩放关系">1. CMOS 动态功耗与几何缩放关系</h3>
+<p>整颗芯片的动态总功耗等于晶体管数量乘以单个晶体管的开关功耗：</p>
+<p>\[
+\text{Power} = N \times P_{\text{transistor}}, \qquad P_{\text{transistor}} = C V^2 f
+\]</p>
+<p>其中各物理量与晶体管线性几何尺寸（宽度 $W$、沟道长度 $L$）之间存在直接物理依赖：</p>
+<ul>
+<li>负载电容 $C \propto \text{晶体管宽度 } W$；</li>
+<li>供电电压 $V \propto \text{晶体管长度 } L$（为了维持恒定电场强度）；</li>
+<li>最高工作频率 $f \propto 1 / \text{晶体管长度 } L$（沟道越短，载流子渡越时间越短）。</li>
+</ul>
+<p>当工艺推进一代时，晶体管面积缩小为 $1/2$，线性特征尺寸缩小为 $1/\sqrt{2}$，由此纯粹由几何微缩导出以下缩放规律：</p>
+<p>\[
+N' = 2N, \qquad C' = \frac{C}{\sqrt{2}}, \qquad V' = \frac{V}{\sqrt{2}}, \qquad f' = \sqrt{2}\, f
+\]</p>
+<h3 id="2-登纳德缩放dennard-scaling恒定功耗的黄金时代">2. 登纳德缩放（Dennard Scaling）：恒定功耗的黄金时代</h3>
+<p>将上述几何缩放代入总功耗公式，得到经典的<strong>登纳德缩放定律</strong>：</p>
+<p>\[
+\text{Power}' = N' C' (V')^2 f' = (2N)\left(\frac{C}{\sqrt{2}}\right)\left(\frac{V}{\sqrt{2}}\right)^2\left(\sqrt{2}\, f\right) = N C V^2 f = \text{Power}
+\]</p>
+<p>在登纳德缩放成立的年代，即便芯片上晶体管每秒总翻转次数暴增 $2\sqrt{2}\times$，整颗芯片的<strong>总功耗依然保持恒定</strong>！架构师可以免费享受晶体管密度翻倍与主频飙升的双重红利。</p>
+<h3 id="3-约-2003-年登纳德缩放终结">3. 约 2003 年：登纳德缩放终结</h3>
+<p>大约在 <strong>2003 年前后</strong>，登纳德缩放彻底终结。其底层物理原因在于：半导体材料（硅）的<strong>带隙（Band Gap）</strong>和阈值电压限制决定了供电电压 $V$ 无法继续等比下降——若强行继续降低阈值电压与工作电压，亚阈值静态漏电流（Leakage Power）会呈指数级失控。</p>
+<p>当电压被迫停滞（$V' = V$）而其余几何项仍按摩尔定律演进时，芯片总功耗变为：</p>
+<p>\[
+\text{Power}' = N' C' V^2 f' = (2N)\left(\frac{C}{\sqrt{2}}\right) V^2 \left(\sqrt{2}\, f\right) = 2 \times \text{Power}
+\]</p>
+<p>然而，受限于封装散热器与热设计功耗（TDP）的物理上限，芯片功耗必须保持近似恒定：</p>
+<p>\[
+\frac{\text{Power}'}{\text{Power}} = 1 \implies \frac{N' f'}{\sqrt{2}\, N f} = 1 \implies N' f' = \sqrt{2}\, N f
+\]</p>
+<p>这意味着在恒定功耗约束下，即使处于最理想的乐观并行计算模型，每代工艺所能提供的最大有效算力增速也从 $2\sqrt{2}\times$ <strong>腰斩至 $\sqrt{2}\times$</strong>——直接丢掉了整整 $2\times$ 的扩展斜率！</p>
+<h3 id="4-工艺缩放现状小结">4. 工艺缩放现状小结</h3>
+<ul>
+<li><strong>摩尔定律尚未完全死亡</strong>（至少在台湾与韩国的尖端晶圆代工厂中，晶体管密度仍在继续微缩）；</li>
+<li><strong>但成本缩放已经停止（Cost scaling has stopped）</strong>：先进制程流片与光刻成本居高不下，每晶体管成本不再自动下降；</li>
+<li><strong>且登纳德功耗缩放已经停止（Dennard power scaling has stopped）</strong>：功耗墙成为制约现代处理器设计的绝对硬约束。</li>
+</ul>
+<hr>
+<h2 id="五回到绘图板多核众核与异构架构">五、回到绘图板：多核、众核与异构架构</h2>
+<p>面对单核频率停滞与功耗墙，体系结构研究者首先转向了多核与众核架构。</p>
+<h3 id="1-同构众核设计manycore-designs">1. 同构众核设计（Manycore Designs）</h3>
+<p>既然大核性能只随 $\sqrt{N}$ 增长（堆砌面积的边际收益极低），一种自然想法是放弃巨型单核，将芯片面积切分为大量精简小核（典型早期探索如 <strong>TRIPS、RAW、Tilera</strong>）。</p>
+<p>然而，威斯康星大学 <strong>Mark Hill</strong>（2019 年 Eckert-Mauchly 奖得主）在其经典论文 <em>Amdahl's Law in the Multicore Era</em>（Hill &amp; Marty, IEEE Computer 2008）中揭示了同构众核的严峻局限。</p>
+<p>考虑将程序建模为串行段（占比 $1 - s$）与理想并行段（占比 $s$），在总芯片资源预算为 $n$ 个基础小核等效面积（BCE）的前提下：</p>
+<ul>
+<li><strong>经典阿姆达尔定律</strong>：$\text{Speedup} = \dfrac{1}{(1 - s) + s / P}$（其中 $P$ 为核数，假设并行区获得理想线性加速）。</li>
+<li><strong>同构多核/众核模型</strong>：设每个核心占用面积 $x = \text{CoreSize}$，按 Pollack 法则单核性能为 $\sqrt{x}$，芯片可容纳核数 $P = n / x$。串行段由 1 颗核心执行（速度 $\sqrt{x}$），并行段由 $P$ 颗核心并行执行（总吞吐 $P\sqrt{x}$），因此整体加速比为：</li>
+</ul>
+<p>\[
+\text{Speedup}_{\text{symmetric}} = \frac{1}{\dfrac{1 - s}{\sqrt{x}} + \dfrac{s}{P\sqrt{x}}} = \frac{\sqrt{x}}{(1 - s) + s / P}
+\]</p>
+<p>该模型的定量分析给出两条令人警醒的结论：</p>
+<ol>
+<li><strong>除非程序并行度高达 $\ge 99.9\%$，否则同构众核的加速比出人意料地糟糕</strong>（串行段在小核上运行极慢，严重拖累全局加速比）；</li>
+<li><strong>不存在单一最优的核心尺寸（Core Size）</strong>：核太小则串行段崩溃，核太大则核数 $P$ 锐减导致并行段受限。</li>
+</ol>
+<h3 id="2-异构非对称多核heterogeneous-asymmetric-multicore">2. 异构/非对称多核（Heterogeneous / Asymmetric Multicore）</h3>
+<p>既然瓶颈在于串行段，架构师再次回到绘图板，提出<strong>非对称大小核设计</strong>：保留 1 颗（或少量）大型高性能 CPU 专门加速串行关键路径，将其余硅片面积用于铺设大量高能效小核处理并行负载。</p>
+<p>核心洞见在于：<strong>大核 CPU 虽然局部能效低（面积/功耗换性能的性价比差），但在系统层面却具有极高的全局效率（locally inefficient, but globally efficient）</strong>，因为它能将整个程序的串行瓶颈压缩数倍。</p>
+<p>设大核占用面积 $x$（性能 $\sqrt{x}$），其余面积部署单位尺寸为 $1$ 的小核（在讲义记法中记 $P_{\text{Small}} = (n - x) + 1$，总并行吞吐 $T = P_{\text{Small}} + \sqrt{x}$；注：Hill &amp; Marty 原论文严格计为 $n - x$ 颗小核，即 $T = (n - x) + \sqrt{x}$，在 $n = 256$ 时两者相差极微），则非对称架构的加速比为：</p>
+<p>\[
+\text{Speedup}_{\text{asymmetric}} = \frac{1}{\dfrac{1 - s}{\sqrt{x}} + \dfrac{s}{T}}
+\]</p>
+<figure class="book-figure"><img src="../assets/images/20_specialization_csd_s35.png" alt="Mark Hill 多核时代阿姆达尔定律（非对称架构，n=256）：横轴为大核尺寸 x（小核尺寸=1），纵轴为相对单小核加速比；在不同并行度 f（0.5 至 0.999）下，异构大小核的峰值加速比大幅高于同构众核，且曲线顶部更平缓、对大核尺寸选择更不敏感，但上限仍受限于并行比例" loading="lazy" /><figcaption>Mark Hill 多核时代阿姆达尔定律（非对称架构，n=256）：横轴为大核尺寸 x（小核尺寸=1），纵轴为相对单小核加速比；在不同并行度 f（0.5 至 0.999）下，异构大小核的峰值加速比大幅高于同构众核，且曲线顶部更平缓、对大核尺寸选择更不敏感，但上限仍受限于并行比例</figcaption></figure>
+<p>如图所示（总面积 $n = 256$，不同并行比例 $f \in \{0.5, 0.9, 0.975, 0.99, 0.999\}$）：</p>
+<ul>
+<li>相比同构众核，异构架构的<strong>加速比大幅跃升</strong>（如 $f = 0.99$ 时峰值接近 $170\times$，$f = 0.975$ 时峰值约 $125\times$）；</li>
+<li>加速比曲线峰值平台宽广，<strong>对大核具体尺寸的敏感度显著降低</strong>；</li>
+<li>然而，整体性能上限依然牢牢受制于程序的并行比例。</li>
+</ul>
+<h3 id="3-现实系统中的异构与众核">3. 现实系统中的异构与众核</h3>
+<p>这一非对称架构思想已广泛应用于现实计算系统：</p>
+<ul>
+<li><strong>移动终端</strong>：ARM big.LITTLE、Apple 性能核 + 能效核组合；</li>
+<li><strong>数据中心与服务器</strong>：<strong>Intel Xeon</strong> 扮演“大 CPU”处理复杂串行逻辑与系统控制，而 <strong>NVIDIA GPU</strong>（如 GP104 等）实质上扮演“众核（Manycore）”角色处理大规模数据并行任务。</li>
+<li><strong>关键架构辨析</strong>：在本讲的演进脉络中，GPU 并不是狭义上的固定功能“专用加速器”，而是一种<strong>可编程众核处理器（Programmable Manycore）</strong>——严格来说，它处在通用多核与纯专用加速器之间的中间地带。</li>
+</ul>
+<hr>
+<h2 id="六为什么走向硬件专用化从暗硅危机到-100-能效鸿沟">六、为什么走向硬件专用化？从暗硅危机到 100× 能效鸿沟</h2>
+<p>如果异构大小核已经缓解了串行瓶颈，为何现代 SoC 仍要塞入数十个专用加速器？答案藏在登纳德缩放终结后无法回避的物理现实——<strong>暗硅（Dark Silicon）</strong>。</p>
+<h3 id="1-暗硅dark-silicon的必然性">1. 暗硅（Dark Silicon）的必然性</h3>
+<p>回顾前述功耗约束推导：每一代新工艺中，晶体管总数翻倍（$N' = 2N$），但在恒定功耗墙下，芯片可承受的总开关吞吐仅能增长 $\sqrt{2}$ 倍（$N' f' = \sqrt{2} N f$）。这意味着：</p>
+<p>\[
+\frac{N_{\text{active}}'}{N'} = \frac{\sqrt{2}}{2} \approx 70.7\% \implies 1 - \frac{1}{\sqrt{2}} \approx 29.3\% \approx 30\%
+\]</p>
+<p>每一代工艺演进，我们都<strong>被迫无法同时开启约 $30\%$ 的新增晶体管</strong>（或者必须将所有晶体管的工作频率整体降低约 $30\%$）！随着工艺持续迭代，芯片上同一时刻必须保持断电/休眠的硅片比例（即“暗硅”）将不断攀升。</p>
+<p>这一危机直接催生了硬件专用化的系统性浪潮（里程碑文献包括 Esmaeilzadeh et al., ISCA '11 <em>Dark silicon and the end of multicore scaling</em> 以及 Venkatesh et al., ASPLOS '10 <em>Conservation cores: Reducing the energy of mature computations</em>）：</p>
+<ul>
+<li>既然传统通用设计无论如何都会留下大量同一时刻无法供电的闲置晶体管；</li>
+<li>与其让这些硅片空置，不如用它们为最核心、最高频的计算任务（如视频编解码、深度神经网络推理、加密解密、图像处理）构建<strong>定制专用硬件电路</strong>——需要某项功能时仅点亮对应的专用模块，其余模块保持断电，从而在恒定功耗包络下将有效算力提升数个数量级。</li>
+</ul>
+<h3 id="2-通用-cpu-为何极度低效">2. 通用 CPU 为何极度低效？</h3>
+<p>专用硬件究竟能比通用 CPU 省下多少能量？斯坦福大学 <strong>Mark Horowitz</strong> 在 ISSCC 2014 主题演讲中给出了震撼业界的指令级能耗拆解：</p>
+<figure class="book-figure"><img src="../assets/images/20_specialization_csd_s40.png" alt="Mark Horowitz（ISSCC '14）通用 CPU 单条指令能耗拆解图：执行一条总计消耗 70 pJ 的指令时，指令缓存（I-Cache）访问消耗 25 pJ，寄存器堆（Register File）访问消耗 6 pJ，流水线控制逻辑（译码、调度、时钟分配等）消耗约 38 pJ，真正执行加法运算（Add）的 ALU 能耗仅占右侧极窄红条（约 1%），揭示了约 100 倍的专用化能效提升空间" loading="lazy" /><figcaption>Mark Horowitz（ISSCC '14）通用 CPU 单条指令能耗拆解图：执行一条总计消耗 70 pJ 的指令时，指令缓存（I-Cache）访问消耗 25 pJ，寄存器堆（Register File）访问消耗 6 pJ，流水线控制逻辑（译码、调度、时钟分配等）消耗约 38 pJ，真正执行加法运算（Add）的 ALU 能耗仅占右侧极窄红条（约 1%），揭示了约 100 倍的专用化能效提升空间</figcaption></figure>
+<p>在一颗典型通用 CPU 中执行一条总计约 <strong>70 pJ</strong> 的算术指令时：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">能耗组成部分</th>
+<th style="text-align:center">典型能耗（45nm 基准）</th>
+<th style="text-align:left">占比与开销本质</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>指令缓存访问（I-Cache Access）</strong></td>
+<td style="text-align:center"><strong>25 pJ</strong></td>
+<td style="text-align:left">每周期重复从 SRAM 取指与 Tag 比对</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>寄存器堆访问（Register File Access）</strong></td>
+<td style="text-align:center"><strong>6 pJ</strong></td>
+<td style="text-align:left">多端口通用寄存器读写（支持乱序重命名则更高）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>控制与调度逻辑（Control）</strong></td>
+<td style="text-align:center"><strong>$\approx 38$ pJ</strong></td>
+<td style="text-align:left">指令译码、依赖检查、发射调度、时钟树与分支控制</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>实际算术运算（Add / ALU）</strong></td>
+<td style="text-align:center"><strong>$\approx 0.1\text{–}1$ pJ</strong></td>
+<td style="text-align:left">真正完成有效计算的电路能耗，仅占约 <strong>$1\%$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>通用 CPU 将约 <strong>$99\%$</strong> 的能耗都耗费在了“维持通用可编程性”的控制、取指、寄存器搬运与缓存标签开销上，真正用于有用计算的能耗仅占约 <strong>$1\%$</strong>。这一发现直接指明了硬件专用化高达 <strong>$100\times$</strong> 的能效提升空间！</p>
+<blockquote>
+<p><strong>延伸研究背景（Conservation Cores 与 Hameed 等 ISCA '10 实证拆解）</strong>：
+在 Conservation Cores（Venkatesh+ ASPLOS '10）与 Hameed 等人（Stanford, ISCA '10, <em>Understanding Sources of Inefficiency in General-Purpose Chips</em>）针对 H.264 高清视频编码器的经典对比研究中，研究者将一颗通用 RISC 处理器与同等工艺下的固定功能 ASIC 进行了逐级拆解，发现两者能效差距高达 <strong>$500\times$</strong>。他们通过逐步改造处理器量化了每一级专用化的收益：</p>
+<ol>
+<li>消除每条指令的取指/译码/通用控制开销并引入宽 <strong>SIMD</strong> 向量化（约 $10\times$）；</li>
+<li>针对领域数据位宽采用<strong>定制低精度算术与专用融合指令（Custom Datapath / Magic Instructions）</strong>（再获 $3\text{–}5\times$）；</li>
+<li>以显式管理的<strong>专用片上存储（Scratchpad）与专用互连</strong>替代通用数据缓存的 Tag 查找与多端口寄存器堆（再获 $5\text{–}10\times$），最终在纯定制数据流 ASIC 上完整兑现数百倍的能效与面积红利。</li>
+</ol>
+</blockquote>
+<h3 id="3-现代片上系统soc的演进蓝图">3. 现代片上系统（SoC）的演进蓝图</h3>
+<p>将上述洞见融入异构多核架构，便得到了现代 SoC 的标准蓝图：保留大核 CPU 处理复杂串行控制，保留部分小核 CPU 维持通用并行能力，同时<strong>用能效高出约 $100\times$ 的专用加速器替换掉部分小核 CPU</strong>——例如 DNN 神经网络加速器、专用视频编码器、乃至图计算处理器等模块，按需激活以突破暗硅功耗天花板。</p>
+<hr>
+<h2 id="七深入底层专用加速器的核心设计原则">七、深入底层：专用加速器的核心设计原则</h2>
+<p>一个高能效的领域专用加速器（DSA）内部究竟是如何设计的？其本质可归结为两大核心支柱：<strong>彻底消除通用控制开销</strong>与<strong>极致优化数据搬运</strong>。</p>
+<h3 id="1-原则一消除控制开销大规模复制极简定制电路">1. 原则一：消除控制开销，大规模复制极简定制电路</h3>
+<p>加速器的首要目标是“将几乎全部能量花在有用计算上”：</p>
+<ul>
+<li>剔除通用取指单元、复杂译码器、分支预测、乱序重命名（ROB/RAT）与隐式缓存一致性逻辑；</li>
+<li>将针对目标算子裁剪到极致的<strong>最小化定制运算电路</strong>（包括按需定制的低精度位宽，如 INT8/FP16/BF16）在硅片上大规模空间复制；</li>
+<li><strong>最大化空间并行度（Maximize Parallelism）</strong>、<strong>消除控制开销（Eliminate Overhead）</strong>，从而在特定计算领域内重新回到 $N \cdot f$ 的<strong>乐观性能缩放区间</strong>！</li>
+</ul>
+<h3 id="2-原则二数据搬运成为绝对主导瓶颈">2. 原则二：数据搬运成为绝对主导瓶颈</h3>
+<p>当通用 CPU 的控制开销被彻底剥离之后，芯片能耗结构发生了根本性反转。NVIDIA 首席科学家、斯坦福教授 <strong>Bill Dally</strong> 在 SC '15 主题演讲中指出：<strong>在消除 CPU 效率损失后，数据搬运（Data Movement）消耗了绝大部分能量。</strong></p>
+<figure class="book-figure"><img src="../assets/images/20_specialization_csd_s43.png" alt="Bill Dally（SC '15）芯片级计算与数据搬运能耗对比图：64-bit 双精度浮点运算仅需 20 pJ，而 256-bit 局部片上总线传输需 26 pJ，访问 8 kB 片上 SRAM 需 50 pJ，跨半芯片 256-bit 总线需 256 pJ，高效片外链路需 500 pJ，跨全芯片长距离总线需 1 nJ，而一次片外 DRAM 读写高达 16 nJ——数据搬运能耗比计算本身高出 1 到 3 个数量级" loading="lazy" /><figcaption>Bill Dally（SC '15）芯片级计算与数据搬运能耗对比图：64-bit 双精度浮点运算仅需 20 pJ，而 256-bit 局部片上总线传输需 26 pJ，访问 8 kB 片上 SRAM 需 50 pJ，跨半芯片 256-bit 总线需 256 pJ，高效片外链路需 500 pJ，跨全芯片长距离总线需 1 nJ，而一次片外 DRAM 读写高达 16 nJ——数据搬运能耗比计算本身高出 1 到 3 个数量级</figcaption></figure>
+<p>图中各层级操作的能耗数量级差异触目惊心：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">操作类型</th>
+<th style="text-align:center">典型能耗</th>
+<th style="text-align:center">相对单次 64-bit DP 运算倍数（或等价每 64-bit 折算）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>64-bit 双精度浮点运算（DP ALU）</strong></td>
+<td style="text-align:center"><strong>20 pJ</strong></td>
+<td style="text-align:center">$1\times$（基准）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>256-bit 局部短距总线搬运</strong></td>
+<td style="text-align:center"><strong>26 pJ</strong></td>
+<td style="text-align:center">$1.3\times$（每 64-bit 约 $6.5$ pJ）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>256-bit 访问 8 kB 片上 SRAM</strong></td>
+<td style="text-align:center"><strong>50 pJ</strong></td>
+<td style="text-align:center">$2.5\times$（每 64-bit 约 $12.5$ pJ）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>256-bit 半芯片宽度总线搬运</strong></td>
+<td style="text-align:center"><strong>256 pJ</strong></td>
+<td style="text-align:center">$12.8\times$（每 64-bit 约 $64$ pJ）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>高效片外高速链路传输</strong></td>
+<td style="text-align:center"><strong>500 pJ</strong></td>
+<td style="text-align:center">$25\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>256-bit 跨全芯片长距总线搬运</strong></td>
+<td style="text-align:center"><strong>1 nJ（1,000 pJ）</strong></td>
+<td style="text-align:center">$50\times$（每 64-bit 约 $250$ pJ）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片外 DRAM 读写访问（DRAM Rd/Wr）</strong></td>
+<td style="text-align:center"><strong>16 nJ（16,000 pJ）</strong></td>
+<td style="text-align:center"><strong>$800\times$</strong>（按 256-bit 计，每 64-bit 仍高达 <strong>$200\times$</strong>）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="3-加速器设计即算法设计bill-dally-cacm-20">3. 加速器设计即算法设计（Bill Dally, CACM '20）</h3>
+<p>正是由于“逻辑运算近乎免费，数据搬运代价高昂”，Bill Dally 在 <em>Communications of the ACM</em> (2020) 中提出了极具指导意义的工程准则：</p>
+<blockquote>
+<p>“要从专用硬件中获得高加速比与能效收益，通常必须修改底层算法……当逻辑电路近乎免费时，存储器便占据了主导地位。由于绝大多数加速器的芯片面积与功耗都由存储主导，仅凭考察存储访问开销，就能对其硬件成本做出合理的一阶估计。”</p>
+</blockquote>
+<p>这一准则直接决定了现代加速器的两大标志性微架构特征：</p>
+<ol>
+<li><strong>空间数据流直连（Direct PE-to-PE Routing，无寄存器堆中转）</strong>：中间计算结果直接通过短距离局部互连导线从一个运算单元（PE）路由到相邻的下一个运算单元，彻底省去反复读写集中式通用寄存器堆与长距离总线搬运的能耗；</li>
+<li><strong>大容量片上暂存器（Scratchpad Memory）</strong>：在计算阵列紧邻位置部署由软件/编译器显式管理的片上 SRAM 暂存器（替代传统硬件隐式管理、带有高昂 Tag 阵列与相联比较能耗的通用 Cache），将高复用权重、激活值与中间特征图牢牢锁定在片上，最大限度减少代价高昂的片外 DRAM 访问。</li>
+</ol>
+<h3 id="4-里程碑案例eyerissmit-isca-16">4. 里程碑案例：Eyeriss（MIT, ISCA '16）</h3>
+<p>由 MIT 与 NVIDIA 研究团队（Yu-Hsin Chen、Tushar Krishna、Joel Emer、Vivienne Sze）在 ISCA 2016 提出的 <strong>Eyeriss</strong> 是卷积神经网络（CNN）专用加速器的开创性代表：</p>
+<ul>
+<li><strong>大容量片上局部存储</strong>：采用多级片上 Scratchpad 缓冲（全局片上 SRAM Buffer + 每个 PE 内部的极小局部暂存器 RF），尽量缩短数据搬运物理距离；</li>
+<li><strong>面向 CNN 定制的片上互连网络拓扑</strong>：针对卷积算子中滤波器权重、输入特征图与部分和（Partial Sums）的三维空间复用规律，设计了可重构的多播/点对点片上网络与著名的<strong>行驻留（Row Stationary, RS）数据流</strong>，在芯片内部将输入数据与中间累加和的片外访存降至最低。</li>
+</ul>
+<hr>
+<h2 id="八硬件专用化的深层挑战与开放问题">八、硬件专用化的深层挑战与开放问题</h2>
+<p>尽管专用加速器能带来 $100\times$ 量级的局部能效飞跃，但将专用化推向整个计算生态时，系统架构师面临两大极其棘手的根本挑战：<strong>阿姆达尔定律的反噬</strong>与<strong>可编程性困境</strong>。</p>
+<h3 id="1-加速器时代的阿姆达尔定律amdahls-law-redux">1. 加速器时代的阿姆达尔定律（Amdahl's Law Redux）</h3>
+<ul>
+<li><strong>历史重演（Déjà vu）</strong>：与同构众核时代如出一辙，若一个加速器对某计算内核实现了 $1000\times$ 的局部加速，但该内核仅占总运行时间的 $90\%$，则整体端到端加速比上限仅为 $10\times$。要想真正兑现数百倍的系统级扩展，程序必须有 <strong>$\ge 99.9\%$</strong> 的执行时间运行在加速器上！</li>
+<li><strong>高昂的非经常性工程成本（NRE）与收益递减</strong>：设计、验证、流片并维护软件栈来支持一颗专用加速器需要耗费数千万美元的前期工程成本。现实世界中究竟有多少类工作负载既足够重要、算法又足够稳定，值得为其单独流片？</li>
+<li><strong>战略层面的灵魂发问</strong>：随着头部热点算子（视频、AI 矩阵乘、加解密）逐一被硬件固化，新增更多专用加速器的边际系统收益将迅速递减——<strong>硬件专用化究竟是一种可以长期延续的“性能缩放战略（Scaling Strategy）”，还是仅仅是一次性的“红利透支（One-off Boost）”？</strong></li>
+</ul>
+<h3 id="2-可编程性-vs-专用化的两难困境">2. 可编程性 vs. 专用化的两难困境</h3>
+<p>即使芯片上已经集成了丰富的异构加速器，如何让软件高效地使用它们依然困难重重：</p>
+<ul>
+<li><strong>操作系统层挑战</strong>：OS 如何向应用程序安全、统一、低开销地发现、发布、虚拟化与调度底层可用的各类异构加速器？</li>
+<li><strong>编程语言与编译器层挑战</strong>：编译器如何将高层通用代码自动分析、切分并映射到形态各异的专用加速器数据通路上？</li>
+<li><strong>当前主流工程折衷——领域特定语言（DSL）与框架</strong>（如 PyTorch、TensorFlow、Halide、TVM）：
+<ul>
+<li>通过将程序员限制在框架预先理解的高层抽象算子（如 <code>Conv2D</code>、<code>MatMul</code>、<code>LayerNorm</code>）之内，由底层高度手工调优的算子库桥接专用硬件；</li>
+<li><strong>痛点一（胶水代码瓶颈）</strong>：任何落在算子库之外的数据预处理、控制流或自定义逻辑只能回退到通用 CPU 执行，迅速演变为阿姆达尔串行瓶颈；</li>
+<li><strong>痛点二（创新滞后与算子缺失）</strong>：一旦前沿算法演化出框架/硬件尚未原生支持的新关键算子（如新型稀疏注意力或动态路由），硬件加速器将瞬间陷入无用武之地的尴尬境地。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="九迈向可编程通用加速粗粒度可重构阵列cgra">九、迈向可编程通用加速：粗粒度可重构阵列（CGRA）</h2>
+<p>为了在“通用 CPU 的高可编程性（但低效）”与“固定功能 ASIC 的极致能效（但不可编程）”之间开辟中间道路，学术界与工业界重新燃起了对<strong>可编程非冯·诺依曼空间架构</strong>的浓厚兴趣，其中最具代表性的架构形态便是<strong>粗粒度可重构阵列（Coarse-Grained Reconfigurable Arrays, CGRAs）</strong>。</p>
+<h3 id="1-cgra-的空间数据流执行机制">1. CGRA 的空间数据流执行机制</h3>
+<p>CGRA 的核心微架构设计包含以下关键要素：</p>
+<ul>
+<li><strong>大规模复制的处理单元（Processing Elements, PEs）</strong>：芯片主体由二维网格状排列的同构或异构 PE 阵列构成（Spatial Fabric），这是重回高效硬件扩展的必要前提；每个 PE 内部集成 ALU、小容量配置指令存储（存放静态 <code>opcode</code>、目的路由 <code>dst</code> 等）以及用于数据流同步的 <strong>Token Store</strong>（存放操作数 <code>op1</code>、<code>op2</code>、谓词 <code>pred</code> 与线程/迭代标签 <code>tid</code>），并通过<strong>片上互连网络（Fabric Network）</strong>与分布式片上存储相连。</li>
+<li><strong>指令空间静态映射（Map &amp; Stay）</strong>：与传统冯·诺依曼 CPU 每周期反复从 I-Cache 取指、在时间维度复用同一条流水线不同，CGRA 的编译器直接将程序的<strong>数据流图（Dataflow Graph, DFG）</strong>映射到二维 PE 阵列上——每条指令驻留在固定 PE 内，运算数据像流水一样沿着配置好的互连网直接流过各个 PE！</li>
+<li><strong>相比 FPGA 的编译优势</strong>：CGRA 以字级（Word-level）ALU 与粗粒度内存块为重构单位，而非 FPGA 的比特级查找表（LUT），因此能够直接从高级语言编译映射，<strong>极大地简化了综合与布局布线（Synthesis &amp; Place-and-Route）的复杂度</strong>，同时大幅减少了互连面积与功耗开销。</li>
+<li><strong>历史演进脉络</strong>：这一思想拥有深厚的体系结构学术渊源，早期代表作包括 <strong>TRIPS、Garp、PipeRench、DySER</strong> 等空间计算与可重构数据流架构。</li>
+</ul>
+<h3 id="2-现代代表案例plasticine-与-sambanova">2. 现代代表案例：Plasticine 与 SambaNova</h3>
+<p>斯坦福大学 <strong>Kunle Olukotun</strong> 团队在 ISCA 2017 提出的 <strong>Plasticine</strong>（Prabhakar et al., ISCA '17）是现代可重构数据流架构（CGRA / RDU）的里程碑设计，并成功商业化为 AI 芯片独角兽 <strong>SambaNova</strong>（截至 2021 年 4 月估值已达 51 亿美元）。</p>
+<figure class="book-figure"><img src="../assets/images/20_specialization_csd_s53.png" alt="Kunle Olukotun 团队（ISCA '17）Plasticine CGRA 架构图：左上为全局棋盘状空间阵列，由模式计算单元（PCU）、模式存储单元（PMU）与片上交换开关（S）交替互联，左右边缘配置地址生成器（AG）与访存合并单元（Coalescing Unit）；右下为单个 PCU 内部微架构，包含标量/向量输入 FIFO、标量交叉开关（Scalar Xbar）、嵌套循环控制块与计数器（C0–C3）以及多级流水线寄存器（PR）与功能单元（FU）组成的二维 SIMD 流水线阵列" loading="lazy" /><figcaption>Kunle Olukotun 团队（ISCA '17）Plasticine CGRA 架构图：左上为全局棋盘状空间阵列，由模式计算单元（PCU）、模式存储单元（PMU）与片上交换开关（S）交替互联，左右边缘配置地址生成器（AG）与访存合并单元（Coalescing Unit）；右下为单个 PCU 内部微架构，包含标量/向量输入 FIFO、标量交叉开关（Scalar Xbar）、嵌套循环控制块与计数器（C0–C3）以及多级流水线寄存器（PR）与功能单元（FU）组成的二维 SIMD 流水线阵列</figcaption></figure>
+<p>如图所示，Plasticine 通过精细的粗粒度模块化抽象同时兼顾了高吞吐、低能耗与高级语言可编程性：</p>
+<ul>
+<li><strong>棋盘式计算-存储解耦阵列</strong>：芯片内部交替排布<strong>模式计算单元（Pattern Compute Unit, PCU）</strong>与<strong>模式存储单元（Pattern Memory Unit, PMU）</strong>，由分布式片上交换网络（<code>S</code>）互连；芯片边缘通过<strong>地址生成器（Address Generator, AG）</strong>与<strong>访存合并单元（Coalescing Unit）</strong>高效对接片外存储带宽。</li>
+<li><strong>PCU 内部硬件化循环与 SIMD 流水线</strong>：每个 PCU 内部配备标量 FIFO（经 Scalar Xbar 分发）、向量 FIFO、硬件循环控制块与多级计数器（<code>C0</code>–<code>C3</code>），直接驱动由流水线寄存器（<code>PR</code>）和功能单元（<code>FU</code>）交替级联构成的二维向量计算阵列，无需逐条取指即可高效执行复杂嵌套循环（如 Map、Reduce、Zip、Stencil、MatMul 等并行模式）。</li>
+<li><strong>PMU 分布式片上暂存</strong>：PMU 将大容量片上 Scratchpad SRAM 紧邻 PCU 分布，并支持多体并行（Banking）与双缓冲流水线，彻底贯彻了“把数据留在计算单元旁边”的 DSA 黄金法则。</li>
+</ul>
+<hr>
+<h2 id="十全讲核心脉络总结">十、全讲核心脉络总结</h2>
+<p>从单核频率缩放的终结到今天数十个加速器共存的异构 SoC，硬件专用化并非偶然的技术潮流，而是半导体物理规律倒逼下的必然归宿：</p>
+<ol>
+<li><strong>物理约束</strong>：登纳德缩放终结导致功耗墙与每代约 $30\%$ 的<strong>暗硅危机</strong>，通用单核与纯同构众核双双触及扩展天花板。</li>
+<li><strong>能效根源</strong>：通用 CPU 将约 <strong>$99\%$</strong> 的能耗消耗在取指、译码、控制与寄存器/缓存管理上；消除控制开销后，<strong>片外 DRAM 搬运（16 nJ）与片上算术运算（20 pJ）之间近千倍的能耗差</strong>成为决定架构成败的第一矛盾。</li>
+<li><strong>设计范式</strong>：领域专用加速器（DSA）通过<strong>极简定制数据通路 + 空间直连无寄存器中转 + 显式片上 Scratchpad 存储 + 算法-硬件协同设计</strong>，在目标领域兑现 $100\times$ 以上能效飞跃。</li>
+<li><strong>未来边界</strong>：如何在突破阿姆达尔串行瓶颈的同时，借助 DSL、编译器与 CGRA/RDU 等可编程空间架构在“极致能效”与“软件灵活性”之间找到长期可持续的平衡点，正是下一代计算机体系结构与系统工程师的核心使命。</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../20_heterogeneity/"><span class="pager-dir">← 上一节 (Lec 20B)</span><span class="pager-title">L20B 异构多核与能效架构</span></a>
+        <a class="pager-card next" href="../21_dl_data_parallel/"><span class="pager-dir">下一节 (Lec 21) →</span><span class="pager-title">L21 深度学习数据并行</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一当今芯片世界通用-cpu-已退居硅片一隅">一、当今芯片世界：通用 CPU 已退居硅片一隅</a></li><li class="toc-h3"><a href="#本讲四大核心结论takeaways">本讲四大核心结论（Takeaways）</a></li><li class="toc-h2"><a href="#二为何必须关注硬件性能缩放与算法-硬件协同">二、为何必须关注硬件？性能缩放与算法-硬件协同</a></li><li class="toc-h2"><a href="#三摩尔定律与经典单核性能缩放模型">三、摩尔定律与经典单核性能缩放模型</a></li><li class="toc-h3"><a href="#1-摩尔定律的几何红利">1. 摩尔定律的几何红利</a></li><li class="toc-h3"><a href="#2-乐观模型-vs-悲观模型">2. 乐观模型 vs. 悲观模型</a></li><li class="toc-h3"><a href="#3-更贴近历史的单核模型pollack-经验法则">3. 更贴近历史的单核模型（Pollack 经验法则）</a></li><li class="toc-h2"><a href="#四房间里的大象功耗墙与登纳德缩放的终结">四、房间里的大象：功耗墙与登纳德缩放的终结</a></li><li class="toc-h3"><a href="#1-cmos-动态功耗与几何缩放关系">1. CMOS 动态功耗与几何缩放关系</a></li><li class="toc-h3"><a href="#2-登纳德缩放dennard-scaling恒定功耗的黄金时代">2. 登纳德缩放（Dennard Scaling）：恒定功耗的黄金时代</a></li><li class="toc-h3"><a href="#3-约-2003-年登纳德缩放终结">3. 约 2003 年：登纳德缩放终结</a></li><li class="toc-h3"><a href="#4-工艺缩放现状小结">4. 工艺缩放现状小结</a></li><li class="toc-h2"><a href="#五回到绘图板多核众核与异构架构">五、回到绘图板：多核、众核与异构架构</a></li><li class="toc-h3"><a href="#1-同构众核设计manycore-designs">1. 同构众核设计（Manycore Designs）</a></li><li class="toc-h3"><a href="#2-异构非对称多核heterogeneous-asymmetric-multicore">2. 异构/非对称多核（Heterogeneous / Asymmetric Multicore）</a></li><li class="toc-h3"><a href="#3-现实系统中的异构与众核">3. 现实系统中的异构与众核</a></li><li class="toc-h2"><a href="#六为什么走向硬件专用化从暗硅危机到-100-能效鸿沟">六、为什么走向硬件专用化？从暗硅危机到 100× 能效鸿沟</a></li><li class="toc-h3"><a href="#1-暗硅dark-silicon的必然性">1. 暗硅（Dark Silicon）的必然性</a></li><li class="toc-h3"><a href="#2-通用-cpu-为何极度低效">2. 通用 CPU 为何极度低效？</a></li><li class="toc-h3"><a href="#3-现代片上系统soc的演进蓝图">3. 现代片上系统（SoC）的演进蓝图</a></li><li class="toc-h2"><a href="#七深入底层专用加速器的核心设计原则">七、深入底层：专用加速器的核心设计原则</a></li><li class="toc-h3"><a href="#1-原则一消除控制开销大规模复制极简定制电路">1. 原则一：消除控制开销，大规模复制极简定制电路</a></li><li class="toc-h3"><a href="#2-原则二数据搬运成为绝对主导瓶颈">2. 原则二：数据搬运成为绝对主导瓶颈</a></li><li class="toc-h3"><a href="#3-加速器设计即算法设计bill-dally-cacm-20">3. 加速器设计即算法设计（Bill Dally, CACM '20）</a></li><li class="toc-h3"><a href="#4-里程碑案例eyerissmit-isca-16">4. 里程碑案例：Eyeriss（MIT, ISCA '16）</a></li><li class="toc-h2"><a href="#八硬件专用化的深层挑战与开放问题">八、硬件专用化的深层挑战与开放问题</a></li><li class="toc-h3"><a href="#1-加速器时代的阿姆达尔定律amdahls-law-redux">1. 加速器时代的阿姆达尔定律（Amdahl's Law Redux）</a></li><li class="toc-h3"><a href="#2-可编程性-vs-专用化的两难困境">2. 可编程性 vs. 专用化的两难困境</a></li><li class="toc-h2"><a href="#九迈向可编程通用加速粗粒度可重构阵列cgra">九、迈向可编程通用加速：粗粒度可重构阵列（CGRA）</a></li><li class="toc-h3"><a href="#1-cgra-的空间数据流执行机制">1. CGRA 的空间数据流执行机制</a></li><li class="toc-h3"><a href="#2-现代代表案例plasticine-与-sambanova">2. 现代代表案例：Plasticine 与 SambaNova</a></li><li class="toc-h2"><a href="#十全讲核心脉络总结">十、全讲核心脉络总结</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

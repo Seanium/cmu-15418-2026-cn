@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 03：现代多核处理器——多核、SIMD 向量化与硬件多线程 · 交互精学版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="指令流/数据流并发、AVX SIMD 执行与细/粗粒度多线程延迟隐藏" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../03_basicarch/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link active" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 03 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 03：现代多核处理器——多核、SIMD 向量化与硬件多线程</h1>
+        <p class="chapter-subtitle">指令流/数据流并发、AVX SIMD 执行与细/粗粒度多线程延迟隐藏</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../03_basicarch/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>如果说 Lecture 02 揭示了<strong>单指令流指令级并行（ILP）的收益递减墙与功耗墙</strong>，那么 Lecture 03 则正式给出了现代处理器（CPU 与 GPU）跨越这堵墙的<strong>四大微架构支柱</strong>：用<strong>多核复制（Multi-Core）</strong>替代无止境的单核复杂度堆砌，用 <strong>SIMD 向量化</strong>将取指/译码控制开销均摊到多条运算通道，用<strong>硬件多线程（Hardware Multi-Threading）</strong>以吞吐换延迟来掩盖百周期级 DRAM 停顿，并直面现代芯片最残酷的物理天花板——<strong>内存带宽与算术强度（Arithmetic Intensity）</strong>。本精学版在保留全部核心图解的基础上，对每一条架构权衡给出完整的数学推导、硬件面积/端口分析与可执行性能建模。</p>
+<hr>
+<h2 id="一体系结构全景与学习路线图">一、体系结构全景与学习路线图</h2>
+<p>现代并行计算机的所有硬件特性，本质上都是对两类核心瓶颈的工程回应：</p>
+<pre><code class="hljs language-text">                       现代处理器微架构设计空间的四大支柱
+                                       │
+          ┌────────────────────────────┴────────────────────────────┐
+          ▼                                                         ▼
+   【维度 A：扩大并行算力】                                   【维度 B：攻克访存墙】
+   ├── 1. 多核复制 (Multi-Core / TLP)                        ├── 3. 访存延迟 (Latency: ~100–300 cycles)
+   │      独立指令流，以简单核心换取总吞吐                     │      ├─ 降低延迟：多级缓存 (L1/L2/L3)
+   │      代价：串行代码变慢，需软件显式并行                   │      └─ 隐藏延迟：硬件预取 + 硬件多线程 (MT/SMT)
+   └── 2. 向量执行 (SIMD / DLP)                              └── 4. 访存带宽 (Bandwidth: 25–3000+ GB/s)
+          共享指令流，摊薄取指/译码硅片成本                          物理极限！任何延迟隐藏都无法突破带宽天花板
+          代价：控制流分歧 (Divergence) 导致通道掩码浪费             解法：提升算术强度 (AI) 与片上数据复用
+</code></pre>
+<div class="callout"><p><strong>架构师的第一直觉</strong>：在阅读任何并行程序性能剖析（Profiling）报告前，先问四个正交问题：</p>
+<ol>
+<li><strong>核数利用率（TLP）</strong>：所有物理核心是否都在执行独立线程？</li>
+<li><strong>向量通道效率（SIMD）</strong>：指令流是否已向量化，且分支分歧是否让大部分通道被掩码丢弃？</li>
+<li><strong>停顿掩盖度（Latency Hiding）</strong>：硬件线程数与片上上下文容量是否足以在 DRAM 访存期间保持 ALU 忙碌？</li>
+<li><strong>带宽天花板（Bandwidth Bound）</strong>：程序的算术强度 $\text{AI}$ 是否超过硬件脊点（Ridge Point）？若低于脊点，再优化线程调度或指令排布也无法突破显存/内存总线极限。</li>
+</ol>
+</div>
+<hr>
+<h2 id="二多核复制的硅片经济学pollack-定律与单核退化悖论">二、多核复制的硅片经济学：Pollack 定律与单核退化悖论</h2>
+<p>课件第 13–15 页抛出了一个反直觉的数值例子：将一颗复杂大核替换为两颗简单核心，单核速度降至原先的 $0.75\times$，双核聚合速度可达 $2 \times 0.75 = 1.5\times$；但如果运行未并行化的串行 <code>sinx</code>，程序反而退化为 $0.75\times$。</p>
+<p>这一数字并非随意拍脑袋，而是源于微架构领域著名的<strong>波拉克经验定律（Pollack's Rule）</strong>：在相同制程节点下，单核微架构性能大致与核心晶体管面积的平方根成正比：</p>
+<p>\[\text{Perf}_{\text{single}}(A) \propto \sqrt{A}\]</p>
+<p>假设总芯片核心面积预算固定为 $A_0$，若将其均分为 $N$ 颗结构更简洁的对称核心（每核面积 $A_0 / N$），则：</p>
+<ul>
+<li><strong>单核性能</strong>：$\text{Perf}_{\text{1-core}} = \sqrt{\frac{A_0}{N}} = \frac{1}{\sqrt{N}} \cdot \text{Perf}_{\text{baseline}}$</li>
+<li><strong>全芯片理想并行吞吐</strong>：$\text{Perf}_{N\text{-core}} = N \cdot \frac{1}{\sqrt{N}} \cdot \text{Perf}_{\text{baseline}} = \sqrt{N} \cdot \text{Perf}_{\text{baseline}}$</li>
+</ul>
+<p>代入 $N = 2$ 可得：单核性能为 $1/\sqrt{2} \approx 0.707\times$（与课件 $0.75\times$ 高度吻合），双核聚合吞吐为 $\sqrt{2} \approx 1.414\times$（与课件 $1.5\times$ 高度吻合）。同时，由于乱序发射队列（Issue Queue）、旁路网络（Bypass Network）和重命名表的动态功耗随核心发射宽度超线性增长，采用 $N$ 颗简化核心在<strong>每瓦特性能（Perf/Watt）</strong>上的优势甚至远大于面积效率优势。</p>
+<figure class="book-figure"><img src="../../assets/images/03_basicarch_s39.png" alt="课件 Slide 39：Intel Core i9 (Coffee Lake) 8 核 × 8 宽 AVX2 SIMD 芯片组织与 CMU 校内机器规格。多核提供 8 条独立控制流，每核内部用一套 Fetch/Decode 驱动 8 条 32 位浮点 ALU 通道，形成“跨核 TLP + 核内 DLP”的两级并行。" loading="lazy" /><figcaption>课件 Slide 39：Intel Core i9 (Coffee Lake) 8 核 × 8 宽 AVX2 SIMD 芯片组织与 CMU 校内机器规格。多核提供 8 条独立控制流，每核内部用一套 Fetch/Decode 驱动 8 条 32 位浮点 ALU 通道，形成“跨核 TLP + 核内 DLP”的两级并行。</figcaption></figure>
+<hr>
+<h2 id="三simd-向量化与控制流分歧的精确效率模型">三、SIMD 向量化与控制流分歧的精确效率模型</h2>
+<h3 id="31-硬件为何偏爱-simd控制开销摊薄">3.1 硬件为何偏爱 SIMD：控制开销摊薄</h3>
+<p>在一颗现代 CPU 核心中，真正执行加乘运算的浮点 ALU 仅占极小的硅片面积；大头开销在于前端取指、x86 变长译码、寄存器重命名、乱序调度器以及分支预测器。SIMD 通过让<strong>一套控制前端同时向 $W$ 条数据通道（Lanes）广播同一条指令</strong>，在几乎不增加前端控制晶体管的前提下，使单核峰值算力扩大 $W$ 倍（SSE $W=4$、AVX2 $W=8$、AVX-512 $W=16$、NVIDIA GPU Warp $W=32$）。</p>
+<p>对比 CPU 与 GPU 的两种实现路线：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">CPU 显式 SIMD（Explicit SIMD）</th>
+<th style="text-align:left">GPU 隐式 SIMD / SIMT（Implicit SIMD）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>指令集呈现</strong></td>
+<td style="text-align:left">二进制中显式包含向量指令（<code>vmovaps</code>, <code>vmulps</code>, <code>vfmadd231ps</code>）</td>
+<td style="text-align:left">编译器生成看似标量的线程指令（PTX / SASS 标量视角）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>向量化时机</strong></td>
+<td style="text-align:left"><strong>编译期</strong>（手写 Intrinsics / <code>forall</code> 语言 / 自动向量化）</td>
+<td style="text-align:left"><strong>运行期硬件</strong>将 32 个相邻线程捆绑为一个 Warp 锁步发射</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分支掩码实现</strong></td>
+<td style="text-align:left">软件/编译器生成比较掩码指令（<code>vcmpps</code>）+ 条件混合（<code>vblendvps</code> / AVX-512 <code>k0–k7</code> 谓词寄存器）</td>
+<td style="text-align:left">硬件维护 <strong>Active Mask（活跃掩码）</strong> 与 <strong>SIMT 重聚栈（Reconvergence Stack）</strong> 自动管理</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>典型宽度 $W$</strong></td>
+<td style="text-align:left">4（SSE）、8（AVX2）、16（AVX-512）</td>
+<td style="text-align:left">32（NVIDIA Warp）、32/64（AMD Wavefront）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="32-控制流分歧control-divergence的数学推导">3.2 控制流分歧（Control Divergence）的数学推导</h3>
+<figure class="book-figure"><img src="../../assets/images/03_basicarch_s34.png" alt="课件 Slide 34：8 宽 SIMD 在 `if (x &gt; 0)` 分支上的掩码执行时序图。条件求值掩码为 `T, T, F, T, F, F, F, F`，两个分支必须串行轮流执行，非活跃通道的计算结果被丢弃（红叉）。" loading="lazy" /><figcaption>课件 Slide 34：8 宽 SIMD 在 <code>if (x &gt; 0)</code> 分支上的掩码执行时序图。条件求值掩码为 <code>T, T, F, T, F, F, F, F</code>，两个分支必须串行轮流执行，非活跃通道的计算结果被丢弃（红叉）。</figcaption></figure>
+<p>考虑一个宽度为 $W$ 的 SIMD 执行单元处理 <code>if (cond) { ThenBlock } else { ElseBlock }</code>：</p>
+<ul>
+<li>设 <code>ThenBlock</code> 需要 $C_{\text{then}}$ 个周期，<code>ElseBlock</code> 需要 $C_{\text{else}}$ 个周期；</li>
+<li>设当前向量组（或 Warp）中有 $k \in \{0, 1, \dots, W\}$ 条通道满足 <code>cond == true</code>，其余 $W - k$ 条通道满足 <code>cond == false</code>。</li>
+</ul>
+<p>根据分支一致性分为两种情况：</p>
+<ol>
+<li><strong>一致性执行（Coherent Execution，$k = W$ 或 $k = 0$）</strong>：
+<ul>
+<li>若 $k = W$，硬件/编译期分支跳过 <code>ElseBlock</code>，总耗时 $C_{\text{then}}$，全部 $W$ 条通道均有效，通道利用率 $\eta_{\text{SIMD}} = 100\%$；</li>
+<li>若 $k = 0$，跳过 <code>ThenBlock</code>，总耗时 $C_{\text{else}}$，利用率 $\eta_{\text{SIMD}} = 100\%$。</li>
+</ul>
+</li>
+<li><strong>分歧执行（Divergent Execution，$1 \le k \le W - 1$）</strong>：
+<ul>
+<li>硬件必须<strong>串行执行两条路径</strong>，总消耗时钟周期为 $C_{\text{then}} + C_{\text{else}}$，总供给通道周期（Lane-Cycles）为 $W(C_{\text{then}} + C_{\text{else}})$；</li>
+<li>其中真正产生有效结果的通道周期为 $k \cdot C_{\text{then}} + (W - k) \cdot C_{\text{else}}$；</li>
+<li>因此，该分支区块的 <strong>SIMD 通道有效利用率</strong>精确为：</li>
+</ul>
+</li>
+</ol>
+<p>\[\eta_{\text{SIMD}}(k) = \frac{k \cdot C_{\text{then}} + (W - k) \cdot C_{\text{else}}}{W \cdot (C_{\text{then}} + C_{\text{else}})}\]</p>
+<p><strong>代入课件 Slide 34 精确验证</strong>：图中 $W = 8$，$k = 3$（ALU 1、2、4 为 <code>T</code>），$C_{\text{then}} = 3$ 周期，$C_{\text{else}} = 2$ 周期：</p>
+<p>\[\eta_{\text{SIMD}}(3) = \frac{3 \times 3 + 5 \times 2}{8 \times (3 + 2)} = \frac{9 + 10}{40} = \frac{19}{40} = 47.5\%\]</p>
+<p>再考察<strong>极端最坏情况</strong>：当存在极长单边分支（$C_{\text{then}} \gg C_{\text{else}} \approx 0$）且仅有 $k = 1$ 条通道命中该分支时：</p>
+<p>\[\lim_{C_{\text{else}} \to 0} \eta_{\text{SIMD}}(1) = \frac{1}{W}\]</p>
+<p>在 8 宽 AVX2 上效率暴跌至 <strong>$1/8 = 12.5\%$</strong>；在 32 宽 GPU Warp 上暴跌至 <strong>$1/32 = 3.125\%$</strong>！</p>
+<p>更严峻的是<strong>高宽度下的概率坍缩</strong>：假设各元素进入 <code>if</code> 分支彼此独立且概率为 $p$，整个宽度为 $W$ 的向量组保持一致（无需串行执行两条路径）的概率仅为：</p>
+<p>\[P(\text{coherent}) = p^W + (1 - p)^W\]</p>
+<p>若 $p = 0.5$：</p>
+<ul>
+<li>在 $W = 8$ 的 CPU AVX2 上，$P(\text{coherent}) = 2 \times 0.5^8 \approx 0.78\%$；</li>
+<li>在 $W = 32$ 的 GPU Warp 上，$P(\text{coherent}) = 2 \times 0.5^{32} \approx 4.66 \times 10^{-10}$（几乎 100% 发生分歧）！</li>
+</ul>
+<div class="callout"><p><strong>工程优化启示</strong>：对抗 SIMD/SIMT 分歧的核心手段并非避免写 <code>if</code>，而是<strong>确保分支条件在同一向量组/Warp 内高度一致</strong>——例如在物理仿真、光线追踪或稀疏矩阵计算中，预先按任务类型或空间区域对输入数据进行<strong>流压缩（Stream Compaction）</strong>或<strong>基数排序（Radix Sort）</strong>，使走向相同分支的元素在内存中连续排布。</p>
+</div>
+<hr>
+<h2 id="四硬件多线程与延迟隐藏利特尔定律littles-law定量推导">四、硬件多线程与延迟隐藏：利特尔定律（Little's Law）定量推导</h2>
+<h3 id="41-为什么多线程能藏住百周期级访存停顿">4.1 为什么多线程能“藏住”百周期级访存停顿？</h3>
+<p>缓存（Caches）与硬件多线程（Multi-Threading）对抗访存停顿的物理机制截然不同：</p>
+<ul>
+<li><strong>缓存（Latency Reduction）</strong>：把数据拉到离 ALU 只有 1–4 周期距离的片上 SRAM，<strong>缩短</strong>单次访存本身的等待时间；</li>
+<li><strong>硬件多线程（Latency Hiding）</strong>：不缩短单次 DRAM 访问的物理延迟（依然是 100–300 周期），而是在线程 A 等待 DRAM 返回的空窗期内，将 ALU 切换给就绪的线程 B、C、D 执行，使 ALU 在时间轴上持续满载。</li>
+</ul>
+<h3 id="42-基于利特尔定律littles-law的最小硬件线程数推导">4.2 基于利特尔定律（Little's Law）的最小硬件线程数推导</h3>
+<p>排队论中的<strong>利特尔定律</strong>指出：在稳态系统中，系统内平均并发任务数 $L$ 等于平均吞吐率 $\lambda$ 与单任务平均驻留时间 $W$ 的乘积：</p>
+<p>\[L = \lambda \cdot W\]</p>
+<p>将一颗处理器核心的“执行-停顿”循环建模为稳态闭环系统：</p>
+<ul>
+<li>设每个线程连续执行 $T_{\text{run}}$ 个周期的算术指令后，发起一次主存访问并触发长度为 $L_{\text{stall}}$ 个周期的访存停顿；</li>
+<li>单个线程完成一轮“执行 + 停顿”的总周期数为 $W_{\text{cycle}} = T_{\text{run}} + L_{\text{stall}}$；</li>
+<li>为使核心 ALU 达到 $100\%$ 饱和利用率，核心每 $T_{\text{run}}$ 周期必须完成 1 个线程的计算段，即目标服务吞吐率为 $\lambda_{\text{target}} = \frac{1}{T_{\text{run}}}$（单位：线程段 / 周期）。</li>
+</ul>
+<p>代入利特尔定律，维持 ALU 满载所需的最小并发硬件线程数为：</p>
+<p>\[N_{\text{hw-threads}} \ge \left\lceil \lambda_{\text{target}} \cdot W_{\text{cycle}} \right\rceil = \left\lceil \frac{T_{\text{run}} + L_{\text{stall}}}{T_{\text{run}}} \right\rceil = 1 + \left\lceil \frac{L_{\text{stall}}}{T_{\text{run}}} \right\rceil\]</p>
+<p>当访存延迟远大于连续计算区间（$L_{\text{stall}} \gg T_{\text{run}}$）时，常近似写作工程速算公式：</p>
+<p>\[N_{\text{hw-threads}} \ge \left\lceil \frac{L_{\text{stall}}}{T_{\text{run}}} \right\rceil\]</p>
+<p><strong>直观物理解释</strong>：当 Thread 1 进入长达 $L_{\text{stall}}$ 周期的停顿时，必须至少还有 $\lceil L_{\text{stall}} / T_{\text{run}} \rceil$ 个<strong>其他</strong>就绪线程轮番顶上（各执行 $T_{\text{run}}$ 周期），才能在 Thread 1 数据返回前不出现任何空泡；加上正在停顿的 Thread 1 本身，总计需要 $1 + \lceil L_{\text{stall}} / T_{\text{run}} \rceil$ 个硬件线程。</p>
+<h3 id="43-计入切换开销粗粒度-vs-细粒度多线程">4.3 计入切换开销：粗粒度 vs 细粒度多线程</h3>
+<ul>
+<li><strong>细粒度交错多线程（Fine-Grained Interleaved MT）</strong>：硬件在每个周期零开销切换线程（$T_{\text{switch}} = 0$），每个线程指令流水线天然隔离（无须复杂转发/冒险检测），只要 $N \ge 1 + \lceil L_{\text{stall}} / T_{\text{run}} \rceil$ 即可达到 $100\%$ ALU 利用率。</li>
+<li><strong>粗粒度多线程（Coarse-Grained / Switch-on-Event MT）</strong>：仅在遭遇长延迟停顿（如 L2/L3 Cache Miss）时切换线程，需要冲刷并重新填充流水线，产生 $T_{\text{switch}}$ 周期的切换气泡。此时：
+<ul>
+<li>单核最高可达 ALU 利用率受限于切换气泡：
+\[U_{\max} = \frac{T_{\text{run}}}{T_{\text{run}} + T_{\text{switch}}}\]</li>
+<li>隐藏 $L_{\text{stall}}$ 所需线程数为 $N_{\text{hw-threads}} \ge 1 + \left\lceil \frac{L_{\text{stall}}}{T_{\text{run}} + T_{\text{switch}}} \right\rceil$。</li>
+</ul>
+</li>
+</ul>
+<h3 id="44-吞吐计算权衡与带宽-延迟积bandwidth-delay-product">4.4 吞吐计算权衡与带宽-延迟积（Bandwidth-Delay Product）</h3>
+<p>当芯片上实际驻留 $N > 1 + L_{\text{stall}} / T_{\text{run}}$ 个就绪线程时，系统进入<strong>吞吐饱和区</strong>：</p>
+<ul>
+<li><strong>整体吞吐量</strong>达到峰值（每周期都有指令发射）；</li>
+<li><strong>单线程完成时间</strong>被拉长：原本单线程独占核时一轮耗时 $T_{\text{run}} + L_{\text{stall}}$；现在需排队等待其他 $N - 1$ 个线程各跑一轮，单线程周期膨胀至 $N \cdot T_{\text{run}} > T_{\text{run}} + L_{\text{stall}}$（这正是 Slide 55 中 Thread 1 处于 <code>Runnable</code> 状态却必须等待的根源）。</li>
+</ul>
+<p>将利特尔定律直接应用于<strong>片外 DRAM 内存子系统</strong>，还可得到决定内存并行度（MLP）的<strong>带宽-延迟积（Bandwidth-Delay Product, BDP）</strong>：</p>
+<p>\[\text{Bytes-in-Flight} = B_{\text{mem}} \times L_{\text{DRAM}}\]</p>
+<p>以 NVIDIA GTX 480 为例（$B_{\text{mem}} = 177\text{ GB/s}$，假设片外 GDDR5 有效访问延迟 $L_{\text{DRAM}} \approx 300\text{ ns}$）：</p>
+<p>\[\text{Bytes-in-Flight} = 177 \times 10^9\text{ B/s} \times 300 \times 10^{-9}\text{ s} = 53.1\text{ KB}\]</p>
+<p>这意味着为了真正打满 177 GB/s 的显存总线，整颗 GPU 上在任意时刻必须同时有超过 <strong>53 KB</strong>（即超过 400 个 128 字节缓存行！）的<strong>未完成访存事务（Outstanding Memory Requests）</strong>处于在途状态。这正是 GPU 需要全片维护 23,000+ 并发线程的物理根源。</p>
+<hr>
+<h2 id="五四大微架构执行槽位全景对比superscalar-fine-grained-mt-smt-simd">五、四大微架构执行槽位全景对比（Superscalar / Fine-Grained MT / SMT / SIMD）</h2>
+<p>为了彻底消除概念混淆，下面用一张精确的执行槽位时序图（假设核内发射宽度为 4 槽，时间沿纵轴向下推进），横向对比四种硬件机制如何消除<strong>横向浪费（Horizontal Waste，同一周期内有发射槽空闲）</strong>与<strong>纵向浪费（Vertical Waste，整个时钟周期因长停顿完全空转）</strong>：</p>
+<pre><code class="hljs language-text">  时钟   (A) 单线程超标量         (B) 细粒度交错多线程      (C) 同时多线程 (SMT)        (D) 4 宽 SIMD 向量核
+  周期   (Superscalar ILP)       (Fine-Grained MT)        (Superscalar + MT)         (Single Stream, 4 Lanes)
+        Slot0 Slot1 Slot2 Slot3  Slot0 Slot1 Slot2 Slot3  Slot0 Slot1 Slot2 Slot3    Lane0 Lane1 Lane2 Lane3
+  ────  ───────────────────────  ───────────────────────  ───────────────────────    ───────────────────────
+   T1   [ T1 ][ T1 ][    ][    ] [ T1 ][ T1 ][    ][    ] [ T1 ][ T1 ][ T2 ][ T2 ]   [I0:d0][I0:d1][I0:d2][I0:d3]
+   T2   [ T1 ][    ][    ][    ] [ T2 ][    ][    ][    ] [ T1 ][ T2 ][ T3 ][ T3 ]   [I1:d0][I1:d1][I1:d2][I1:d3]
+   T3   [    ][    ][    ][    ] [ T3 ][ T3 ][ T3 ][    ] [ T2 ][ T3 ][ T4 ][    ]   [I2:d0][  X  ][I2:d2][  X  ]
+   T4   [    ][    ][    ][    ] [ T4 ][ T4 ][    ][    ] [ T3 ][ T4 ][ T4 ][ T1 ]   [  X  ][I3:d1][  X  ][I3:d3]
+   T5   [ T1 ][ T1 ][ T1 ][    ] [ T1 ][ T1 ][ T1 ][    ] [ T1 ][ T1 ][ T2 ][ T3 ]   [I4:d0][I4:d1][I4:d2][I4:d3]
+   T6   [    ][    ][    ][    ] [ T2 ][ T2 ][    ][    ] [ T2 ][ T4 ][ T4 ][ T1 ]   [  ..  全 4 通道 DRAM 停顿 .. ]
+  ────  ───────────────────────  ───────────────────────  ───────────────────────    ───────────────────────
+  浪费  严重横向浪费 + 严重纵向   消除纵向浪费(T1停顿时切    同时消除横向浪费与纵向      零前端冗余，但分支分歧(T3/T4)
+  特征  浪费(T3/T4/T6全空泡)      T2/T3/T4)，但仍有横向浪费  浪费！单周期混发多条线程    产生掩码空洞(X)，且仍惧停顿
+</code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">架构形态</th>
+<th style="text-align:center">消除横向浪费</th>
+<th style="text-align:center">消除纵向浪费</th>
+<th style="text-align:center">指令流数/周期</th>
+<th style="text-align:left">硬件核心复杂度来源</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>单线程超标量（Superscalar）</strong></td>
+<td style="text-align:center">部分（受限于单线程 ILP）</td>
+<td style="text-align:center">差（长访存停顿导致全核空转）</td>
+<td style="text-align:center">1</td>
+<td style="text-align:left">乱序调度器、ROB、重命名表</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>粗粒度多线程（Coarse-Grained MT）</strong></td>
+<td style="text-align:center">否</td>
+<td style="text-align:center">较好（但有 $T_{\text{switch}}$ 气泡）</td>
+<td style="text-align:center">1</td>
+<td style="text-align:left">多套寄存器文件 + 停顿检测</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>细粒度交错多线程（Fine-Grained MT）</strong></td>
+<td style="text-align:center">否</td>
+<td style="text-align:center">极佳（零周期切换）</td>
+<td style="text-align:center">1</td>
+<td style="text-align:left">多套寄存器文件 + 逐周期多路选择器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>同时多线程（SMT / Hyper-Threading）</strong></td>
+<td style="text-align:center"><strong>极佳</strong></td>
+<td style="text-align:center"><strong>极佳</strong></td>
+<td style="text-align:center">多条（典型 2–4）</td>
+<td style="text-align:left">宽超标量 + 多套重命名/前端 + 高端口寄存器堆</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SIMD 向量执行</strong></td>
+<td style="text-align:center">极佳（前提：控制流一致）</td>
+<td style="text-align:center">否（需叠加硬件多线程！）</td>
+<td style="text-align:center">1（广播到 $W$ 通道）</td>
+<td style="text-align:left">宽向量数据通路 + 谓词掩码逻辑</td>
+</tr>
+</tbody>
+</table></div>
+<p>现代旗舰处理器<strong>并非多选一，而是四者正交叠加</strong>：例如 Slide 80 中的四核 CPU 同时集成了<strong>多核 + 超标量 + 8 宽 SIMD + 2 路 SMT</strong>；而 NVIDIA GPU 则采用<strong>极大规模多核（SM）+ 32 宽隐式 SIMD（Warp）+ 细粒度多 Warp 交错调度</strong>。</p>
+<hr>
+<h2 id="六片上寄存器文件容量权衡sram-面积与多端口缩放物理极限">六、片上寄存器文件容量权衡：SRAM 面积与多端口缩放物理极限</h2>
+<figure class="book-figure"><img src="../../assets/images/03_basicarch_s58.png" alt="课件 Slide 58：固定片上上下文存储划分为 4 套大型执行上下文（低延迟隐藏能力，高单线程工作集容量），与 16 套小型上下文形成直接的硅片容量博弈。" loading="lazy" /><figcaption>课件 Slide 58：固定片上上下文存储划分为 4 套大型执行上下文（低延迟隐藏能力，高单线程工作集容量），与 16 套小型上下文形成直接的硅片容量博弈。</figcaption></figure>
+<p>为什么不能在每颗 CPU 核心上简单复制 64 套硬件线程上下文来获得无敌的延迟隐藏能力？这背后受制于两道坚硬的硅片物理约束：<strong>固定 SRAM 容量分割</strong>与<strong>多端口 SRAM 面积二次方爆炸</strong>。</p>
+<h3 id="61-固定容量约束与-gpu-占用率悬崖occupancy-cliff">6.1 固定容量约束与 GPU 占用率悬崖（Occupancy Cliff）</h3>
+<p>对于片上总容量为 $C_{\text{RF}}$ 字节的寄存器文件，若 SIMD 宽度为 $W_{\text{SIMD}}$、每条数据通道（线程）占用 $R_{\text{per-thread}}$ 个 32 位（4 字节）寄存器，则核内可同时驻留的硬件线程组（Warp）上限为：</p>
+<p>\[N_{\text{warps}} = \min\!\left(N_{\text{warps, max}},\; \left\lfloor \frac{C_{\text{RF}}}{W_{\text{SIMD}} \cdot R_{\text{per-thread}} \cdot 4\text{ B}} \right\rfloor\right)\]</p>
+<p>以课件第 62 页 <strong>NVIDIA GTX 480（Fermi SM）</strong>的真实参数为例：$C_{\text{RF}} = 128\text{ KB} = 32,768$ 个 32 位寄存器，$W_{\text{SIMD}} = 32$，$N_{\text{warps, max}} = 48$：</p>
+<ul>
+<li>若想跑满 48 个 Warp（1,536 个并发线程，100% 占用率），每个线程最多只能使用 $\lfloor 32768 / 1536 \rfloor = \mathbf{21}$ <strong>个 32 位寄存器</strong>；</li>
+<li>如果程序员在核函数里多定义了几个局部浮点变量，使编译器分配的寄存器增至 $R_{\text{per-thread}} = 32$ 个，则单核可驻留 Warp 数瞬间跌落至 $\lfloor 32768 / (32 \times 32) \rfloor = \mathbf{32}$ <strong>个 Warp</strong>（占用率降至 $66.7\%$）；</li>
+<li>若增至 64 个寄存器/线程，Warp 数进一步腰斩至 <strong>16 个 Warp</strong>（仅 33.3% 占用率），延迟隐藏能力大幅削弱！</li>
+</ul>
+<h3 id="62-硬件底层揭秘为什么-cpu-smt-止步于-24-线程而-gpu-能塞下-128-kb">6.2 硬件底层揭秘：为什么 CPU SMT 止步于 2–4 线程，而 GPU 能塞下 128 KB？</h3>
+<p>这取决于 <strong>SRAM 端口数（Ports）的硅片面积缩放定律</strong>：</p>
+<ul>
+<li>一个标准单端口（1R/W）6T SRAM 存储单元面积记为 $A_0$；</li>
+<li>在宽发射超标量 + SMT CPU 中，为了在同一周期内让多条独立指令并行读取源操作数并写回结果，集中式物理寄存器文件（PRF）需要支持极高的读写端口数（例如 4 宽发射乘加架构需要 $P_R = 8\text{–}12$ 个读端口、$P_W = 4\text{–}6$ 个写端口，总端口数 $P = P_R + P_W$）；</li>
+<li>每增加 1 个端口，既要在水平方向增加 1 条字线（Wordline）与访问晶体管，又要在垂直方向增加 1–2 条位线（Bitline），导致单个 SRAM 单元的硅片面积随端口数近似呈<strong>二次方增长</strong>：</li>
+</ul>
+<p>\[A_{\text{cell}}(P) \propto (1 + \alpha P)^2 \quad \Longrightarrow \quad \text{高端口数下 } A_{\text{cell}}(P) = \Theta(P^2)\]</p>
+<p>同时，位线寄生电容与存取延迟、动态功耗也随 $P$ 急剧攀升。因此：</p>
+<ul>
+<li><strong>CPU（超标量 + SMT）</strong>：要求超低单线程延迟与多发射任意寄存器直读，必须采用高端口 SRAM，故单核寄存器文件容量受限（几 KB 级别），SMT 线程数通常止步于 <strong>2 路（x86）或 4–8 路（IBM POWER）</strong>。</li>
+<li><strong>GPU（SIMT 细粒度交错）</strong>：放弃了全局多端口集中式寄存器堆，改用<strong>多体交错的单端口 SRAM Bank（Multi-Banked 1R/1W SRAM）+ 操作数收集器（Operand Collector）</strong>——因为同一周期只需为 1–2 个 Warp 顺序组装操作数，容忍略高访问延迟与 Bank 冲突，换取极高的 SRAM 面积密度，得以在每颗 SM 上轻松塞入 <strong>128 KB（Fermi）乃至 256 KB（Ampere / Hopper / Blackwell）</strong>的超大容量寄存器文件！</li>
+</ul>
+<hr>
+<h2 id="七内存带宽墙与算术强度roofline-第一性原理">七、内存带宽墙与算术强度（Roofline 第一性原理）</h2>
+<figure class="book-figure"><img src="../../assets/images/03_basicarch_s65.png" alt="课件 Slide 65：CPU 与 GPU 存储层次结构对比。CPU 以“8 MB 大缓存 + 预取”压低访存次数，GPU 以“128 KB 巨型寄存器上下文 + 177 GB/s 高带宽”硬扛高并发访存。" loading="lazy" /><figcaption>课件 Slide 65：CPU 与 GPU 存储层次结构对比。CPU 以“8 MB 大缓存 + 预取”压低访存次数，GPU 以“128 KB 巨型寄存器上下文 + 177 GB/s 高带宽”硬扛高并发访存。</figcaption></figure>
+<h3 id="71-roofline-性能上界与脊点ridge-point推导">7.1 Roofline 性能上界与脊点（Ridge Point）推导</h3>
+<p>令芯片峰值计算吞吐为 $P_{\text{peak}}$（单位：FLOP/s），片外主存持续带宽为 $B_{\text{mem}}$（单位：Byte/s），程序的<strong>算术强度（Arithmetic Intensity, AI）</strong>定义为每从主存搬运 1 字节数据所执行的浮点运算次数：</p>
+<p>\[\text{AI} = \frac{\text{Total FLOPs}}{\text{Total Bytes Transferred from/to DRAM}} \quad [\text{FLOP/Byte}]\]</p>
+<p>处理器在稳态下实际能达到的性能上界受限于算力与带宽二者中的较小值：</p>
+<p>\[P_{\text{attained}} \le \min\!\Big(P_{\text{peak}},\;\; \text{AI} \times B_{\text{mem}}\Big)\]</p>
+<p>两条界限的交点称为硬件的<strong>脊点（Ridge Point）</strong>，即打满芯片算力所需的<strong>最低临界算术强度</strong>：</p>
+<p>\[\text{AI}^* = \frac{P_{\text{peak}}}{B_{\text{mem}}}\]</p>
+<ul>
+<li>当 $\text{AI} < \text{AI}^*$ 时，程序处于<strong>带宽受限区（Bandwidth-Bound）</strong>，实际效率仅为 $\eta = \text{AI} / \text{AI}^*$，此时<strong>再增加硬件线程数或优化延迟隐藏也无法带来任何加速</strong>；</li>
+<li>当 $\text{AI} \ge \text{AI}^*$ 时，程序进入<strong>计算受限区（Compute-Bound）</strong>，此时 ALU 吞吐成为主导瓶颈。</li>
+</ul>
+<h3 id="72-精确复核课件-slide-66gtx-480-vs-core-i7-向量乘法">7.2 精确复核课件 Slide 66：GTX 480 vs Core i7 向量乘法</h3>
+<p>对于超大单精度向量逐元素乘法 <code>C[i] = A[i] * B[i]</code>（假设无缓存复用）：</p>
+<ul>
+<li>每次迭代：读 <code>A[i]</code>（4 B）+ 读 <code>B[i]</code>（4 B）+ 写 <code>C[i]</code>（4 B）$= 12\text{ B}$，执行 1 次浮点乘法（1 FLOP）；</li>
+<li>算术强度：$\text{AI} = \frac{1\text{ FLOP}}{12\text{ B}} \approx \mathbf{0.0833\text{ FLOP/B}}$。</li>
+</ul>
+<p>代入 <strong>NVIDIA GTX 480</strong> 参数（480 个 MUL 单元 @ 1.2 GHz，$B_{\text{mem}} = 177\text{ GB/s}$）：</p>
+<ol>
+<li>仅按单乘法算力：$P_{\text{peak, MUL}} = 480 \times 1.2\text{ GHz} = 576\text{ GFLOP/s}$；</li>
+<li>喂饱全部 480 个 ALU 所需带宽：
+\[B_{\text{req}} = \frac{P_{\text{peak, MUL}}}{\text{AI}} = 576 \times 10^9 \times 12\text{ B/s} = 6,912\text{ GB/s} \approx 6.91\text{ TB/s}\;\; (\text{按 } 1024^4 \text{ 换算为 } 6.29\text{ TiB/s，课件写作 } \sim 6.4\text{ TB/s})\]</li>
+<li>硬件脊点：$\text{AI}^* = \frac{576\text{ GFLOP/s}}{177\text{ GB/s}} = \mathbf{3.25\text{ FLOP/B}}$（若按 FMA 2 FLOPs/cycle 计则为 $6.51\text{ FLOP/B}$）；</li>
+<li>实际可达性能与算力利用率：
+\[P_{\text{attained, GPU}} = 0.0833 \times 177 \approx \mathbf{14.75\text{ GFLOP/s}}, \qquad \eta_{\text{GPU}} = \frac{14.75}{576} \approx \mathbf{2.56\%}\; (\approx 3\%)\]</li>
+<li>对比 <strong>Core i7 Gen 4 四核 CPU</strong>（2.6 GHz，8 宽 AVX2，$B_{\text{mem}} = 25\text{ GB/s}$）：
+\[P_{\text{attained, CPU}} = 0.0833 \times 25 \approx \mathbf{2.08\text{ GFLOP/s}}, \qquad \frac{P_{\text{attained, GPU}}}{P_{\text{attained, CPU}}} = \frac{177}{25} = \mathbf{7.08\times}\; (\approx 7\times)\]</li>
+</ol>
+<p>这给出了一个极其深刻的工程推论：<strong>在带宽受限负载上，GPU 相比 CPU 的加速比几乎精确等于两者的显存/内存带宽之比（$177/25 \approx 7\times$），而与两者几十倍的峰值 FLOPS 差距无关！</strong></p>
+<hr>
+<h2 id="八操作系统线程调度与硬件上下文映射深度解析-slide-81">八、操作系统线程调度与硬件上下文映射（深度解析 Slide 81）</h2>
+<p>在 Slide 80–81 搭建的完整现代芯片模型中，必须清晰划清<strong>操作系统（OS）</strong>与<strong>处理器硬件调度器（Hardware Thread Scheduler）</strong>的职责边界：</p>
+<ul>
+<li><strong>操作系统层（毫秒级调度）</strong>：负责将软件创建的 <code>pthreads</code> 映射到处理器暴露给 OS 的逻辑核（Hardware Execution Contexts / Logical CPUs）；</li>
+<li><strong>处理器硬件层（时钟周期级调度）</strong>：一旦多个线程已加载进同一物理核的多套硬件上下文（如 2 路 SMT），由核心内部硬件在每个时钟周期零延迟决定发射哪条线程的指令，完全不经过 OS。</li>
+</ul>
+<p>对于 Slide 81 的 <strong>2 物理核 × 每核 2 套硬件上下文（共 4 个逻辑核）</strong>芯片：</p>
+<ol>
+<li><strong>启动 2 个 <code>pthreads</code></strong>：现代 OS（如 Linux CFS 调度器）感知 CPU 拓扑（SMT sibling masks），会将 2 个线程分散放置到 <strong>Core 0 Context 0</strong> 与 <strong>Core 1 Context 0</strong>，使每个线程独享 100% 的核心执行流水线、8 宽 SIMD 单元与 L1/L2 缓存，而非挤在同一物理核的 2 个 SMT 槽中互相抢占资源。</li>
+<li><strong>启动 5 个 <code>pthreads</code>（超订 Oversubscription）</strong>：硬件仅有 4 套上下文，无法同时容纳 5 个线程。OS 必须不断挂起某一个线程（将全部标量与 AVX 向量寄存器写回内存栈），再加载第 5 个线程的状态。这不仅引入微秒级上下文切换开销，还会破坏 L1/L2 缓存的局部性，甚至引发同步屏障（Barrier）上的<strong>锁持有者被抢占（Lock-Holder Preemption）</strong>严重性能退化。</li>
+</ol>
+<hr>
+<h2 id="九深度推导与自测实战题">九、深度推导与自测实战题</h2>
+<details class="problem-details"><summary>自测题 1：利特尔定律延迟隐藏与粗/细粒度多线程利用率计算</summary><div class="details-body"><p><strong>题目</strong>：某单核处理器每次连续执行 $T_{\text{run}} = 12$ 个时钟周期的算术指令后，必然触发一次耗时 $L_{\text{stall}} = 180$ 个时钟周期的 DRAM 访存停顿。假设所有线程之间彼此独立且内存带宽尚未饱和：</p>
+<ol>
+<li>若采用<strong>细粒度交错多线程</strong>（切换开销 $T_{\text{switch}} = 0$），最少需要多少个硬件线程才能达到 $100\%$ ALU 利用率？此时单个线程完成一轮“计算 + 访存”的耗时与独占核心时相比是否变长？</li>
+<li>若实际芯片仅支持 $N = 8$ 个硬件线程（细粒度），此时的稳态 ALU 利用率是多少？</li>
+<li>若改为<strong>粗粒度多线程</strong>，每次停顿切换需要 $T_{\text{switch}} = 3$ 个周期冲刷与重填流水线，那么在足够多硬件线程下，该核心最高能达到的 ALU 利用率上限是多少？隐藏全部 180 周期停顿至少需要多少个硬件线程？</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li><strong>细粒度零切换开销最小线程数</strong>：
+代入利特尔定律精确公式：
+\[N_{\min} = 1 + \left\lceil \frac{L_{\text{stall}}}{T_{\text{run}}} \right\rceil = 1 + \left\lceil \frac{180}{12} \right\rceil = 1 + 15 = \mathbf{16\text{ 个硬件线程}}\]
+此时 $N_{\min} \cdot T_{\text{run}} = 16 \times 12 = 192$ 周期，正好等于单线程独占核心时的单轮周期 $T_{\text{run}} + L_{\text{stall}} = 12 + 180 = 192$ 周期——即在恰好饱和的临界点 $N = 16$ 上，单线程延迟<strong>没有变长</strong>。但若继续增加到 $N = 20$ 个线程，单线程单轮耗时将膨胀至 $20 \times 12 = 240$ 周期（延长 $25\%$），尽管总吞吐仍维持在 $100\%$。</li>
+<li><strong>欠饱和状态（$N = 8$）的 ALU 利用率</strong>：
+当 $N < N_{\min}$ 时，所有 8 个线程完成计算段共需 $8 \times 12 = 96$ 周期，之后核心仍需空等 $192 - 96 = 96$ 周期直到 Thread 1 数据返回。因此稳态利用率为：
+\[U(8) = \frac{N \cdot T_{\text{run}}}{T_{\text{run}} + L_{\text{stall}}} = \frac{8 \times 12}{12 + 180} = \frac{96}{192} = \mathbf{50\%}\]</li>
+<li><strong>粗粒度多线程（$T_{\text{switch}} = 3$）</strong>：
+每运行 12 个有效周期就必须付出 3 个周期的切换气泡，因此单核最高 ALU 利用率被锁死在：
+\[U_{\max} = \frac{T_{\text{run}}}{T_{\text{run}} + T_{\text{switch}}} = \frac{12}{12 + 3} = \mathbf{80\%}\]
+每次轮换一个其他线程可填补 $T_{\text{run}} + T_{\text{switch}} = 15$ 个周期的停顿窗口，故完全覆盖 $L_{\text{stall}} = 180$ 周期所需最少硬件线程数为：
+\[N_{\text{coarse, min}} = 1 + \left\lceil \frac{180}{12 + 3} \right\rceil = 1 + 12 = \mathbf{13\text{ 个硬件线程}}\]</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：SIMD 控制流分歧效率与 GPU 寄存器文件占用率悬崖</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>某 32 宽 GPU Warp 执行一段 <code>if / else</code> 代码块：<code>if</code> 分支耗时 20 周期，<code>else</code> 分支耗时 4 周期。假设某个 Warp 中有 4 条线程进入 <code>if</code> 分支，其余 28 条线程进入 <code>else</code> 分支。计算该分支期间的 SIMD 通道有效利用率 $\eta_{\text{SIMD}}$，以及与理想无分歧情况（假设所有线程均只执行各自路径且无等待）相比的相对吞吐损失。</li>
+<li>某 GPU SM 拥有 <strong>128 KB</strong> 寄存器文件（32 位寄存器），Warp 宽度为 32，硬件调度器最多支持 <strong>48 个并发 Warp</strong>。某 CUDA 核函数初版每个线程占用 28 个 32 位寄存器；经过循环展开优化后，每个线程占用增加到 40 个 32 位寄存器。分别计算优化前后的最大并发 Warp 数与硬件占用率（Occupancy），并判断循环展开是否可能导致性能不升反降。</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li><strong>32 宽 Warp 分歧利用率计算</strong>：
+已知 $W = 32$，$k = 4$，$W - k = 28$，$C_{\text{then}} = 20$，$C_{\text{else}} = 4$。
+<ul>
+<li>有效通道周期：$4 \times 20 + 28 \times 4 = 80 + 112 = 192$；</li>
+<li>总供给通道周期：$32 \times (20 + 4) = 32 \times 24 = 768$；</li>
+<li>通道有效利用率：
+\[\eta_{\text{SIMD}} = \frac{192}{768} = \mathbf{25.0\%}\]
+即便绝大多数线程（28/32 = 87.5%）只需要执行极短的 4 周期 <code>else</code> 路径，整条 Warp 依然被迫为那 4 条线程支付完整的 20 周期 <code>if</code> 路径开销，导致 75% 的 ALU 通道周期被掩码浪费！</li>
+</ul>
+</li>
+<li><strong>寄存器文件占用率悬崖分析</strong>：
+总 32 位寄存器数 $= \frac{128 \times 1024\text{ B}}{4\text{ B}} = 32,768$ 个。
+<ul>
+<li><strong>初版（28 寄存器/线程）</strong>：
+每 Warp 占用 $32 \times 28 = 896$ 个寄存器；
+\[N_{\text{warps, 1}} = \min\!\left(48,\; \left\lfloor \frac{32768}{896} \right\rfloor\right) = \min(48, 36) = \mathbf{36\text{ Warps}} \implies \text{Occupancy} = \frac{36}{48} = \mathbf{75.0\%}\]</li>
+<li><strong>循环展开后（40 寄存器/线程）</strong>：
+每 Warp 占用 $32 \times 40 = 1,280$ 个寄存器；
+\[N_{\text{warps, 2}} = \min\!\left(48,\; \left\lfloor \frac{32768}{1280} \right\rfloor\right) = \min(48, 25) = \mathbf{25\text{ Warps}} \implies \text{Occupancy} = \frac{25}{48} \approx \mathbf{52.1\%}\]
+<strong>结论</strong>：若该核函数原本就处于访存延迟敏感区，活跃 Warp 数从 36 暴跌至 25 可能导致 SM 无法完全隐藏 DRAM 延迟，从而使激进循环展开反而降低整体吞吐（这也是 CUDA 中常需权衡 <code>__launch_bounds__</code> 限制寄存器用量的原因）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 3：Roofline 带宽瓶颈诊断与 <code>sinx</code> 算术强度计算</summary><div class="details-body"><p><strong>题目</strong>：回到本讲贯穿始终的 <code>sinx(N, terms, x, result)</code> 程序（单精度 <code>float</code> 数组，$N = 10^8$，远大于所有缓存容量）。假设运行在一颗现代 GPU 上：峰值单精度算力 $P_{\text{peak}} = 10\text{ TFLOP/s}$，显存带宽 $B_{\text{mem}} = 1\text{ TB/s}$。</p>
+<ol>
+<li>计算该 GPU 的 Roofline 脊点 $\text{AI}^*$。</li>
+<li>对每个数组元素 <code>x[i]</code>，<code>sinx</code> 从主存读取 <code>x[i]</code>（4 B）并最终写回 <code>result[i]</code>（4 B），中间所有 <code>value</code>、<code>numer</code>、<code>denom</code> 均驻留在寄存器内不访问主存。假设初始化消耗 2 次浮点运算，内层 <code>for (int j=1; j&lt;=terms; j++)</code> 每次迭代执行 6 次浮点运算（若忽略整数转浮点开销）。请问至少需要展开多少项 <code>terms</code>，该程序才能从<strong>带宽受限</strong>转变为<strong>计算受限</strong>？</li>
+<li>若 <code>terms = 3</code>，该程序在此 GPU 上的理论最高可达算力与计算单元利用率各是多少？此时增加更多线程块以增强延迟隐藏能否提高速度？</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li><strong>硬件脊点</strong>：
+\[\text{AI}^* = \frac{P_{\text{peak}}}{B_{\text{mem}}} = \frac{10 \times 10^{12}\text{ FLOP/s}}{1 \times 10^{12}\text{ B/s}} = \mathbf{10\text{ FLOP/B}}\]</li>
+<li><strong>转变至计算受限所需的最小 <code>terms</code></strong>：
+每个元素的片外访存量为 $4\text{ B (load)} + 4\text{ B (store)} = 8\text{ B}$；总浮点运算次数为 $2 + 6 \cdot \text{terms}$。因此算术强度为：
+\[\text{AI}(\text{terms}) = \frac{2 + 6 \cdot \text{terms}}{8}\]
+令 $\text{AI}(\text{terms}) \ge \text{AI}^* = 10$：
+\[2 + 6 \cdot \text{terms} \ge 80 \implies 6 \cdot \text{terms} \ge 78 \implies \text{terms} \ge \mathbf{13}\]
+也就是说，只有当泰勒级数展开至少 <strong>13 项</strong>时，<code>sinx</code> 才具备足够高的算术强度，得以摆脱显存带宽束缚、真正跑满 10 TFLOP/s 的算力！</li>
+<li><strong>当 <code>terms = 3</code> 时的性能上限</strong>：
+<ul>
+<li>算术强度：$\text{AI}(3) = \frac{2 + 6 \times 3}{8} = \frac{20}{8} = 2.5\text{ FLOP/B} < 10\text{ FLOP/B}$（严格处于<strong>带宽受限区</strong>）；</li>
+<li>理论最高可达算力：$P_{\text{attained}} = 2.5\text{ FLOP/B} \times 1\text{ TB/s} = \mathbf{2.5\text{ TFLOP/s}}$；</li>
+<li>计算单元利用率：$\eta = \frac{2.5}{10} = \mathbf{25\%}$；</li>
+<li><strong>优化判断</strong>：只要已有足够线程打满 1 TB/s 显存总线，继续增加并发线程数以隐藏延迟<strong>完全无法提速</strong>——唯一的加速途径是减少片外字节搬运（例如采用半精度 <code>fp16</code> 将访存减半至 4 B/元素，或将 <code>sinx</code> 与上下游算子进行 <strong>Kernel Fusion 算子融合</strong>，避免中间结果写回主存）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../02_ilp/"><span class="pager-dir">← 上一节 (Lec 02)</span><span class="pager-title">L02 指令级并行与乱序执行</span></a>
+        <a class="pager-card next" href="../04_progmodels/"><span class="pager-dir">下一节 (Lec 04) →</span><span class="pager-title">L04 并行编程抽象模型</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一体系结构全景与学习路线图">一、体系结构全景与学习路线图</a></li><li class="toc-h2"><a href="#二多核复制的硅片经济学pollack-定律与单核退化悖论">二、多核复制的硅片经济学：Pollack 定律与单核退化悖论</a></li><li class="toc-h2"><a href="#三simd-向量化与控制流分歧的精确效率模型">三、SIMD 向量化与控制流分歧的精确效率模型</a></li><li class="toc-h3"><a href="#31-硬件为何偏爱-simd控制开销摊薄">3.1 硬件为何偏爱 SIMD：控制开销摊薄</a></li><li class="toc-h3"><a href="#32-控制流分歧control-divergence的数学推导">3.2 控制流分歧（Control Divergence）的数学推导</a></li><li class="toc-h2"><a href="#四硬件多线程与延迟隐藏利特尔定律littles-law定量推导">四、硬件多线程与延迟隐藏：利特尔定律（Little's Law）定量推导</a></li><li class="toc-h3"><a href="#41-为什么多线程能藏住百周期级访存停顿">4.1 为什么多线程能“藏住”百周期级访存停顿？</a></li><li class="toc-h3"><a href="#42-基于利特尔定律littles-law的最小硬件线程数推导">4.2 基于利特尔定律（Little's Law）的最小硬件线程数推导</a></li><li class="toc-h3"><a href="#43-计入切换开销粗粒度-vs-细粒度多线程">4.3 计入切换开销：粗粒度 vs 细粒度多线程</a></li><li class="toc-h3"><a href="#44-吞吐计算权衡与带宽-延迟积bandwidth-delay-product">4.4 吞吐计算权衡与带宽-延迟积（Bandwidth-Delay Product）</a></li><li class="toc-h2"><a href="#五四大微架构执行槽位全景对比superscalar-fine-grained-mt-smt-simd">五、四大微架构执行槽位全景对比（Superscalar / Fine-Grained MT / SMT / SIMD）</a></li><li class="toc-h2"><a href="#六片上寄存器文件容量权衡sram-面积与多端口缩放物理极限">六、片上寄存器文件容量权衡：SRAM 面积与多端口缩放物理极限</a></li><li class="toc-h3"><a href="#61-固定容量约束与-gpu-占用率悬崖occupancy-cliff">6.1 固定容量约束与 GPU 占用率悬崖（Occupancy Cliff）</a></li><li class="toc-h3"><a href="#62-硬件底层揭秘为什么-cpu-smt-止步于-24-线程而-gpu-能塞下-128-kb">6.2 硬件底层揭秘：为什么 CPU SMT 止步于 2–4 线程，而 GPU 能塞下 128 KB？</a></li><li class="toc-h2"><a href="#七内存带宽墙与算术强度roofline-第一性原理">七、内存带宽墙与算术强度（Roofline 第一性原理）</a></li><li class="toc-h3"><a href="#71-roofline-性能上界与脊点ridge-point推导">7.1 Roofline 性能上界与脊点（Ridge Point）推导</a></li><li class="toc-h3"><a href="#72-精确复核课件-slide-66gtx-480-vs-core-i7-向量乘法">7.2 精确复核课件 Slide 66：GTX 480 vs Core i7 向量乘法</a></li><li class="toc-h2"><a href="#八操作系统线程调度与硬件上下文映射深度解析-slide-81">八、操作系统线程调度与硬件上下文映射（深度解析 Slide 81）</a></li><li class="toc-h2"><a href="#九深度推导与自测实战题">九、深度推导与自测实战题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

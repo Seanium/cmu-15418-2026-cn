@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 15：片上与集群互连网络——拓扑、路由、流控与虚拟通道 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="Mesh/Torus/Fat-Tree 对分带宽、Wormhole 交换、死锁环路与 Virtual Channels" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/15_interconnects/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link active" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 15 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 15：片上与集群互连网络——拓扑、路由、流控与虚拟通道</h1>
+        <p class="chapter-subtitle">Mesh/Torus/Fat-Tree 对分带宽、Wormhole 交换、死锁环路与 Virtual Channels</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/15_interconnects/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲对应 <strong>CMU 15-418 / 15-618（Fall 2026）</strong> 互连网络专题（<code>15_interconnects.pdf</code>，共 47 页幻灯片；部分幻灯片由 Michael Papamichael 制作，另有一部分改编自 Onur Mutlu 的 CMU 18-742 课程讲义）。在前几讲中，我们讨论了多核系统上的总线监听（Snooping）与目录（Directory）缓存一致性协议，其底层往往抽象为一条“共享总线”或理想化的通信介质。本讲正式打开这一黑盒，系统讲解现代并行处理器与片上网络（Network-on-Chip, NoC）中的三大核心工程问题：<strong>网络拓扑（Topology）</strong>、<strong>路由算法（Routing）</strong>与<strong>缓冲及流控机制（Buffering &amp; Flow Control）</strong>，并深入探讨虫洞交换（Wormhole Flow Control）、队头阻塞（Head-of-Line Blocking）与虚拟通道（Virtual Channels）等关键硬件机制。</p>
+<hr>
+<h2 id="1-学习目标与背景从共享总线到片上互连网络">1. 学习目标与背景：从共享总线到片上互连网络</h2>
+<p>学完本讲后，你应当能够清晰回答以下三个基础问题（Slide 2）：</p>
+<ol>
+<li><strong>硬件组件是如何互连的？</strong>（How are hardware components interconnected?）</li>
+<li><strong>通信的基本代价是什么？</strong>（What is the basic cost of communication?）</li>
+<li><strong>数据是如何在网络中穿梭并到达目的地的？</strong>（How does data traverse the network?）</li>
+</ol>
+<h3 id="11-回顾前序课程中的共享总线设计">1.1 回顾：前序课程中的共享总线设计</h3>
+<p>在之前的缓存一致性课程中，最基础的多处理器互连采用<strong>共享总线（Shared Bus）</strong>结构（Slide 3）：所有处理器核（含私有缓存）与主存作为总线客户端（Bus Clients / Interconnect Nodes）挂接在同一组共享导线上，由一个集中式的<strong>总线仲裁器（Bus Arbitrator）</strong>负责裁决当前周期由哪个节点获得总线使用权。典型的拆分式总线包含两套信号线：</p>
+<ul>
+<li><strong>请求总线（Request Bus）</strong>：传输命令（<code>cmd</code>）与内存地址（<code>address</code>，例如 40 bits）；</li>
+<li><strong>响应总线（Response Bus）</strong>：传输数据（<code>data</code>，例如 256 bits）与响应标签（<code>Response tag</code>，例如 3 bits）。</li>
+</ul>
+<h3 id="12-现代互连网络与片上网络noc">1.2 现代互连网络与片上网络（NoC）</h3>
+<p>在现代多核处理器中，简单的共享总线早已被通用<strong>互连网络（Interconnection Network）</strong>所取代——在单芯片内部，这通常被称为<strong>片上网络（Network-on-Chip, NoC）</strong>（Slide 4）。互连网络承担着系统内部几乎所有组件之间的数据与控制通信（Slide 5）：</p>
+<ul>
+<li>处理器核与处理器核之间（Core-to-Core）；</li>
+<li>处理器与主存之间（Processor-to-Memory）；</li>
+<li>处理器核与缓存之间（Core-to-Cache）；</li>
+<li>缓存与缓存之间（Cache-to-Cache）；</li>
+<li>各类 I/O 设备之间（I/O Devices）。</li>
+</ul>
+<p>互连网络之所以对现代计算机体系结构至关重要，核心原因在于两点（Slide 6）：</p>
+<ul>
+<li><strong>系统可扩展性（System Scalability）</strong>：决定系统最多可以扩展到多大节点规模，以及继续增加核心/存储节点的工程难度；</li>
+<li><strong>系统性能与能效（System Performance and Energy Efficiency）</strong>：直接决定核心、缓存与主存之间的通信速率、访存延迟，以及芯片功耗中有多大比例消耗在数据搬运而非计算上。</li>
+</ul>
+<p>随着单芯片核心数持续攀升——例如采用 4 块计算芯粒（4-Tile MCM）封装的 <strong>Intel Sapphire Rapids Xeon</strong> 处理器（Slide 7，参考 TechPowerUp 拆解标注）——片内与跨芯粒的互连网络已成为决定整机吞吐与延迟的核心子系统。</p>
+<hr>
+<h2 id="2-互连网络基础术语与核心性能属性">2. 互连网络基础术语与核心性能属性</h2>
+<h3 id="21-四大基本构件">2.1 四大基本构件</h3>
+<p>任何互连网络都可以拆解为以下四种硬件构件（Slide 9）：</p>
+<ul>
+<li><strong>网络节点（Network Node）</strong>：连接到交换机/路由器的网络端点（Endpoint），例如处理器缓存模块、内存控制器等；</li>
+<li><strong>网络接口（Network Interface, NI）</strong>：负责将网络节点接入互连网络，完成消息打包/拆包与协议适配；</li>
+<li><strong>交换机 / 路由器（Switch / Router）</strong>：将固定数量的输入链路（Input Links）动态连接到固定数量的输出链路（Output Links）；</li>
+<li><strong>链路（Link）</strong>：承载电/光信号的一束物理导线。</li>
+</ul>
+<h3 id="22-互连网络设计的三大核心问题">2.2 互连网络设计的三大核心问题</h3>
+<p>构建一个高性能互连网络必须协同设计三个正交又相互制约的维度（Slide 10）：</p>
+<ol>
+<li><strong>拓扑（Topology）</strong>：交换机之间如何通过链路互连。拓扑直接决定了路由算法复杂度、网络吞吐上限、通信延迟以及硬件实现成本；</li>
+<li><strong>路由（Routing）</strong>：一条消息如何从源节点（Source）穿越网络到达目的节点（Destination）。可分为<strong>静态/确定性路由（Static）</strong>（路径预先确定）与<strong>自适应路由（Adaptive）</strong>（根据实时拥塞状态动态选路）；</li>
+<li><strong>缓冲与流控（Buffering and Flow Control）</strong>：网络内部以何种粒度暂存数据（整包还是包片段？），以及路由器如何高效分配与回收有限的片上缓冲空间。</li>
+</ol>
+<h3 id="23-拓扑结构的核心度量属性">2.3 拓扑结构的核心度量属性</h3>
+<p>衡量一种拓扑的优劣通常依赖以下关键指标（Slides 11–14）：</p>
+<ul>
+<li><strong>路由距离（Routing Distance）</strong>：源节点与目的节点沿某条路由路径经过的链路数量，即<strong>跳数（Hops）</strong>；</li>
+<li><strong>直径（Diameter）</strong>：网络中任意两节点之间最短路由距离的最大值（例如 Slide 11 中展示的二维网格示例，其直径为 6 跳）；</li>
+<li><strong>平均距离（Average Distance）</strong>：在所有合法的节点对上求得的平均路由跳数；</li>
+<li><strong>直连网络 vs. 间接网络（Direct vs. Indirect Networks）</strong>（Slide 12）：
+<ul>
+<li><strong>直连网络（Direct Network）</strong>：计算端点直接位于网络内部，每个节点同时充当终端节点与交换路由器，典型代表为 2D Mesh（网格）与 Torus（环面）；</li>
+<li><strong>间接网络（Indirect Network）</strong>：端点挂载在网络边缘，内部由专用的多级交换机构成，数据必须穿过若干中间交换机才能抵达另一侧端点，典型代表为 Crossbar、Omega 与 Fat-Tree。</li>
+</ul>
+</li>
+<li><strong>对分带宽（Bisection Bandwidth）</strong>（Slide 13）：
+<ul>
+<li>衡量递归/规整拓扑全局通信能力的常用指标；</li>
+<li>定义：用一条切割线将网络节点平分为相等的两半，使被切断链路的带宽之和取<strong>最小值</strong>，该总带宽即为对分带宽；</li>
+<li><strong>工程警示</strong>：对分带宽指标可能具有误导性，因为它只统计物理链路的原始容量上限，而未计入交换机仲裁效率与路由算法造成的负载不均。</li>
+</ul>
+</li>
+<li><strong>阻塞 vs. 非阻塞（Blocking vs. Non-blocking）</strong>（Slides 13–14）：
+<ul>
+<li>若网络能够在不产生内部链路冲突的前提下，同时建立<strong>任意</strong>源-目的节点对（任意置换映射）之间的通信路径，则称为<strong>非阻塞网络（Non-blocking）</strong>；</li>
+<li>否则，只要存在某组互不重叠的收发节点对无法同时通信，该网络就是<strong>阻塞网络（Blocking）</strong>。</li>
+</ul>
+</li>
+</ul>
+<p>下图展示了 Slide 14 中的经典 8 节点三级间接网络（Omega 网络）阻塞性判定示例：为了清晰表达输入与输出方向，节点 $0 \sim 7$ 在图左侧和右侧各绘制了一次。当同时存在 $0 \to 1$ 与 $3 \to 7$ 两条通信流时，二者路径互不重叠，可并行转发；但若同时发送 $1 \to 6$（红色路径）与 $3 \to 7$（蓝色路径），两条路径必须在第二级与第三级最下方交换机之间的同一条物理链路上发生竞争（Conflict），因此该网络属于<strong>阻塞网络</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/15_interconnects_s14.png" alt="15_interconnects.pdf Slide 14：8 节点三级间接网络（Omega 网络）中的阻塞示例——1→6（红）与 3→7（蓝）两条不相交端点对的通信流在第二级与第三级底部开关间的链路发生冲突（Conflict），说明该网络为阻塞网络" loading="lazy" /><figcaption>15_interconnects.pdf Slide 14：8 节点三级间接网络（Omega 网络）中的阻塞示例——1→6（红）与 3→7（蓝）两条不相交端点对的通信流在第二级与第三级底部开关间的链路发生冲突（Conflict），说明该网络为阻塞网络</figcaption></figure>
+<h3 id="24-负载-延迟特性曲线load-latency-curve">2.4 负载-延迟特性曲线（Load-Latency Curve）</h3>
+<p>评估互连网络动态性能的标准工具是<strong>负载-延迟曲线</strong>（Slide 15），横轴为注入流量/负载（Offered Traffic，单位 bits/sec），纵轴为端到端通信延迟（Latency）。该曲线遵循一条基本规律：<strong>延迟随网络负载（吞吐量）的增加而上升</strong>，并在逼近饱和吞吐量时急剧发散至无穷大。</p>
+<p>在负载-延迟曲线上，拓扑、路由与流控三层设计分别贡献了清晰的边界：</p>
+<ul>
+<li><strong>纵轴（延迟下界）</strong>：
+<ol>
+<li>最低理论延迟由<strong>拓扑</strong>决定（最小跳数与物理线延迟）；</li>
+<li>叠加<strong>路由算法</strong>开销（例如非最短路径或选路延迟）后得到路由层最小延迟；</li>
+<li>再叠加<strong>流控与路由器微架构</strong>开销，即得到零负载（空载）延迟（<strong>Zero-Load / Idle Latency = Topology + Routing + Flow Control</strong>）。</li>
+</ol>
+</li>
+<li><strong>横轴（吞吐上限）</strong>：
+<ol>
+<li>理论最高吞吐上限由<strong>拓扑</strong>（如对分带宽）决定；</li>
+<li><strong>路由算法</strong>（如是否产生热点链路）会进一步收紧可达吞吐量；</li>
+<li>最终受限于<strong>流控与缓冲机制</strong>（如队头阻塞、信用返还延迟），形成网络实际可承载的<strong>饱和吞吐量（Saturation Throughput）</strong>。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h2 id="3-主流互连网络拓扑结构全景">3. 主流互连网络拓扑结构全景</h2>
+<p>片上与集群系统中存在多种典型互连拓扑，包括 Bus、Crossbar、Ring、Tree、Omega、Hypercube、Mesh、Torus、Butterfly、Clos 等（Slide 17）。下面逐一剖析其结构特点、复杂度折衷与真实硬件案例。</p>
+<h3 id="31-总线bus">3.1 总线（Bus）</h3>
+<p>所有节点共享同一组物理导线（Slide 18）：</p>
+<ul>
+<li><strong>优点</strong>：设计极为简单；在节点数 $N$ 较少时成本低廉；天然支持广播，极易实现基于监听（Snooping）的缓存一致性协议；</li>
+<li><strong>缺点</strong>：
+<ul>
+<li><strong>严重竞争（Contention）</strong>：所有节点争抢同一条共享总线；</li>
+<li><strong>带宽受限</strong>：任意时刻整个总线仅能支持一次通信（带宽不随 $N$ 扩展）；</li>
+<li><strong>电气负载高</strong>：挂接节点越多，总线的寄生电容负载越大，导致工作频率被迫降低、动态功耗飙升。</li>
+</ul>
+</li>
+</ul>
+<h3 id="32-交叉开关crossbar">3.2 交叉开关（Crossbar）</h3>
+<p>交叉开关是一种<strong>非阻塞的间接网络</strong>，每个输入节点都通过独立的交叉点开关连接到任意输出节点（Slides 19–20）：</p>
+<ul>
+<li><strong>优点</strong>：$O(1)$ 恒定低延迟、极高聚合带宽，任意无输出冲突的并发通信均可同时完成；</li>
+<li><strong>缺点</strong>：
+<ul>
+<li><strong>不可扩展</strong>：需要 $O(N^2)$ 个交叉点开关（例如 $N=8$ 时需 $8 \times 8 = 64$ 个交叉点）；</li>
+<li><strong>硬件成本高</strong>：芯片面积与布线开销随节点数平方增长；</li>
+<li><strong>大规模仲裁困难</strong>：随着端口数增加，交叉开关的调度与仲裁算法复杂度急剧上升（高效的交叉开关调度算法与硬件实现至今仍是活跃研究课题）。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/15_interconnects_s19.png" alt="15_interconnects.pdf Slide 19：8 节点交叉开关网络（N=8 Crossbar），左侧与顶部各绘制了 0–7 号节点（分别代表输入端与输出端），中间阵列包含 N²=64 个交叉点开关，提供 O(1) 延迟的非阻塞连接" loading="lazy" /><figcaption>15_interconnects.pdf Slide 19：8 节点交叉开关网络（N=8 Crossbar），左侧与顶部各绘制了 0–7 号节点（分别代表输入端与输出端），中间阵列包含 N²=64 个交叉点开关，提供 O(1) 延迟的非阻塞连接</figcaption></figure>
+<p><strong>真实处理器案例</strong>（Slide 21）：Oracle（原 Sun Microsystems）的多核服务器处理器曾广泛采用交叉开关，例如 <strong>Sun SPARC T2</strong>（8 核连接 8 个 L2 缓存体）与 <strong>Oracle SPARC T5</strong>（16 核连接 8 个 L3 缓存体）。从芯片版图可以直观看到，仅片上交叉开关（CCX）本身所占用的硅片面积就几乎与一颗完整的处理器核心相当。</p>
+<h3 id="33-环形拓扑ring">3.3 环形拓扑（Ring）</h3>
+<p>环形网络将 $N$ 个节点首尾相连形成闭合环路（Slide 22）：</p>
+<ul>
+<li><strong>优点</strong>：硬件结构简洁，布线与交换机总成本仅需 $O(N)$；</li>
+<li><strong>缺点</strong>：
+<ul>
+<li><strong>延迟高</strong>：路由距离随节点数呈 $O(N)$ 线性增长；</li>
+<li><strong>可扩展性受限</strong>：无论向环中增加多少节点，对分带宽始终保持为常数 $O(1)$（双向环仅两条割边）。</li>
+</ul>
+</li>
+<li><strong>典型应用</strong>：IBM <strong>Cell Broadband Engine</strong>（9 核处理器）以及 <strong>Intel Core i7</strong> 等桌面与服务器处理器。</li>
+</ul>
+<p><strong>工业界深度案例：Intel Sandy Bridge 环形片上互连</strong>（Slide 23）：</p>
+<p>Intel 自 Sandy Bridge 微架构起引入了高速片上环形互连（Ring Bus），其关键硬件规格包括：</p>
+<ul>
+<li><strong>四条独立功能环（Four Rings）</strong>：分别用于传输<strong>请求（Request）</strong>、<strong>监听（Snoop）</strong>、<strong>应答（Ack）</strong>以及<strong>数据（Data，32 Bytes 宽）</strong>，在物理层就隔离了不同协议消息类；</li>
+<li><strong>六个互连节点</strong>：4 个 2 MB 的 L3 缓存切片（L3 Cache Slices，各紧邻一颗 Core）、1 个系统代理（System Agent）与 1 个核显模块（Graphics）；</li>
+<li><strong>双点接入优化</strong>：每个 L3 缓存体与环形总线建立两条连接以提升吞吐；</li>
+<li><strong>峰值带宽</strong>：在 3.4 GHz 主频下，当每个核心访问本地 L3 切片时，核心到 L3 的理论峰值聚合带宽可达约 <strong>435 GB/s</strong>。</li>
+</ul>
+<h3 id="34-二维网格2d-mesh">3.4 二维网格（2D Mesh）</h3>
+<p>2D Mesh 是多核处理器与 AI 芯片中最普及的<strong>直连网络</strong>（Slide 24）：</p>
+<ul>
+<li><strong>优点</strong>：
+<ul>
+<li>结构天然契合二维网格计算应用的通信局部性（Locality）；</li>
+<li>硬件总成本为 $O(N)$，每节点交换机度（Radix）恒为常数（最多 4 个邻居 + 1 个本地端口）；</li>
+<li>平均延迟为 $O(\sqrt{N})$，显著优于环形网络的 $O(N)$；</li>
+<li><strong>极易在二维硅片上布局布线</strong>：所有链路均为规整的定长短线；</li>
+<li><strong>路径多样性（Path Diversity）</strong>：任意两节点间存在大量等价最短路径，有利于负载均衡与容错。</li>
+</ul>
+</li>
+<li><strong>典型应用</strong>：Tilera 众核处理器（Tile64/Tile-Gx 系列）、Intel 多款众核原型芯片（以及后续 Xeon 网格互连架构）。</li>
+</ul>
+<h3 id="35-二维环面2d-torus">3.5 二维环面（2D Torus）</h3>
+<p>2D Mesh 存在明显的边界效应：位于芯片边缘与角落的节点邻居更少，而中心区域的链路承载了不成比例的跨区穿越流量。<strong>2D Torus</strong> 通过在 Mesh 的每行和每列两端增加回绕链路（Wrap-around Links）来消除边缘与中心的拓扑不对称性（Slide 25）：</p>
+<ul>
+<li><strong>优点</strong>：
+<ul>
+<li>维持 $O(N)$ 级别的渐近硬件成本（常数系数略高于 Mesh）；</li>
+<li>相比同规模 Mesh，拥有更高的<strong>路径多样性</strong>、<strong>翻倍的对分带宽</strong>以及<strong>减半的网络直径</strong>；</li>
+</ul>
+</li>
+<li><strong>缺点</strong>：
+<ul>
+<li>物理实现复杂度上升：难以在二维平面芯片上直接布局，且回绕链路会引入<strong>不等长物理导线</strong>（实际工程中常采用折叠环面 Folded Torus 来均衡线长）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="36-树形与胖树tree-h-tree-fat-tree">3.6 树形与胖树（Tree / H-Tree / Fat-Tree）</h3>
+<p>树形拓扑属于平面化的分层结构（Slide 26）：</p>
+<ul>
+<li><strong>优点</strong>：与 Mesh/Torus 类似，在通信具有层次化局部性时性能优异；网络直径与平均延迟均为 $O(\lg N)$；二维平面上可采用 <strong>H-Tree</strong> 布局保证叶节点等长布线；</li>
+<li><strong>缺点与改进</strong>：普通二叉树的根节点会成为极严重的全局带宽瓶颈（对分带宽仅为 1 条链路）。为此，工程上采用<strong>胖树（Fat-Tree）</strong>结构——越靠近树根的层级配置越宽的链路带宽（或通过多台根交换机构建多路径 Clos 拓扑），从而彻底消除根部拥塞，使全网获得满对分带宽。</li>
+</ul>
+<h3 id="37-超立方体hypercube">3.7 超立方体（Hypercube）</h3>
+<p>$n$ 维超立方体连接 $N = 2^n$ 个节点，每个节点用 $n$ 位二进制坐标编码（如 Slide 27 中 4D 超立方体的 <code>0000</code> 到 <code>1111</code>），当且仅当两个节点坐标恰好有 1 个比特位不同（海明距离为 1）时存在直连链路：</p>
+<ul>
+<li><strong>低延迟</strong>：直径为 $O(\lg N)$；</li>
+<li><strong>节点度（Radix）</strong>：每个交换机需要 $O(\lg N)$ 个端口，随规模对数增长（这是超立方体在超大规模下难以直接集成的主要瓶颈）；</li>
+<li><strong>链路总数</strong>：$O(N \lg N)$；</li>
+<li><strong>经典系统</strong>：20 世纪 80 年代加州理工学院研制的 64 核 <strong>Cosmic Cube</strong>（采用 6D 超立方体）以及著名的 <strong>SGI Origin</strong> 共享内存多处理器系统。</li>
+</ul>
+<h3 id="38-多级对数网络multi-stage-logarithmic-networks">3.8 多级对数网络（Multi-Stage Logarithmic Networks）</h3>
+<p>多级对数网络属于<strong>间接网络</strong>，在输入终端与输出终端之间级联了 $\lg N$ 级小型交换机（Slide 28）：</p>
+<ul>
+<li><strong>成本</strong>：$O(N \lg N)$；</li>
+<li><strong>延迟</strong>：$O(\lg N)$ 跳；</li>
+<li><strong>主要变体</strong>：<strong>Omega 网络</strong>（Slide 28 展示了采用二进制地址 <code>000</code>–<code>111</code> 完美洗牌连线的 8 节点 3 级 Omega 网络）、<strong>Butterfly（蝶形）网络</strong>、<strong>Clos 网络</strong>（通过增加中间级交换机数量可达到严格非阻塞或可重构非阻塞）。</li>
+</ul>
+<h3 id="39-典型拓扑综合对比slide-29">3.9 典型拓扑综合对比（Slide 29）</h3>
+<p>下图汇总了课件 Slide 29 对 Crossbar、多级对数网络（以 Omega 为代表）与 2D Mesh 三类代表性拓扑的核心维度对比：</p>
+<figure class="book-figure"><img src="../assets/images/15_interconnects_s29.png" alt="15_interconnects.pdf Slide 29：Crossbar、多级对数网络（Omega）与 2D Mesh 三种经典互连拓扑在直连/间接属性、阻塞性、硬件成本与路由延迟上的对比总览" loading="lazy" /><figcaption>15_interconnects.pdf Slide 29：Crossbar、多级对数网络（Omega）与 2D Mesh 三种经典互连拓扑在直连/间接属性、阻塞性、硬件成本与路由延迟上的对比总览</figcaption></figure>
+<p>下表完整复现 Slide 29 的三栏对比，并补充本讲涉及的其余拓扑以便横向查阅：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">拓扑结构</th>
+<th style="text-align:left">直连 / 间接</th>
+<th style="text-align:left">阻塞 / 非阻塞</th>
+<th style="text-align:left">硬件成本（链路/开关）</th>
+<th style="text-align:left">路由延迟（跳数）</th>
+<th style="text-align:left">对分带宽（单链路带宽为 $B$）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Bus（总线）</strong></td>
+<td style="text-align:left">直连（共享介质）</td>
+<td style="text-align:left">阻塞（单事务串行）</td>
+<td style="text-align:left">$O(1)$ 导线 / $O(N)$ 接口</td>
+<td style="text-align:left">$O(1)$ 跳（高竞争）</td>
+<td style="text-align:left">$O(1) \cdot B$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Crossbar（交叉开关）</strong></td>
+<td style="text-align:left">间接（Indirect）</td>
+<td style="text-align:left"><strong>非阻塞（Non-blocking）</strong></td>
+<td style="text-align:left">$O(N^2)$</td>
+<td style="text-align:left">$O(1)$</td>
+<td style="text-align:left">$\frac{N}{2} B$（全连接）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Ring（环形）</strong></td>
+<td style="text-align:left">直连（Direct）</td>
+<td style="text-align:left">阻塞（Blocking）</td>
+<td style="text-align:left">$O(N)$</td>
+<td style="text-align:left">$O(N)$</td>
+<td style="text-align:left">$2B$（常数）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2D Mesh（二维网格）</strong></td>
+<td style="text-align:left">直连（Direct）</td>
+<td style="text-align:left">阻塞（Blocking）</td>
+<td style="text-align:left">$O(N)$</td>
+<td style="text-align:left">$O(\sqrt{N})$（平均）</td>
+<td style="text-align:left">$\sqrt{N} B$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2D Torus（二维环面）</strong></td>
+<td style="text-align:left">直连（Direct）</td>
+<td style="text-align:left">阻塞（Blocking）</td>
+<td style="text-align:left">$O(N)$</td>
+<td style="text-align:left">$O(\sqrt{N})$（较 Mesh 减半）</td>
+<td style="text-align:left">$2\sqrt{N} B$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Hypercube（超立方体）</strong></td>
+<td style="text-align:left">直连（Direct）</td>
+<td style="text-align:left">阻塞（Blocking）</td>
+<td style="text-align:left">$O(N \lg N)$</td>
+<td style="text-align:left">$O(\lg N)$</td>
+<td style="text-align:left">$\frac{N}{2} B$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>多级对数网络（Omega / Butterfly）</strong></td>
+<td style="text-align:left">间接（Indirect）</td>
+<td style="text-align:left">阻塞（Omega 阻塞；Clos/部分变体非阻塞）</td>
+<td style="text-align:left">$O(N \lg N)$</td>
+<td style="text-align:left">$O(\lg N)$</td>
+<td style="text-align:left">$\frac{N}{2} B$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Fat-Tree / Clos（胖树）</strong></td>
+<td style="text-align:left">间接（Indirect）</td>
+<td style="text-align:left">可重构 / 严格非阻塞</td>
+<td style="text-align:left">$O(N \lg N)$</td>
+<td style="text-align:left">$O(\lg N)$</td>
+<td style="text-align:left">$\frac{N}{2} B$</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="4-交换机制缓冲管理与流控">4. 交换机制、缓冲管理与流控</h2>
+<p>确定了拓扑结构之后，下一个核心问题是：<strong>数据以什么粒度、按照何种时序与缓冲策略穿越路由器与物理链路？</strong>（Slide 30）</p>
+<h3 id="41-电路交换-vs-分组交换circuit-vs-packet-switching">4.1 电路交换 vs. 分组交换（Circuit vs. Packet Switching）</h3>
+<p>互连网络的资源分配存在两大范式（Slides 31–32）：</p>
+<ol>
+<li><strong>电路交换（Circuit Switching）</strong>：
+<ul>
+<li><strong>机制</strong>：高粒度资源预分配。在正式发送数据前，先发送探测信号（Probe）沿源到目的的整条路径<strong>预留所有中间链路（Setup a Flow）</strong>，随后持续独占整条路径传输任意长度的数据，结束后再释放链路（Tear Down）；</li>
+<li><strong>优点</strong>：传输期间无竞争，因此路由器<strong>无需数据缓冲区</strong>；无逐包头部控制开销，有效传输带宽高；支持任意消息长度；</li>
+<li><strong>缺点</strong>：存在显著的路径建立（Setup）与拆除（Tear-down）延迟；<strong>链路利用率极低</strong>——即使预留路径上的部分链路处于空闲状态，其他消息也无法共享使用。</li>
+</ul>
+</li>
+<li><strong>分组交换（Packet Switching）</strong>：
+<ul>
+<li><strong>机制</strong>：按数据包（Packet）粒度动态做出路由决策，同一条消息的不同数据包甚至可以沿不同路径传输；</li>
+<li><strong>优点</strong>：无需建链/拆链开销；只要某条链路空闲，即可立刻被任意等待的数据包复用，大幅提高链路利用率；</li>
+<li><strong>缺点</strong>：传输过程中需要额外的动态交换逻辑、包头元数据与缓冲开销。</li>
+</ul>
+</li>
+</ol>
+<h3 id="42-通信粒度层次与数据包格式">4.2 通信粒度层次与数据包格式</h3>
+<p>现代片上与集群分组交换网络定义了清晰的四级通信粒度（Slides 33–35，参考 Dally &amp; Towles《<em>Principles and Practices of Interconnection Networks</em>》）：</p>
+<ol>
+<li><strong>消息（Message）</strong>：网络客户端（如核与内存控制器）之间的逻辑传输单元，一条长消息可切分为多个数据包；</li>
+<li><strong>数据包（Packet）</strong>：网络层路由与传输的基本单元，由三部分组成（Slide 34）：
+<ul>
+<li><strong>包头（Header）</strong>：包含路由目的地与控制信息，置于包的最前端，以便路由器尽早启动选路与转发；</li>
+<li><strong>载荷 / 包体（Payload / Body）</strong>：实际要传输的数据内容；</li>
+<li><strong>包尾（Tail）</strong>：包含校验和（Checksum / ECC）等结束控制信息，置于包末端使得发送方可以在发送数据的同时“边发边算”（On-the-fly）校验码并追加在末尾。</li>
+</ul>
+</li>
+<li><strong>微片 / 流控单元（Flit, Flow Control Digit）</strong>：将数据包进一步切分为更小的固定长度单元，作为网络内部<strong>缓冲分配与流控的最小粒度</strong>；</li>
+<li><strong>物理传输单元（Phit, Physical Transfer Digit）</strong>：单个时钟周期内物理链路能够并行传输的比特数（即物理通道宽度 $W$）。在许多片上网络设计中，常设 $1\text{ Flit} = 1\text{ Phit}$。</li>
+</ol>
+<h3 id="43-应对链路竞争的三种策略">4.3 应对链路竞争的三种策略</h3>
+<p>当两个数据包需要在同一周期竞争同一条输出链路时，路由器有三种基本处置策略（Slide 36）：</p>
+<ol>
+<li><strong>缓冲（Buffering）</strong>：暂存其中一个数据包到路由器缓存中，待链路空闲后再发送——这是本讲重点讨论的主流机制；</li>
+<li><strong>丢弃（Dropping）</strong>：直接丢弃冲突包并依赖端到端重传（常见于广域网，但在低延迟片上网络中重传代价过高，极少采用）；</li>
+<li><strong>偏转重路由（Deflection / Hot-Potato Routing）</strong>：将冲突包强行转发到另一条空闲但非最短路径的输出端口。注：现代体系结构研究中也探索了“无缓冲偏转路由（Bufferless Deflection Routing）”以大幅削减片上多核互连的静态/动态功耗。</li>
+</ol>
+<h3 id="44-存储转发store-and-forward">4.4 存储转发（Store-and-Forward）</h3>
+<p>在<strong>存储转发</strong>流控中，流控与缓冲的粒度都是<strong>整个数据包</strong>（Slide 37）：</p>
+<ul>
+<li>路由器必须等待一个数据包的<strong>全部数据</strong>完整拷贝并存入本级数据包缓冲区（Packet Buffer）后，才允许将其向下一跳转发；</li>
+<li>同一消息的不同包可走不同路径，但单个包内所有数据严格沿同一路径传输；</li>
+<li><strong>硬件代价</strong>：每个路由器端口都必须配备足以容纳至少一个完整数据包的缓冲区；</li>
+<li><strong>延迟代价</strong>：单包端到端延迟极高，与跳数和包传输时间呈乘积关系：
+\[\text{Latency}_{\text{SF}} = \text{网络跳数 } H \times \text{单跳整包传输时间}\]
+例如 Slide 38 中的例子：经过 3 跳，每跳传输整包耗时 4 个时间单位，则总延迟高达 $3 \times 4 = 12$ 个时间单位。</li>
+</ul>
+<h3 id="45-虚切通流控virtual-cut-through">4.5 虚切通流控（Virtual Cut-Through）</h3>
+<p>为了消除存储转发的逐跳串行累加延迟，<strong>切通（Cut-Through）流控</strong>允许路由器在<strong>刚收到包头（Header）</strong>并确定输出端口和所需带宽后，立刻将包头转发至下一跳，而不必等待包尾到达（Slides 38–39）：</p>
+<ul>
+<li><strong>延迟大幅下降</strong>：仍以 3 跳、4 单位长度的数据包为例（Slide 38），包头穿越 3 跳耗时 3 个时间单位，紧随其后的剩余 3 个数据单位以流水线方式在 3 个时间单位内陆续抵达，总延迟仅为 $3 + 3 = 6$ 个时间单位（相较存储转发的 12 个时间单位直接减半）；</li>
+<li><strong>拥塞退化与缓冲瓶颈</strong>：若包头在某跳遭遇输出链路阻塞，后续尚未发完的包体与包尾仍会继续涌入该交换机的缓冲区。在最坏情况下，<strong>整个数据包会被全部吸收进单个交换机缓冲区内</strong>，此时切通流控<strong>退化为存储转发</strong>。因此，虚切通流控依然要求每个交换机提供<strong>整包容量（Full-Packet Buffer）</strong>的片上缓存，面积与功耗代价依然高昂。</li>
+</ul>
+<h3 id="46-虫洞流控wormhole-flow-control">4.6 虫洞流控（Wormhole Flow Control）</h3>
+<p><strong>虫洞流控</strong>彻底打破了“以整包为单位进行缓冲与流控”的限制，转而将数据包切分为细粒度的 <strong>Flit</strong>（头微片 Head Flit、体微片 Body Flits、尾微片 Tail Flit），使 Flit 成为缓冲与流控的最小单元（Slides 40–41）：</p>
+<ul>
+<li><strong>路由信息集中于头微片</strong>：只有 <strong>Head Flit</strong> 携带目的地址与路由控制信息；每个交换机根据 Head Flit 建立输入端口到输出端口的映射通道；</li>
+<li><strong>紧随流水传输</strong>：后续的 <strong>Body Flits</strong> 严格沿着 Head Flit 开辟的通道依次跟进，最后的 <strong>Tail Flit</strong> 通过后释放该通道资源；</li>
+<li><strong>极小缓冲需求</strong>：路由器只需配备<strong>几个 Flit 大小的微小缓冲区（Flit Buffer）</strong>，大幅节省片上面积与功耗；</li>
+<li><strong>阻塞即停（Backpressure）</strong>：一旦 Head Flit 在下游遭遇链路阻塞，整个数据包立即在原路径上逐跳停顿，其各个 Flit 像“虫子”一样横跨并占据沿途多个路由器的缓冲与物理链路；</li>
+<li><strong>完全流水化传输</strong>：对于长消息而言，一旦 Head Flit 穿透网络，后续所有 Body Flits 均以每周期一个 Flit 的速率流水到达，因此端到端延迟几乎与网络跳数无关（长包传输时间远大于跳数延迟）。</li>
+</ul>
+<p>下图即 Slide 41 中一个 4-Flit 数据包（<code>H</code>、<code>B0</code>、<code>B1</code>、<code>T</code>）在 $2 \times 3$ 网格中采用虫洞流控流水传输的快照：四个 Flit 同时分布于从源节点到目的节点的四个交换机 Flit 缓冲区中，三条红色活跃链路正以完全流水线的方式同步向前推进。</p>
+<figure class="book-figure"><img src="../assets/images/15_interconnects_s41.png" alt="15_interconnects.pdf Slide 41：虫洞流控（Wormhole Flow Control）4-Flit 数据包（H、B0、B1、T）在 2×3 网格中的流水线传输示意，每个交换机仅需极小的 Flit 缓冲区，实现长消息延迟近乎与跳数无关的高效流水传输" loading="lazy" /><figcaption>15_interconnects.pdf Slide 41：虫洞流控（Wormhole Flow Control）4-Flit 数据包（H、B0、B1、T）在 2×3 网格中的流水线传输示意，每个交换机仅需极小的 Flit 缓冲区，实现长消息延迟近乎与跳数无关的高效流水传输</figcaption></figure>
+<hr>
+<h2 id="5-队头阻塞虚拟通道与路由算法">5. 队头阻塞、虚拟通道与路由算法</h2>
+<h3 id="51-虫洞流控的致命短板队头阻塞head-of-line-blocking">5.1 虫洞流控的致命短板：队头阻塞（Head-of-Line Blocking）</h3>
+<p>虫洞流控虽然极度节省缓冲区面积，但它带来了严重的<strong>队头阻塞（Head-of-Line, HoL Blocking）</strong>问题（Slide 42）。</p>
+<p>考虑 Slide 42 中的典型阻塞场景：</p>
+<ul>
+<li>一个<strong>灰色数据包</strong>的 Head Flit 在下游节点受阻（等待某条繁忙链路释放），由于虫洞流控无法将整包吸纳进单个路由器，灰色包的各个 Flit 停滞在沿途多个路由器的 Flit Buffer 中，导致它所经过的<strong>所有上游物理链路虽处于空闲状态（Idle），却因被灰色包预留（Reserved）而无法传输任何数据</strong>；</li>
+<li>此时，紧随其后的一个<strong>蓝色数据包</strong>正试图通过同一上游路由器转发至另一条<strong>完全空闲</strong>的输出链路；</li>
+<li>然而，由于路由器输入端只有一个共享的 Flit 缓冲区，蓝色包的 Head Flit 被卡在灰色包之后无法前移，只能白白等待——尽管它的目标路径畅通无阻！这导致全网有效吞吐量在中等负载下就提前崩溃。</li>
+</ul>
+<h3 id="52-虚拟通道流控virtual-channel-flow-control">5.2 虚拟通道流控（Virtual Channel Flow Control）</h3>
+<p>为了根治虫洞网络中的队头阻塞，Bill Dally 在 ISCA 1990 提出了经典的<strong>虚拟通道流控（Virtual Channel Flow Control）</strong>（Slide 43）：</p>
+<ul>
+<li><strong>核心思想</strong>：在单条物理链路（Physical Channel）上<strong>时分复用多条逻辑通信流</strong>；</li>
+<li><strong>硬件机制</strong>：将交换机每个输入端口的单一 Flit 缓冲区拆分为多个相互独立的虚拟通道缓冲区（例如 <code>Buf 0</code> 与 <code>Buf 1</code>），它们共享同一条物理链路的传输带宽；</li>
+<li><strong>消除队头阻塞</strong>：当 Flow 1（存入 <code>Buf 1</code>）因下游链路拥塞而停滞时，Flow 0（存入 <code>Buf 0</code>）仍可继续申请物理链路并向前传输，彻底避免被阻塞流拖垮空闲物理链路的利用率。</li>
+</ul>
+<h3 id="53-虚拟通道的另外两大关键用途">5.3 虚拟通道的另外两大关键用途</h3>
+<p>除了解耦缓冲与物理链路以消除队头阻塞外，虚拟通道还是现代片上网络实现<strong>死锁避免</strong>与<strong>服务质量保障</strong>的基石（Slide 44）：</p>
+<ol>
+<li><strong>死锁避免（Deadlock Avoidance）</strong>：
+<ul>
+<li>借助虚拟通道打破网络中缓冲资源的<strong>循环依赖（Cyclic Dependency）</strong>；</li>
+<li><strong>协议级防死锁</strong>：强制让<strong>请求消息（Requests）</strong>与<strong>响应消息（Responses）</strong>使用相互隔离的虚拟通道，防止因回复包被请求包堵死而引发系统级死锁；</li>
+<li><strong>逃生虚拟通道（Escape VCs）</strong>：在支持灵活/自适应路由的多 VC 网络中，至少保留一条始终遵循<strong>无死锁路由规则</strong>（如 XY 维序路由）的“逃生 VC”，确保任何陷入拥塞环路的数据包总有安全退路。</li>
+</ul>
+</li>
+<li><strong>流量优先级与 QoS 保障（Prioritization of Traffic Classes）</strong>：
+<ul>
+<li>将不同紧急程度或关键路径上的流量映射到不同虚拟通道，赋予高优先级 VC 更高的仲裁权重，从而提供服务质量（Quality-of-Service, QoS）保障。</li>
+</ul>
+</li>
+</ol>
+<h3 id="54-典型路由算法范式">5.4 典型路由算法范式</h3>
+<p>Slide 45 总结了互连网络中三类最具代表性的路由策略：</p>
+<ol>
+<li><strong>确定性维序路由（Dimension-Order Routing, DOR）——以 XY 路由为代表</strong>：
+<ul>
+<li>在 2D Mesh 中，数据包严格先沿 $X$ 维度走到与目的地相同的列，再沿 $Y$ 维度走到目的行；</li>
+<li>硬件实现极简，且通过禁止 $Y \to X$ 的转向天然保证了 2D Mesh 中的路由无死锁；缺点是无法利用路径多样性绕开局部热点。</li>
+</ul>
+</li>
+<li><strong>随机化不敏感路由（Oblivious Routing）——Valiant 算法（Valiant's Algorithm）</strong>：
+<ul>
+<li>发送数据包时，先在全网<strong>随机挑选一个中间节点</strong>，将数据包从源节点路由至该中间节点，再从中间节点路由至真正目的地；</li>
+<li>通过将任意病态对抗流量模式转化为两阶段均匀随机流量，有效消除最坏情况下的局部拥塞，代价是平均跳数翻倍。</li>
+</ul>
+</li>
+<li><strong>自适应路由（Adaptive Routing）</strong>：
+<ul>
+<li>路由器根据网络拥塞信息动态选择最优输出链路，设计时需权衡：
+<ul>
+<li><strong>局部信息 vs. 全局信息（Local vs. Global Knowledge）</strong>：利用本节点相邻缓冲水位（低开销）还是跨跳拥塞状态（更准确但有延迟）；</li>
+<li><strong>反压机制（Backpressure）</strong>：将下游拥塞信号及时反馈给上游路由器以指导绕行；</li>
+<li><strong>活锁风险（Danger of Livelock）</strong>：若允许非最短路径的自适应绕行，数据包可能在网络中不断被偏转而永远无法到达目的地，必须通过限制绕行次数或赋予老化优先级来防范活锁。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="6-前沿研究方向与本讲总结">6. 前沿研究方向与本讲总结</h2>
+<h3 id="61-互连网络前沿研究课题slide-46">6.1 互连网络前沿研究课题（Slide 46）</h3>
+<ul>
+<li><strong>异构芯粒互连（Heterogeneous Chiplets）</strong>：在封装级（如 UCIe / EMIB / Silicon Interposer）高效连接不同工艺、不同功能的小尺寸芯粒；</li>
+<li><strong>面向片上网络的机器学习（ML for NoCs）</strong>：利用机器学习自动探索更优的拓扑/参数设计，并在运行时动态适应多变的工作负载；</li>
+<li><strong>新兴物理互连技术</strong>：
+<ul>
+<li><strong>3D 堆叠芯片（Die Stacking / 3D Chips）</strong>：通过硅通孔（TSV）将二维片上网络拓展至三维空间，显著缩短物理跳距；</li>
+<li><strong>片上光互连（Photonic Networks-on-Chip）</strong>：以光波导替代铜导线传输高速信号，大幅降低长距离通信延迟与每比特能耗；</li>
+<li><strong>可重构硬件（FPGAs）定制互连</strong>：针对特定应用按需生成专用片上网络（例如 CMU 的代表性研究项目 <strong>CONNECT</strong>、<strong>CoRAM</strong> 与 <strong>Shrinkwrap</strong>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="62-课程总结slide-47">6.2 课程总结（Slide 47）</h3>
+<ul>
+<li>现代多处理器中互连网络的性能直接决定整机性能：共享总线无法扩展至大规模节点；历史上仅存在于板间、机架间的片外互连难题，如今已全面下沉为单芯片内部的片上网络（NoC）核心设计问题；</li>
+<li>各类网络拓扑（Crossbar、Ring、Mesh、Torus、Multi-stage、Fat-Tree、Hypercube）在延迟、带宽、硬件成本与物理布线复杂度之间呈现截然不同的工程权衡；</li>
+<li>互连带宽是极其昂贵的稀缺资源（Communication is expensive!），高效的数据路由与细粒度 <strong>Flit 级流控 + 虚拟通道</strong> 是榨干物理链路利用率的关键手段；</li>
+<li>更高阶的互连主题（QoS 调度、优先级仲裁、容错可靠性、死锁与活锁形式化验证等）构成了并行体系结构与数据中心网络研究的广阔前沿。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../12_snoopimpl/"><span class="pager-dir">← 上一节 (Lec 12)</span><span class="pager-title">L12 监听协议硬件实现</span></a>
+        <a class="pager-card next" href="../16_synchronization/"><span class="pager-dir">下一节 (Lec 16) →</span><span class="pager-title">L16 同步原语与锁实现</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-学习目标与背景从共享总线到片上互连网络">1. 学习目标与背景：从共享总线到片上互连网络</a></li><li class="toc-h3"><a href="#11-回顾前序课程中的共享总线设计">1.1 回顾：前序课程中的共享总线设计</a></li><li class="toc-h3"><a href="#12-现代互连网络与片上网络noc">1.2 现代互连网络与片上网络（NoC）</a></li><li class="toc-h2"><a href="#2-互连网络基础术语与核心性能属性">2. 互连网络基础术语与核心性能属性</a></li><li class="toc-h3"><a href="#21-四大基本构件">2.1 四大基本构件</a></li><li class="toc-h3"><a href="#22-互连网络设计的三大核心问题">2.2 互连网络设计的三大核心问题</a></li><li class="toc-h3"><a href="#23-拓扑结构的核心度量属性">2.3 拓扑结构的核心度量属性</a></li><li class="toc-h3"><a href="#24-负载-延迟特性曲线load-latency-curve">2.4 负载-延迟特性曲线（Load-Latency Curve）</a></li><li class="toc-h2"><a href="#3-主流互连网络拓扑结构全景">3. 主流互连网络拓扑结构全景</a></li><li class="toc-h3"><a href="#31-总线bus">3.1 总线（Bus）</a></li><li class="toc-h3"><a href="#32-交叉开关crossbar">3.2 交叉开关（Crossbar）</a></li><li class="toc-h3"><a href="#33-环形拓扑ring">3.3 环形拓扑（Ring）</a></li><li class="toc-h3"><a href="#34-二维网格2d-mesh">3.4 二维网格（2D Mesh）</a></li><li class="toc-h3"><a href="#35-二维环面2d-torus">3.5 二维环面（2D Torus）</a></li><li class="toc-h3"><a href="#36-树形与胖树tree-h-tree-fat-tree">3.6 树形与胖树（Tree / H-Tree / Fat-Tree）</a></li><li class="toc-h3"><a href="#37-超立方体hypercube">3.7 超立方体（Hypercube）</a></li><li class="toc-h3"><a href="#38-多级对数网络multi-stage-logarithmic-networks">3.8 多级对数网络（Multi-Stage Logarithmic Networks）</a></li><li class="toc-h3"><a href="#39-典型拓扑综合对比slide-29">3.9 典型拓扑综合对比（Slide 29）</a></li><li class="toc-h2"><a href="#4-交换机制缓冲管理与流控">4. 交换机制、缓冲管理与流控</a></li><li class="toc-h3"><a href="#41-电路交换-vs-分组交换circuit-vs-packet-switching">4.1 电路交换 vs. 分组交换（Circuit vs. Packet Switching）</a></li><li class="toc-h3"><a href="#42-通信粒度层次与数据包格式">4.2 通信粒度层次与数据包格式</a></li><li class="toc-h3"><a href="#43-应对链路竞争的三种策略">4.3 应对链路竞争的三种策略</a></li><li class="toc-h3"><a href="#44-存储转发store-and-forward">4.4 存储转发（Store-and-Forward）</a></li><li class="toc-h3"><a href="#45-虚切通流控virtual-cut-through">4.5 虚切通流控（Virtual Cut-Through）</a></li><li class="toc-h3"><a href="#46-虫洞流控wormhole-flow-control">4.6 虫洞流控（Wormhole Flow Control）</a></li><li class="toc-h2"><a href="#5-队头阻塞虚拟通道与路由算法">5. 队头阻塞、虚拟通道与路由算法</a></li><li class="toc-h3"><a href="#51-虫洞流控的致命短板队头阻塞head-of-line-blocking">5.1 虫洞流控的致命短板：队头阻塞（Head-of-Line Blocking）</a></li><li class="toc-h3"><a href="#52-虚拟通道流控virtual-channel-flow-control">5.2 虚拟通道流控（Virtual Channel Flow Control）</a></li><li class="toc-h3"><a href="#53-虚拟通道的另外两大关键用途">5.3 虚拟通道的另外两大关键用途</a></li><li class="toc-h3"><a href="#54-典型路由算法范式">5.4 典型路由算法范式</a></li><li class="toc-h2"><a href="#6-前沿研究方向与本讲总结">6. 前沿研究方向与本讲总结</a></li><li class="toc-h3"><a href="#61-互连网络前沿研究课题slide-46">6.1 互连网络前沿研究课题（Slide 46）</a></li><li class="toc-h3"><a href="#62-课程总结slide-47">6.2 课程总结（Slide 47）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

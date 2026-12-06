@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 20B：异构计算架构——大小核、暗硅与能效最优配比 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="Dark Silicon 功耗约束、Hill-Marty 对称/非对称 Amdahl 模型与异构调度" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/20_heterogeneity/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link active" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 20B · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 20B：异构计算架构——大小核、暗硅与能效最优配比</h1>
+        <p class="chapter-subtitle">Dark Silicon 功耗约束、Hill-Marty 对称/非对称 Amdahl 模型与异构调度</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/20_heterogeneity/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲对应 CMU 15-418/15-618（Fall 2026）讲义 <strong>Heterogeneous Parallelism and Hardware Specialization</strong>（官方课件 53 页，编入课程模块 III 的 Lecture 20B）。在课程前期，我们主要在<strong>同构多核（Homogeneous Multicore）</strong>假设下讨论并行算法、调度与缓存一致性——即芯片上每一个处理核心具有完全相同的微架构与计算能力。然而，在后 Dennard 缩放（Post-Dennard Scaling）与<strong>暗硅（Dark Silicon）</strong>功耗约束主导的现代计算机体系结构中，单纯依靠堆砌同构通用核心已无法同时满足性能与能效目标。本讲系统剖析资源受限下的 Amdahl 定律扩展模型（Hill &amp; Marty 2008）、跨平台异构处理器演进、能耗危机与芯片热力学边界、硬件专用化能效光谱、AI 推理异构调度（PowerWeave）、异构设计陷阱以及数据搬运能耗优化。</p>
+<h2 id="一学习目标与核心问题选四核大核还是十六核小核">一、学习目标与核心问题：选四核大核还是十六核小核？</h2>
+<p>本讲聚焦四个核心学习目标：</p>
+<ol>
+<li><strong>刻画异构并行程序特征</strong>：识别真实并行应用中串行/并行、规则 SIMD/发散控制流、规则访存/缓存友好随机访存等混合特征。</li>
+<li><strong>阐明硬件对程序异构性的利用机制</strong>：理解大小核非对称多核、CPU+GPU 协同、可重构逻辑（FPGA）与固定功能专用集成电路（ASIC）的微架构分工。</li>
+<li><strong>量化异构执行的收益</strong>：从加速比、芯片面积效率（Performance/Area）与能效（Performance/Watt）三个维度评估异构执行优势。</li>
+<li><strong>剖析传统 Amdahl 定律计算的局限性</strong>：突破“核心数量与单核能力相互独立”的理想化假设，在固定芯片晶体管/面积与功耗预算下重新审视多核扩展。</li>
+</ol>
+<h3 id="处理器选型思想实验">处理器选型思想实验</h3>
+<p>假设你需要采购一台新计算机，除了处理器外其余系统部件（内存、I/O、存储等）完全相同，面临以下两个芯片选项：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">处理器方案</th>
+<th style="text-align:center">核心数量</th>
+<th style="text-align:center">单核串行性能</th>
+<th style="text-align:left">架构倾向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Processor A（大核方案）</strong></td>
+<td style="text-align:center">4 核</td>
+<td style="text-align:center">$P$</td>
+<td style="text-align:left">延迟优化（Latency-Oriented）：更宽超标量发射、更大乱序窗口与缓存</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Processor B（小核方案）</strong></td>
+<td style="text-align:center">16 核</td>
+<td style="text-align:center">$P/2$</td>
+<td style="text-align:left">吞吐优化（Throughput-Oriented）：更多精简核心、更高总并行峰值（$16 \times P/2 = 8P > 4P$）</td>
+</tr>
+</tbody>
+</table></div>
+<p>应该选择哪一款？答案并非绝对，而是取决于目标工作负载的可并行化比例 $f$：若程序串行比例高，Processor A 凭借 2 倍单核性能胜出；若程序高度可并行，Processor B 凭借 2 倍总并行吞吐量胜出。这一直觉正是 <strong>Hill &amp; Marty（2008）</strong> 将 Amdahl 定律扩展至多核资源约束框架的出发点。</p>
+<h2 id="二资源受限的-amdahl-定律对称非对称与动态多核hill-amp-marty-2008">二、资源受限的 Amdahl 定律：对称、非对称与动态多核（Hill &amp; Marty 2008）</h2>
+<h3 id="1-经典-amdahl-定律回顾">1. 经典 Amdahl 定律回顾</h3>
+<p>设 $f \in [0, 1]$ 为程序中可完美并行化的时间占比（$1 - f$ 为严格串行部分），$n$ 为能力完全相同的并行处理器数量。假设可并行工作能够零开销地均匀分配到 $n$ 个处理器上，则经典 Amdahl 加速比为：</p>
+<p>\[S_{\text{classic}}(n) = \frac{1}{(1 - f) + \frac{f}{n}}\]</p>
+<p>经典公式隐含了一个脱离现代芯片物理约束的假设：增加核心数 $n$ 不会影响单核性能，也没有体现“芯片总面积/晶体管预算是有限的”这一核心矛盾。</p>
+<h3 id="2-资源约束下的对称多核模型symmetric-multicore">2. 资源约束下的对称多核模型（Symmetric Multicore）</h3>
+<p>Mark Hill 与 Michael Marty 在 2008 年经典论文 <em>Amdahl's Law in the Multicore Era</em> 中，将 Amdahl 定律改写为固定芯片资源预算的形式：</p>
+<ul>
+<li>设 $n$ 为芯片总处理资源预算，以<strong>基本核心等价单元（Base Core Equivalent, BCE）</strong>或晶体管/芯片面积单位计量；</li>
+<li>设 $r$ 为分配给<strong>每一个处理核心</strong>的资源量（$1 \le r \le n$），因此芯片上共可构建 $n / r$ 个对称核心；</li>
+<li>设单核串行性能函数为 $\text{perf}(r)$，以 1 单位资源的基准单核（$n = 1, r = 1$）性能归一化，即 $\text{perf}(1) = 1$。</li>
+</ul>
+<p>根据微架构经验规律 <strong>Pollack 法则（Pollack's Rule）</strong>，在相同工艺节点下，投入 $r$ 倍面积/晶体管打造更复杂的单核，其单核性能仅呈亚线性平方根增长：</p>
+<p>\[\text{perf}(r) = \sqrt{r}\]</p>
+<p>以 $n = 16$ 为例，上述选型实验正好对应两个设计点：</p>
+<ul>
+<li><strong>Processor A</strong>：$r_A = 4$，共 $16/4 = 4$ 核，单核性能 $\text{perf}(4) = \sqrt{4} = 2$；</li>
+<li><strong>Processor B</strong>：$r_B = 1$，共 $16/1 = 16$ 核，单核性能 $\text{perf}(1) = 1$。</li>
+</ul>
+<p>相对于单单位资源基准核（$n = 1$），对称多核的加速比公式为：</p>
+<p>\[S_{\text{sym}}(n, r) = \frac{1}{\frac{1 - f}{\text{perf}(r)} + \frac{f}{\text{perf}(r) \cdot \frac{n}{r}}} = \frac{1}{\frac{1 - f}{\text{perf}(r)} + \frac{f \cdot r}{\text{perf}(r) \cdot n}}\]</p>
+<p>代入 $\text{perf}(r) = \sqrt{r}$ 后，串行部分耗时为 $\frac{1 - f}{\sqrt{r}}$（核心越大越快），并行部分耗时为 $\frac{f\sqrt{r}}{n}$（核心越小总吞吐量越大）。在 Hill &amp; Marty 对 $n = 16$ 与 $n = 256$ 两代芯片的加速比曲线分析中（横轴为单核资源 $r$，左侧对应“多小核”，右侧对应“少大核”，不同曲线对应不同 $f$）：</p>
+<ul>
+<li>当并行度极高（如 $f = 0.99$ 或 $f = 0.999$）时，最优点位于横轴最左侧（$r = 1$，全小核）；</li>
+<li>当串行比例不可忽略（如 $f = 0.5$ 或 $f = 0.8$）时，随着 $n$ 增大，芯片不得不把更多资源 $r$ 倾斜给每个核以压低串行瓶颈，导致对称架构下所有核心都必须“变胖”，从而白白损失了大量并行核数量。</li>
+</ul>
+<h3 id="3-非对称多核模型asymmetric-multicore">3. 非对称多核模型（Asymmetric Multicore）</h3>
+<p>既然串行阶段只需要<strong>一个</strong>大核即可加速，并行阶段则需要尽可能多的总吞吐量，为什么必须让芯片上所有核心都付出大核的面积代价？Hill &amp; Marty 由此提出<strong>非对称多核架构</strong>：</p>
+<ul>
+<li>芯片总资源仍为 $n$（例如 $n = 16$）；</li>
+<li>仅保留 <strong>1 个“大核”（Fat Core）</strong>，分配资源 $r$（例如 $r = 4$），其性能为 $\text{perf}(r)$；</li>
+<li>剩余资源 $n - r$ 全部用于构建 $n - r$ 个最小单位的<strong>小核</strong>（例如 $16 - 4 = 12$ 个 $r = 1$ 小核），每个小核性能为 $\text{perf}(1) = 1$。</li>
+</ul>
+<p>在串行阶段，仅大核工作，速度为 $\text{perf}(r)$；在并行阶段，1 个大核与 $n - r$ 个小核协同工作，总聚合吞吐量为 $\text{perf}(r) + n - r$。相对于基准单核（$n = 1$），非对称多核加速比为：</p>
+<p>\[S_{\text{asym}}(n, r) = \frac{1}{\frac{1 - f}{\text{perf}(r)} + \frac{f}{\text{perf}(r) + n - r}}\]</p>
+<p>与对称架构的对比曲线揭示了一个极具冲击力的结论：在相同总资源 $n$（如 $n = 16$ 或 $n = 256$）下，<strong>非对称多核几乎在所有存在串行部分（$1 - f > 0$）的工作负载上都显著优于对称多核</strong>。其本质在于：非对称设计允许为唯一大核分配极高的 $r$ 来猛压串行瓶颈，同时并行阶段仅损失 $r - \text{perf}(r)$ 单位吞吐量，而不是像对称多核那样令全部 $n$ 单位资源的总并行吞吐按 $1/\sqrt{r}$ 比例暴跌。</p>
+<h3 id="4-动态多核模型dynamic-multicore的理想上界">4. 动态多核模型（Dynamic Multicore）的理想上界</h3>
+<p>在 Hill &amp; Marty（2008）的完整框架中，还定义了第三类理想上界——<strong>动态多核（Dynamic Multicore）</strong>：芯片在并行阶段将全部 $n$ 单位资源拆分为 $n$ 个独立小核执行（总吞吐 $n$），而在串行阶段通过硬件动态融合（Core Fusion / 线程级推测）将其中 $r$ 个资源聚合为一个性能为 $\text{perf}(r)$ 的逻辑大核执行：</p>
+<p>\[S_{\text{dyn}}(n, r) = \frac{1}{\frac{1 - f}{\text{perf}(r)} + \frac{f}{n}}\]</p>
+<p>尽管动态核心融合在真实微架构中存在显著的跨核互连延迟、同步开销与控制逻辑复杂度，但 $S_{\text{dyn}}$ 给出了固定面积预算下的理论上限，而静态非对称多核（如 ARM big.LITTLE、Apple P-core/E-core）则在极低的硬件复杂度下逼近了这一收益。</p>
+<h2 id="三现实负载的异构性与跨平台异构处理器演进">三、现实负载的异构性与跨平台异构处理器演进</h2>
+<h3 id="1-真实应用的混合计算特征">1. 真实应用的混合计算特征</h3>
+<p>工程实践（包括本课程的大作业项目）反复印证：绝大多数真实应用程序并非单一特征，而是由多种截然不同的计算阶段组合而成：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">负载维度</th>
+<th style="text-align:left">特征 A（适合吞吐/专用硬件）</th>
+<th style="text-align:left">特征 B（适合延迟优化通用大核）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>并行度</strong></td>
+<td style="text-align:left">具备海量细粒度数据并行，可宽域展开</td>
+<td style="text-align:left">强数据依赖或全局串行控制，难以并行化</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>控制流与向量化</strong></td>
+<td style="text-align:left">控制流高度一致，极适合宽 SIMD 执行</td>
+<td style="text-align:left">频繁分支与控制流发散（Divergent Control Flow）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>访存模式</strong></td>
+<td style="text-align:left">规则、可预测的流式数据访问</td>
+<td style="text-align:left">不规则、难以预测的指针追逐，但可能具备良好的时间/空间缓存局部性</td>
+</tr>
+</tbody>
+</table></div>
+<p>由此得出异构处理的核心哲学：<strong>最高效的处理器不是单一架构的简单复制，而是异构计算资源的有机组合——“为每项任务匹配最高效的工具（Use the most efficient tool for the job）”。</strong></p>
+<h3 id="2-桌面笔记本与移动端异构架构实例">2. 桌面、笔记本与移动端异构架构实例</h3>
+<ul>
+<li><strong>桌面级混合架构（Intel Core i9-14900K, Raptor Lake）</strong>：现代 x86 高端桌面处理器已全面采用非对称混合设计，在同一硅片上集成高性能 P-core（Performance Core，大乱序窗口、支持超线程，应对延迟敏感与单线程瓶颈）与高能效 E-core（Efficiency Core，小面积低功耗，堆叠多线程吞吐），并片上集成核显与硬件线程调度器（Thread Director）。同类理念在移动端和笔记本领域体现为 <strong>ARM big.LITTLE</strong> 与 <strong>Apple Silicon（P-core + E-core）</strong> 架构。</li>
+<li><strong>桌面/笔记本双显卡异构（CPU + 集成 GPU + 独立 GPU）</strong>：以典型 PC 平台为例，片上集成多核 CPU（Core 0..3）、8 MB 共享 L3 缓存、环形互连（Ring Interconnect）、内存控制器（接 DDR3 主存）以及低功耗集成显卡（如 Intel Gen9 Graphics）；同时通过 PCIe x16 总线外接高算力、高功耗的独立 GPU（AMD 或 NVIDIA，自带高带宽显存如 DDR5/GDDR）。系统日常窗口合成与基础 UI 交由低功耗核显运行，仅在图形渲染或计算密集型任务启动时才唤醒高功耗独显，避免空载浪费。</li>
+<li><strong>笔记本物理拆解示例（2011 款 15 英寸 MacBook Pro）</strong>：iFixit 拆解清晰展示了主板上并存的四核 Intel Core i7 CPU（内含集成 GPU）与独立 AMD Radeon HD GPU 芯片。</li>
+<li><strong>移动端异构 SoC（NVIDIA Tegra X1 与 Apple A9）</strong>：移动芯片在极度严苛的电池与散热空间内将异构化推向极致。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/20_heterogeneity_s14.png" alt="移动端异构处理器硅片显微布局：左侧为 NVIDIA Tegra X1（含 4 个高性能 ARM Cortex-A57 核、4 个低功耗 ARM Cortex-A53 核及 1 个 256 CUDA 核的 Maxwell SMM）；右侧为 Apple A9（含双核 64 位 Twister CPU、共享 L3 缓存与 6 核 PowerVR GT6700 GPU 核心对及共享逻辑）" loading="lazy" /><figcaption>移动端异构处理器硅片显微布局：左侧为 NVIDIA Tegra X1（含 4 个高性能 ARM Cortex-A57 核、4 个低功耗 ARM Cortex-A53 核及 1 个 256 CUDA 核的 Maxwell SMM）；右侧为 Apple A9（含双核 64 位 Twister CPU、共享 L3 缓存与 6 核 PowerVR GT6700 GPU 核心对及共享逻辑）</figcaption></figure>
+<p>如图（Slide 14）所示：</p>
+<ul>
+<li><strong>NVIDIA Tegra X1</strong>：集成了 4 个用于高性能应用处理的 ARM Cortex-A57 大核、4 个低功耗 ARM Cortex-A53 小核（典型 big.LITTLE 非对称 CPU 集群），以及 1 个包含 256 个 CUDA 核的 Maxwell 流式多处理器（SMM）。</li>
+<li><strong>Apple A9（Chipworks 芯片显微图）</strong>：采用双核 64 位 Twister 延迟优化 CPU、大片共享 L3 缓存，以及占据更大芯片面积的 6 核 PowerVR GT6700 GPU（划分为 Core Pair 1&amp;2、3&amp;4、5&amp;6 及 GPU 共享逻辑模块）。</li>
+</ul>
+<h2 id="四异构超级计算与能效排行榜top500-green500">四、异构超级计算与能效排行榜（Top500 / Green500）</h2>
+<p>在算力塔尖的超级计算机领域，异构加速同样已成为不可逆转的绝对主流：</p>
+<ol>
+<li><strong>Los Alamos 国家实验室 Roadrunner（2008）</strong>：全球首台突破 Petaflop（千万亿次浮点）大关的超算（峰值 1.7 PFLOPS），也是当时罕见的异构超算先驱——将 IBM Cell 处理器作为协处理器以达成目标计算密度：
+<ul>
+<li>6,480 颗双核 AMD Opteron CPU（共 12,960 个通用核）；</li>
+<li>12,970 颗 IBM Cell 处理器（每颗含 1 个控制核 + 8 个加速核 SPE，总计 116,640 核）；</li>
+<li>整机功耗 2.4 MW（约相当于 2,400 户美国家庭的平均用电量）。</li>
+</ul>
+</li>
+<li><strong>Oak Ridge 国家实验室 Titan</strong>：大规模 GPU 加速超算里程碑：
+<ul>
+<li>18,688 颗 16 核 AMD Opteron CPU + 18,688 颗 NVIDIA Tesla K20X GPU；</li>
+<li>710 TB 内存；估算建造成本约 9,700 万美元，估算年度电力与运维成本高达约 900 万美元（来源：NPR）。</li>
+</ul>
+</li>
+<li><strong>Intel Xeon Phi（Knights Landing, KNL）</strong>：尝试以多众核 x86 路线切入超算加速器——集成 72 个衍生自 Atom 的精简 1.1 GHz x86 核心，每核配备 16 宽 AVX-512 向量单元并支持 4 路硬件多线程。</li>
+<li><strong>Top500（Fall 2025）与 Green500（Fall 2018 / June 2026）趋势</strong>：
+<ul>
+<li>Top500 头部系统几乎全员采用异构架构（AMD GPU、Intel GPU、NVIDIA GPU 搭配主机 CPU，或带宽向量扩展的 48 核 ARM 处理器）；</li>
+<li>Green500 以 <strong>MFLOPS/Watt</strong> 为核心评价指标，从 2018 年秋季到 2026 年夏季榜单持续证明：高能效超算无一例外依赖高密度异构加速硬件。</li>
+</ul>
+</li>
+<li><strong>研究项目：巴塞罗那超算中心 Mont-Blanc（ARM + GPU 超算）</strong>：基于“超算重负载几乎全部集中在数据并行部分，对笨重的高功耗单线程大核需求极低”的洞察，探索以低功耗 ARM CPU（负责控制流与任务调度）搭配 GPU 核心（作为主力计算引擎）构建高能效超算节点。</li>
+</ol>
+<h2 id="五能耗受限计算暗硅功耗墙与-ai-数据中心能源危机">五、能耗受限计算、暗硅功耗墙与 AI 数据中心能源危机</h2>
+<h3 id="1-全栈场景均受能耗硬约束">1. 全栈场景均受能耗硬约束</h3>
+<p>计算系统的第一约束早已从“晶体管数量”转移到<strong>能量与功耗</strong>：</p>
+<ul>
+<li><strong>超级计算机</strong>：受限于庞大集群规模，整机供电与制冷运维成本（OpEx）在生命周期内逼近甚至超越硬件采购成本；</li>
+<li><strong>云数据中心</strong>：受限于制冷成本、供电基础设施容量以及机房物理空间限制；</li>
+<li><strong>移动终端设备</strong>：受限于极小的电池容量以及无风扇被动散热下的机身温升上限。</li>
+</ul>
+<h3 id="2-ai-数据中心的能源危机iea-2025-报告">2. AI 数据中心的能源危机（IEA 2025 报告）</h3>
+<p>国际能源署（International Energy Agency, IEA）在 2025 年发布的 <em>Energy and AI Report</em> 中给出了触目惊心的预测（Slide 23–26）：</p>
+<ul>
+<li><strong>总耗电量指数级攀升</strong>：2020 至 2030 年间，全球数据中心年耗电量（按加速服务器、通用服务器、其他 IT 设备、制冷、其他基础设施拆分）向 <strong>1,000 TWh</strong> 级别狂飙，其中 <strong>AI 加速服务器的耗电量以每年 1.7 倍（1.7× YoY）的速度高速增长</strong>；总能耗体量逼近整个日本的全国年用电量（约 <strong>930 TWh</strong>）。</li>
+<li><strong>功耗结构剖析（Power Breakdown）</strong>：对比全行业数据中心与超大规模（Hyperscale）数据中心的电力分配（服务器、存储、网络、制冷、其他）：
+<ul>
+<li>在全部数据中心中，<strong>服务器占比约 60%</strong>；</li>
+<li>在超大规模数据中心中，由于基础设施与制冷 PUE 优化已趋近极限，<strong>服务器本身耗电占比高达约 75%</strong>。</li>
+<li>核心启示：<strong>低效存在于计算软件与硬件栈内部（The inefficiency lives in the stack）</strong>——单靠机房外部供电与液冷改造已不足以化解危机，必须从芯片架构与系统软件层提升每瓦特有效算力，并推动<strong>能量比例计算（Energy-Proportional Computing）</strong>，使系统功耗随实际负载成比例伸缩，消除低负载空转浪费。</li>
+</ul>
+</li>
+</ul>
+<h3 id="3-芯片功耗的物理与热力学边界暗硅成因">3. 芯片功耗的物理与热力学边界（暗硅成因）</h3>
+<p>在芯片物理层面，由于 Dennard 缩放失效（电压无法随晶体管尺寸同步等比下降，导致单位面积功率密度剧增），现代芯片落入<strong>暗硅（Dark Silicon）</strong>时代——即便片上能集成数百亿晶体管，受热设计功耗（TDP）限制，同一时刻也无法将全部晶体管全速点亮。</p>
+<p>参照 M. Shebanow（HPG 2013 主题演讲）提出的移动端芯片功耗-时间约束曲线，有一条普适规律：<strong>任务持续运行时间越长，芯片允许消耗的平均功率就越低</strong>。芯片功耗由四道随时间尺度递进的“天花板”逐级封顶：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">时间尺度</th>
+<th style="text-align:left">功耗上限瓶颈</th>
+<th style="text-align:left">物理机理与系统影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>极短瞬时（微秒–毫秒）</strong></td>
+<td style="text-align:left"><strong>电气极限（Electrical Limit）</strong></td>
+<td style="text-align:left">供电网络（PDN）与稳压模块能够向芯片输送的最大峰值功率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>短时突发（毫秒–数秒）</strong></td>
+<td style="text-align:left"><strong>芯片结温（Die Junction Temp, $T_j$）</strong></td>
+<td style="text-align:left">硅片超过临界结温将导致电路不可靠甚至损坏；利用硅片热容可短时睿频高功耗运行，直至逼近 $T_j$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>中长期运行（数十秒–数分钟）</strong></td>
+<td style="text-align:left"><strong>机身表面温度（Case Temp）</strong></td>
+<td style="text-align:left">芯片自身仍处于安全结温内，但热量传导至移动设备外壳，导致用户手持过烫触发热节流</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>长时间持续（数小时）</strong></td>
+<td style="text-align:left"><strong>电池续航（Battery Life）</strong></td>
+<td style="text-align:left">芯片与机身均保持凉爽，但必须主动压低功耗以维持合理续航（参考电池容量：iPhone 6 为 <strong>7 Wh</strong>，9.7 英寸 iPad Pro 为 <strong>28 Wh</strong>，15 英寸 MacBook Pro 为 <strong>99 Wh</strong>）</td>
+</tr>
+</tbody>
+</table></div>
+<p>这深刻说明：<strong>高能效的意义远不止于延长电池续航，更是决定芯片在散热封顶下能维持多高性能的直接前提。</strong></p>
+<h2 id="六硬件专用化的能效收益与移动端-soc-实践">六、硬件专用化的能效收益与移动端 SoC 实践</h2>
+<p>既然在暗硅与功耗墙下“堆砌同构通用大核”难以为继，<strong>计算专用化（Compute Specialization）</strong>成为突破每瓦性能天花板的核心路径。</p>
+<h3 id="1-专用化能效与面积收益经验法则chung-et-al-2010-dally-2008">1. 专用化能效与面积收益经验法则（Chung et al. 2010 / Dally 2008）</h3>
+<p>以运行高质量优化 C 代码的通用 CPU 核心为基准，不同专用化层级的量级收益如下：</p>
+<ul>
+<li><strong>吞吐优化处理器架构（如 GPU 核心）</strong>：
+<ul>
+<li><strong>能效提升约 10 倍（~10× perf/watt）</strong>，<strong>面积效率提升约 5–7 倍</strong>；</li>
+<li>前提条件：计算代码能够良好映射到宽数据并行执行模型，且属于计算密集型（Compute-Bound）。</li>
+</ul>
+</li>
+<li><strong>固定功能专用集成电路（Fixed-Function ASIC）</strong>：
+<ul>
+<li><strong>能效提升可达 100–1,000 倍甚至更高（~100–1000× perf/watt）</strong>；</li>
+<li>根据 Chung et al.（MICRO 2010）随数据集规模 $\log_2(N)$ 变化的量化评估：<strong>ASIC 仅需约 1/1,000 的芯片面积与约 1/100 的功耗，即可提供与一颗通用 CPU 核心等同的性能</strong>（前提为计算密集且非复杂通用浮点运算）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="2-高能效收益的两种工程兑现方式">2. 高能效收益的两种工程兑现方式</h3>
+<p>获得更高的每瓦性能后，系统架构师可以通过两种方式将其转化为产品能力：</p>
+<ol>
+<li><strong>在固定时间内跑得更快</strong>：在热预算允许的短窗口内拉高主频、启用更多核心，压低关键任务延迟或同时完成更多计算；</li>
+<li><strong>以固定性能持续运行更长时间（解锁“始终在线 Always-On”能力）</strong>：
+<ul>
+<li>如长时间高清视频解码播放；</li>
+<li><strong>Moto X</strong>：内置专用音频模式检测 ASIC，以极低毫瓦级功耗实现全天候监听“OK, Google Now”唤醒词；对比早期 <strong>iPhone</strong> 的 Siri 则需依赖物理按键或抬手贴耳触发以避开主 CPU 常驻耗电；</li>
+<li><strong>Ray-Ban Meta 智能眼镜</strong>：在极微型可穿戴电池约束下，专用低功耗管线支撑约 3 小时持续交互运行。</li>
+</ul>
+</li>
+</ol>
+<h3 id="3-典型异构-soc-解剖ipad-air2013与-apple-a7">3. 典型异构 SoC 解剖：iPad Air（2013）与 Apple A7</h3>
+<p>以 2013 年 iPad Air 所搭载的 Apple A7 处理器为例，其系统级芯片（SoC）已集成多类专用异构模块：</p>
+<ul>
+<li><strong>通用延迟核</strong>：双核 64 位 ARM CPU + 4 MB L3 缓存；</li>
+<li><strong>吞吐并行核</strong>：Imagination PowerVR GPU；</li>
+<li><strong>固定功能硬件加速器</strong>：专用视频编解码器（Video Encode/Decode）、图像信号处理器（Image Processor, ISP）；</li>
+<li><strong>超低功耗外设协处理器</strong>：独立运动协处理器（负责持续采集与融合加速度计、陀螺仪、指南针数据，无需唤醒主 CPU）与专用触控屏控制器；</li>
+<li>配合片外 DRAM 与闪存（Flash Memory）构成完整低功耗异构平台。</li>
+</ul>
+<h2 id="七ai-推理时代的异构挑战gpu-功耗飙升与-llm-负载多样性powerweave">七、AI 推理时代的异构挑战：GPU 功耗飙升与 LLM 负载多样性（PowerWeave）</h2>
+<p>随着大模型（LLM）成为数据中心核心负载，异构计算与精细化功耗管理的重要性达到前所未有的高度。讲义引用 <strong>V. Kypriotis et al., <em>PowerWeave: Unlocking Energy-Efficient ML on GPUs with OS-Level Spatial Power Management</strong></em> 与 IEA 2025 数据，揭示了 AI 推理集群面临的三重现实挑战：</p>
+<h3 id="1-gpu-单卡功耗与数据中心用电同步爆发">1. GPU 单卡功耗与数据中心用电同步爆发</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">指标维度</th>
+<th style="text-align:left">演进轨迹</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>NVIDIA 单卡 GPU TDP 演进</strong></td>
+<td style="text-align:left">V100 ('17) <strong>300 W</strong> → A100 ('20) <strong>400 W</strong> → H100 ('22) <strong>700 W</strong> → B200 ('24) <strong>1,000 W</strong> → B300 ('25) <strong>1,400 W</strong> → Rubin ('26) <strong>1,800 W</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全球数据中心年耗电量</strong></td>
+<td style="text-align:left">205 TWh (2018) → 415 TWh → 945 TWh → 预计 2030s 达 <strong>1,200 TWh</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>美国数据中心年耗电量</strong></td>
+<td style="text-align:left">85 TWh → 183 TWh → 预计达 <strong>426 TWh</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>扩展 AI 推理服务已被电力供应卡住咽喉，工程界必须让每一瓦特电力都产出最大有效 Token 吞吐量。</p>
+<h3 id="2-模型参数规模跨度悬殊与多模型共置co-location">2. 模型参数规模跨度悬殊与多模型共置（Co-location）</h3>
+<p>现代开源与商业大模型的 FP8 权重显存占用横跨两个数量级，与单卡最新旗舰 GPU（如 NVIDIA B300 配备 288 GB HBM 显存）之间存在显著的容量错配：</p>
+<figure class="book-figure"><img src="../assets/images/20_heterogeneity_s33.png" alt="主流大模型 FP8 权重大小（对数坐标）与 NVIDIA B300 288 GB 显存对比：从 21 GB 的 gpt-oss-20B 到 1,000 GB 的 DeepSeek V4 跨度极大，中小模型无法填满单卡显存导致利用率与能效低下，运维方通过空间共置（Co-location）提升利用率并削减空载功耗" loading="lazy" /><figcaption>主流大模型 FP8 权重大小（对数坐标）与 NVIDIA B300 288 GB 显存对比：从 21 GB 的 gpt-oss-20B 到 1,000 GB 的 DeepSeek V4 跨度极大，中小模型无法填满单卡显存导致利用率与能效低下，运维方通过空间共置（Co-location）提升利用率并削减空载功耗</figcaption></figure>
+<p>如图（Slide 33）所示，各厂商典型模型的 FP8 权重规模分别为：</p>
+<ul>
+<li><strong>超过单卡 B300（288 GB）</strong>：DeepSeek V4（1,000 GB）、DeepSeek V3（671 GB）、Meta Llama 4 Maverick（400 GB）；</li>
+<li><strong>低于单卡 B300（288 GB）</strong>：Alibaba Qwen3-235B-A22B（235 GB）、OpenAI gpt-oss-120B（120 GB）、Meta Llama 4 Scout（109 GB）、Alibaba Qwen3.6 35B-A3B（35 GB）、Google Gemma 4（30 GB）、OpenAI gpt-oss-20B（21 GB）。</li>
+</ul>
+<p>较小的模型远不能填满现代旗舰 GPU 的显存与算力，独占单卡会产生巨额静态漏电与空载功耗。因此，云厂商必须在单张 GPU 上<strong>空间共置（Co-locate）多个模型实例</strong>，以提高硬件利用率并逼近能量比例计算。</p>
+<h3 id="3-llm-推理的两维异构性模型架构与用户态特征">3. LLM 推理的两维异构性：模型架构与用户态特征</h3>
+<p><strong>维度一：模型架构异构性（Slide 34）</strong></p>
+<ul>
+<li><strong>模型内部阶段异构（Within a model）</strong>：LLM 推理天然分为两个物理特性迥异的阶段：
+<ul>
+<li><strong>Prefill（预填充阶段）</strong>：高度<strong>计算受限（Compute-Bound）</strong>，当 GPU 核心频率从 2,000 MHz 降至 1,000 MHz 时，核函数执行速度大幅劣化（接近 2.0× Slowdown）；</li>
+<li><strong>Decode（自回归解码阶段）</strong>：高度<strong>访存带宽受限（Memory-Bound）</strong>，算术强度极低，降低核心频率几乎不引起明显延迟退化，却能大幅降低动态功耗。</li>
+</ul>
+</li>
+<li><strong>跨模型能效最优频率异构（Across models）</strong>：对比 Qwen3-14B、Qwen3-8B、Llama-3.1-8B 在 250–2,000 MHz 频率区间内相对最高频率的能耗百分比曲线可见，<strong>不同模型的最低能耗拐点频率各不相同</strong>。因此，选择最优 DVFS 频率必须感知具体模型的计算/访存结构。</li>
+</ul>
+<p><strong>维度二：用户态服务特征异构性（Slide 35）</strong></p>
+<ul>
+<li><strong>服务等级目标（SLO）跨度巨大</strong>：不同 AI 应用对首 Token 延迟（<strong>TTFT</strong>）与单 Token 生成时间（<strong>TPOT</strong>）的预算相差百倍：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">LLM 应用场景</th>
+<th style="text-align:center">TTFT 延迟预算</th>
+<th style="text-align:center">TPOT 延迟预算</th>
+<th style="text-align:left">调度特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>代码补全（Code Completion）</strong></td>
+<td style="text-align:center">100 ms</td>
+<td style="text-align:center">25 ms</td>
+<td style="text-align:left">极端低延迟敏感，需高频率与优先抢占</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>交互式对话（Interactive Chat）</strong></td>
+<td style="text-align:center">500 ms</td>
+<td style="text-align:center">50 ms</td>
+<td style="text-align:left">交互流式输出，中等延迟敏感</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>编程智能体（Coding Agent）</strong></td>
+<td style="text-align:center">2,000 ms</td>
+<td style="text-align:center">80 ms</td>
+<td style="text-align:left">多轮工具调用，对吞吐与长上下文敏感</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>文档摘要（Summarization）</strong></td>
+<td style="text-align:center">10,000 ms</td>
+<td style="text-align:center">200 ms</td>
+<td style="text-align:left">延迟宽容度高，极适合降频节能与低谷批处理</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>显著的昼夜潮汐流量波动</strong>：Azure LLM 真实 24 小时请求追踪显示，夜间低谷与日间高峰的每秒请求数（Requests/s）在 0 至 100+ 之间剧烈起伏。</li>
+<li><strong>系统启示</strong>：要在满足多租户异构 SLO 的同时最小化能耗，操作系统与底层空间功耗管理器（如 PowerWeave）必须获得对用户态请求特征与延迟预算的可见性。</li>
+</ul>
+<h2 id="八能效与可编程性的权衡光谱从-gpu-固定单元到-fpga-与-asic">八、能效与可编程性的权衡光谱：从 GPU 固定单元到 FPGA 与 ASIC</h2>
+<p>提升能效往往伴随着<strong>可编程性与开发调试难度的代价</strong>（例如在 GPU 上调试并行核函数远比在 CPU 上调试串行代码困难）。以下沿着“通用 CPU → 异构 GPU → 专用 DSP/FPGA → 固定功能 ASIC”的光谱逐一检视真实硬件设计。</p>
+<h3 id="1-消费电子中的专用硬件案例">1. 消费电子中的专用硬件案例</h3>
+<ul>
+<li><strong>初代 iPhone 触控屏控制器（美国专利申请 2006/0097991）</strong>：采用独立的数字信号处理器（DSP）专门解析电容式触摸传感器的原始模拟信号，避免高频中断和信号滤波计算拖累主 CPU。</li>
+<li><strong>Steve Jobs《Thoughts on Flash》（2010）</strong>：这篇著名公开信的核心工程论据之一正是能效——移动设备若在通用 CPU 上以软件方式解码视频（如传统 Flash），电量消耗与发热远高于调用片上固定功能 H.264 硬件解码器。这印证了一个趋势：<strong>在现代计算中，效率比过去更加关键，而非相反。</strong></li>
+<li><strong>Nikon D7000 相机 ISP vs 笔记本 CPU</strong>：将 1,600 万像素（16 MPixel）传感器 RAW 原始数据转换为 JPG 图像，相机内置专用图像处理芯片仅需约 <strong>1/6 秒/张</strong>，而在四核 MacBook Pro 笔记本上运行 Adobe Lightroom 却需 <strong>1–2 秒/张</strong>；现代智能手机的专用 ISP 甚至能在连拍模式下实现远超老款单反的吞吐速度。</li>
+</ul>
+<h3 id="2-gpu-本身就是典型的异构多核处理器">2. GPU 本身就是典型的异构多核处理器</h3>
+<p>很多人误以为 GPU 是纯同构 SIMD 阵列，实际上现代 GPU 内部高度异构：</p>
+<figure class="book-figure"><img src="../assets/images/20_heterogeneity_s40.png" alt="GPU 内部异构多核架构示意：左侧为 16 组可编程 SIMD 执行单元与缓存（对应课程 Assignment 2 中 CUDA 程序使用的通用并行算力）；右侧为图形管线专用的固定功能硬件（4 组纹理单元 Texture、4 组曲面细分 Tessellate、4 组裁剪与光栅化 Clip/Cull Rasterize、6 组深度测试与混合 Zbuffer/Blend）及统一调度分发器，共同访问 GPU 显存" loading="lazy" /><figcaption>GPU 内部异构多核架构示意：左侧为 16 组可编程 SIMD 执行单元与缓存（对应课程 Assignment 2 中 CUDA 程序使用的通用并行算力）；右侧为图形管线专用的固定功能硬件（4 组纹理单元 Texture、4 组曲面细分 Tessellate、4 组裁剪与光栅化 Clip/Cull Rasterize、6 组深度测试与混合 Zbuffer/Blend）及统一调度分发器，共同访问 GPU 显存</figcaption></figure>
+<p>如图（Slide 40）与 Slide 41 所示，一颗 GPU 同时包含两类截然不同的硅片资源：</p>
+<ul>
+<li><strong>可编程吞吐计算核（左侧）</strong>：大量 SIMD 执行单元与片上缓存，供 CUDA/着色器通用并行程序使用；</li>
+<li><strong>图形专用固定功能硬件（右侧）</strong>：专门加速计算模式固定且高频执行的图形管线任务——
+<ul>
+<li><strong>光栅化（Rasterization）</strong>：判定三角形图元覆盖了哪些屏幕像素；</li>
+<li><strong>纹理映射（Texture Mapping）</strong>：对图像进行几何变形与多级滤波采样以赋予物体表面细节；</li>
+<li><strong>几何曲面细分（Geometric Tessellation）</strong>：从粗糙控制网格实时细分生成高精度几何表面；</li>
+<li><strong>深度测试与像素混合（Z-buffer / Blend）</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="3-fpga现场可编程门阵列与数据中心部署project-catapult">3. FPGA（现场可编程门阵列）与数据中心部署（Project Catapult）</h3>
+<p><strong>FPGA</strong> 位于 ASIC 与通用处理器之间的中间地带：芯片由大量<strong>可编程逻辑块</strong>（核心包含<strong>可编程查找表 LUT</strong> 与<strong>触发器寄存器 Flip-Flop</strong>）以及可重构片上互连网络组成。程序员可将自定义数字电路逻辑直接综合映射到硬件门级通路中执行，无需支付数千万美元的流片掩模费用。</p>
+<p><strong>微软 Project Catapult（Putnam et al., ISCA 2014）</strong> 率先验证了在超大规模数据中心部署 FPGA 的工程价值：在标准 1U 服务器（双路 CPU）中通过 PCIe 总线插入定制 FPGA 板卡，最初用于卸载必应搜索（Bing Search）的文档排序逻辑，随后被广泛扩展至微软全线云服务的深度神经网络（DNN）推理加速。</p>
+<h3 id="4-极致定制超算de-shaw-research-anton">4. 极致定制超算：D.E. Shaw Research Anton</h3>
+<p>为解决蛋白质分子动力学（Molecular Dynamics）毫秒级时间演化模拟难题，D.E. Shaw Research 打造了全栈专用超算 <strong>Anton</strong>：</p>
+<ul>
+<li>核心采用 <strong>512 颗专用 ASIC</strong> 专门计算粒子间相互作用力；</li>
+<li>配备高吞吐专用子系统高效执行快速傅里叶变换（FFT）；</li>
+<li>定制专用于 N-body 通信模式的超低延迟互连网络。</li>
+</ul>
+<h3 id="5-总结pat-hanrahan-能效可编程性分类光谱">5. 总结：Pat Hanrahan 能效–可编程性分类光谱</h3>
+<figure class="book-figure"><img src="../assets/images/20_heterogeneity_s45.png" alt="能效与可编程性权衡光谱（Pat Hanrahan 分类法）：从左至右依次为能效优化 CPU（ARM，最易编程，基准 1×）、吞吐优化处理器 GPU（约 10× 能效）、可编程 DSP（如 Hexagon）、FPGA/可重构逻辑（如 Xilinx Virtex-5，潜在约 100× 但编程困难且尚无定论）、固定功能 ASIC（视频编解码/音频/相机 RAW/神经网络，100–1000× 能效但不可编程且流片研发成本高达数千万至数亿美元）" loading="lazy" /><figcaption>能效与可编程性权衡光谱（Pat Hanrahan 分类法）：从左至右依次为能效优化 CPU（ARM，最易编程，基准 1×）、吞吐优化处理器 GPU（约 10× 能效）、可编程 DSP（如 Hexagon）、FPGA/可重构逻辑（如 Xilinx Virtex-5，潜在约 100× 但编程困难且尚无定论）、固定功能 ASIC（视频编解码/音频/相机 RAW/神经网络，100–1000× 能效但不可编程且流片研发成本高达数千万至数亿美元）</figcaption></figure>
+<p>如图（Slide 45）所示，横轴自左向右呈现出清晰的<strong>“能效指数上升、可编程性急剧下降、研发成本（NRE）飙升”</strong>权衡光谱：</p>
+<ul>
+<li><strong>能效优化 CPU（如 ARM）</strong>：最易编程，生态最全，作为 1× 基准；</li>
+<li><strong>吞吐优化处理器（GPU）</strong>：约 <strong>10×</strong> 能效提升，仍具备通用数据并行编程能力；</li>
+<li><strong>可编程 DSP（如 Qualcomm Hexagon）</strong>：面向信号与多媒体处理的专用指令处理器；</li>
+<li><strong>FPGA / 未来可重构逻辑（如 Xilinx Virtex-5）</strong>：理论上瞄准约 <strong>100×</strong> 能效（实际收益仍因负载而异，“jury still out”），编程综合门槛高（如何降低 FPGA 编程难度仍是活跃研究方向）；</li>
+<li><strong>固定功能 ASIC</strong>：实现 <strong>100–1,000×</strong> 极致能效，覆盖视频编解码、音频播放、相机 RAW 处理乃至神经网络推理；代价是<strong>完全不可编程（或仅极窄领域可配）</strong>，且单代芯片的设计、验证与流片成本高达<strong>数千万至数亿美元</strong>。</li>
+</ul>
+<h2 id="九异构系统设计的挑战陷阱与瓶颈调度">九、异构系统设计的挑战、陷阱与瓶颈调度</h2>
+<h3 id="1-硬件架构师的资源配比困境与-molnar-欠配置陷阱">1. 硬件架构师的资源配比困境与 Molnar 欠配置陷阱</h3>
+<p>在课程前半段讨论的同构系统中，每颗核都能执行任意任务，性能调优准则简洁明了——“让所有处理器时刻保持忙碌”。而在异构系统中，不同任务必须匹配其偏好的专用单元，这给芯片设计带来了严峻挑战：</p>
+<ul>
+<li><strong>资源配比难以拿捏</strong>：吞吐核太少会拉低并行负载峰值能效；串行大核太少会撞上 Amdahl 墙；划给视频解码等固定功能单元的面积会直接挤占通用处理器资源。</li>
+<li><strong>设计时冻结、无法随算法演进</strong>：工作负载比例必须在流片设计阶段提前精准预测，一旦未来软件算法迁移或应用场景变化，固化在硅片上的比例便无法调整。</li>
+<li><strong>固定功能欠配置陷阱（Molnar 2010）</strong>：假设某图形工作负载中 10% 的计算为光栅化，架构师决定将 <strong>1% 的芯片面积</strong>分配给固定功能光栅化单元，但实际运行中需要多出 20% 的吞吐量（即本应分配 <strong>1.2% 的面积</strong>）。后果极具破坏性：光栅化单元成为整条管线的瓶颈，导致占据芯片 <strong>99% 面积的昂贵可编程处理器被迫空等</strong>，整片芯片的剩余 99% 资源只能以约 <strong>80% 的效率</strong>运行！为了规避这种“省小钱误大事”的灾难，硬件工程师往往被迫保守地<strong>过度配置（Over-provision）</strong>固定功能单元，反过来削弱了 ASIC 的面积优势。</li>
+</ul>
+<h3 id="2-软件开发异构调度与临界区瓶颈加速">2. 软件开发、异构调度与临界区瓶颈加速</h3>
+<p>异构化将巨大的复杂性向上转嫁给了系统软件与程序员：</p>
+<ol>
+<li><strong>算法分解与平台耦合</strong>：程序员必须将算法拆解为与不同硬件单元特性契合的子阶段，且目标机器上可用的异构资源配比会反过来决定最优算法选型，导致严重的<strong>软件可移植性噩梦</strong>。</li>
+<li><strong>复杂的异构任务调度与瓶颈加速</strong>：在非对称多核（如大核 + 小核）环境中，调度器不仅要平衡负载，还必须识别真正阻塞全局进度的<strong>动态串行瓶颈</strong>——包括高竞争锁保护的<strong>临界区（Critical Sections）</strong>、同步屏障前最慢的掉队线程（Barrier Stragglers）以及流水线瓶颈阶段。通过诸如<strong>加速临界区（ACS）</strong>与<strong>瓶颈识别调度（BIS）</strong>等硬件-软件协同机制，将临界区或热点瓶颈动态迁移至大核执行，可在不改变并行代码主体的前提下显著缩减等效串行比例 $1 - f$，充分兑现非对称架构的 Amdahl 收益。</li>
+</ol>
+<h2 id="十降低能耗的第二支柱减少数据搬运与三大演进趋势">十、降低能耗的第二支柱：减少数据搬运与三大演进趋势</h2>
+<p>提升计算能效有两大根本支柱：</p>
+<ul>
+<li><strong>支柱一：使用专用化计算单元（Use specialized processing）</strong>；</li>
+<li><strong>支柱二：减少数据搬运（Move less data）</strong>。</li>
+</ul>
+<h3 id="1-数据搬运的高昂能耗代价bill-dally-tom-olson-经验量级">1. 数据搬运的高昂能耗代价（Bill Dally / Tom Olson 经验量级）</h3>
+<p>在课程前期，我们强调最小化通信是为了<strong>消除访存停顿（Stalls）以提升性能</strong>；而在能耗受限时代，最小化通信同样是为了<strong>直接削减系统功耗</strong>。以下是现代工艺下的代表性单次操作能耗量级：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">操作类型</th>
+<th style="text-align:center">单次能耗估算（Ballpark）</th>
+<th style="text-align:center">相对整型运算倍率</th>
+<th style="text-align:left">备注说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>整型算术运算（Integer Op）</strong></td>
+<td style="text-align:center"><strong>~1 pJ</strong></td>
+<td style="text-align:center">1×</td>
+<td style="text-align:left">仅计 ALU 逻辑电路能耗，不含取指译码与寄存器读写</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>浮点算术运算（FP Op）</strong></td>
+<td style="text-align:center"><strong>~20 pJ</strong></td>
+<td style="text-align:center">20×</td>
+<td style="text-align:left">仅计 FPU 算术逻辑能耗</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>读取 64 位片上局部 SRAM（1 mm 距离）</strong></td>
+<td style="text-align:center"><strong>~26 pJ</strong></td>
+<td style="text-align:center">26×</td>
+<td style="text-align:left">片上局部复用具备极佳能效</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>读取 64 位低功耗移动 DRAM（LPDDR）</strong></td>
+<td style="text-align:center"><strong>~1,200 pJ</strong></td>
+<td style="text-align:center"><strong>1,200×</strong></td>
+<td style="text-align:left">一次片外读数能耗 ≈ 60 次浮点运算或 1,200 次整型运算</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>直接工程推论</strong>：</p>
+<ul>
+<li>从主存持续读取 <strong>10 GB/s</strong> 数据，仅 DRAM 传输能耗就高达 <strong>~1.6 W</strong>（$\frac{10 \times 10^9\text{ B/s}}{8\text{ B}} \times 1,200\text{ pJ} = 1.5\text{ W}$）；</li>
+<li>对比而言，整颗移动 GPU 的全部功耗预算仅约 <strong>~1 W</strong>（手机同时还要为 CPU、屏幕、基带射频供电，且 iPhone 6 电池总容量仅 ~7 Wh，MacBook Pro 为 99 Wh）；</li>
+<li>因此，<strong>局部性优化至关重要（Exploiting locality matters）</strong>；更重要的是，在面向能效优化代码时，<strong>现场重新计算中间值（Recomputation / Rematerialization）往往比将其写回主存再重新加载划算得多！</strong></li>
+</ul>
+<h3 id="2-能效优化计算的三大核心趋势">2. 能效优化计算的三大核心趋势</h3>
+<ol>
+<li><strong>减少总计算量（Compute less）</strong>：每一次计算都消耗能量——即便某些并行算法运行时间更短，但如果它引入了大量冗余工作量（Work-Inefficient Parallel Algorithms），在能耗维度上反而可能得不偿失。</li>
+<li><strong>计算单元专用化（Specialize compute units）</strong>：
+<ul>
+<li>异构多核处理器（CPU 延迟核 + GPU 吞吐核）；</li>
+<li>固定功能硬件单元（音频、运动传感器融合、视频编解码、图像/计算机视觉）；</li>
+<li>专用指令集扩展（持续扩展的 AVX 向量指令、AES-NI 硬件加密指令等）；</li>
+<li>可编程软逻辑（FPGAs）。</li>
+</ul>
+</li>
+<li><strong>压缩带宽需求（Reduce bandwidth requirements）</strong>：
+<ul>
+<li>深度挖掘局部性，重构算法尽可能在片上 SRAM/缓存内完成数据复用；</li>
+<li>激进采用数据压缩——宁可在片上多消耗少量算力先将应用数据压缩再写入片外内存，必要时引入固定功能硬件压缩/解压缩引擎以摊薄通用压缩开销。</li>
+</ul>
+</li>
+</ol>
+<h3 id="3-全讲核心总结">3. 全讲核心总结</h3>
+<ul>
+<li><strong>异构并行处理</strong>通过组合延迟优化串行核、吞吐优化并行核与领域专用固定功能处理器，精准匹配目标应用的混合需求，已全面渗透移动端、云数据中心与顶级超算；</li>
+<li>传统体系结构奉行的“设计简单、统一的通用组件”金律在每瓦性能（Perf/Watt）优先的新时代已被打破——现代系统追求的是在满足性能底线的同时实现全局能耗最小化的异构资源集合；</li>
+<li>与此同时，驾驭异构硬件的沉重负担被推向了软件栈顶端：<strong>如何为不断演进的异构架构编写兼具高性能与高可移植性的并行程序</strong>，仍是计算机系统领域最核心的前沿挑战之一。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../20_consistency/"><span class="pager-dir">← 上一节 (Lec 20)</span><span class="pager-title">L20 内存一致性模型</span></a>
+        <a class="pager-card next" href="../20_specialization_csd/"><span class="pager-dir">下一节 (Lec 20C) →</span><span class="pager-title">L20C 专用硬件与领域加速</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一学习目标与核心问题选四核大核还是十六核小核">一、学习目标与核心问题：选四核大核还是十六核小核？</a></li><li class="toc-h3"><a href="#处理器选型思想实验">处理器选型思想实验</a></li><li class="toc-h2"><a href="#二资源受限的-amdahl-定律对称非对称与动态多核hill-amp-marty-2008">二、资源受限的 Amdahl 定律：对称、非对称与动态多核（Hill &amp;amp; Marty 2008）</a></li><li class="toc-h3"><a href="#1-经典-amdahl-定律回顾">1. 经典 Amdahl 定律回顾</a></li><li class="toc-h3"><a href="#2-资源约束下的对称多核模型symmetric-multicore">2. 资源约束下的对称多核模型（Symmetric Multicore）</a></li><li class="toc-h3"><a href="#3-非对称多核模型asymmetric-multicore">3. 非对称多核模型（Asymmetric Multicore）</a></li><li class="toc-h3"><a href="#4-动态多核模型dynamic-multicore的理想上界">4. 动态多核模型（Dynamic Multicore）的理想上界</a></li><li class="toc-h2"><a href="#三现实负载的异构性与跨平台异构处理器演进">三、现实负载的异构性与跨平台异构处理器演进</a></li><li class="toc-h3"><a href="#1-真实应用的混合计算特征">1. 真实应用的混合计算特征</a></li><li class="toc-h3"><a href="#2-桌面笔记本与移动端异构架构实例">2. 桌面、笔记本与移动端异构架构实例</a></li><li class="toc-h2"><a href="#四异构超级计算与能效排行榜top500-green500">四、异构超级计算与能效排行榜（Top500 / Green500）</a></li><li class="toc-h2"><a href="#五能耗受限计算暗硅功耗墙与-ai-数据中心能源危机">五、能耗受限计算、暗硅功耗墙与 AI 数据中心能源危机</a></li><li class="toc-h3"><a href="#1-全栈场景均受能耗硬约束">1. 全栈场景均受能耗硬约束</a></li><li class="toc-h3"><a href="#2-ai-数据中心的能源危机iea-2025-报告">2. AI 数据中心的能源危机（IEA 2025 报告）</a></li><li class="toc-h3"><a href="#3-芯片功耗的物理与热力学边界暗硅成因">3. 芯片功耗的物理与热力学边界（暗硅成因）</a></li><li class="toc-h2"><a href="#六硬件专用化的能效收益与移动端-soc-实践">六、硬件专用化的能效收益与移动端 SoC 实践</a></li><li class="toc-h3"><a href="#1-专用化能效与面积收益经验法则chung-et-al-2010-dally-2008">1. 专用化能效与面积收益经验法则（Chung et al. 2010 / Dally 2008）</a></li><li class="toc-h3"><a href="#2-高能效收益的两种工程兑现方式">2. 高能效收益的两种工程兑现方式</a></li><li class="toc-h3"><a href="#3-典型异构-soc-解剖ipad-air2013与-apple-a7">3. 典型异构 SoC 解剖：iPad Air（2013）与 Apple A7</a></li><li class="toc-h2"><a href="#七ai-推理时代的异构挑战gpu-功耗飙升与-llm-负载多样性powerweave">七、AI 推理时代的异构挑战：GPU 功耗飙升与 LLM 负载多样性（PowerWeave）</a></li><li class="toc-h3"><a href="#1-gpu-单卡功耗与数据中心用电同步爆发">1. GPU 单卡功耗与数据中心用电同步爆发</a></li><li class="toc-h3"><a href="#2-模型参数规模跨度悬殊与多模型共置co-location">2. 模型参数规模跨度悬殊与多模型共置（Co-location）</a></li><li class="toc-h3"><a href="#3-llm-推理的两维异构性模型架构与用户态特征">3. LLM 推理的两维异构性：模型架构与用户态特征</a></li><li class="toc-h2"><a href="#八能效与可编程性的权衡光谱从-gpu-固定单元到-fpga-与-asic">八、能效与可编程性的权衡光谱：从 GPU 固定单元到 FPGA 与 ASIC</a></li><li class="toc-h3"><a href="#1-消费电子中的专用硬件案例">1. 消费电子中的专用硬件案例</a></li><li class="toc-h3"><a href="#2-gpu-本身就是典型的异构多核处理器">2. GPU 本身就是典型的异构多核处理器</a></li><li class="toc-h3"><a href="#3-fpga现场可编程门阵列与数据中心部署project-catapult">3. FPGA（现场可编程门阵列）与数据中心部署（Project Catapult）</a></li><li class="toc-h3"><a href="#4-极致定制超算de-shaw-research-anton">4. 极致定制超算：D.E. Shaw Research Anton</a></li><li class="toc-h3"><a href="#5-总结pat-hanrahan-能效可编程性分类光谱">5. 总结：Pat Hanrahan 能效–可编程性分类光谱</a></li><li class="toc-h2"><a href="#九异构系统设计的挑战陷阱与瓶颈调度">九、异构系统设计的挑战、陷阱与瓶颈调度</a></li><li class="toc-h3"><a href="#1-硬件架构师的资源配比困境与-molnar-欠配置陷阱">1. 硬件架构师的资源配比困境与 Molnar 欠配置陷阱</a></li><li class="toc-h3"><a href="#2-软件开发异构调度与临界区瓶颈加速">2. 软件开发、异构调度与临界区瓶颈加速</a></li><li class="toc-h2"><a href="#十降低能耗的第二支柱减少数据搬运与三大演进趋势">十、降低能耗的第二支柱：减少数据搬运与三大演进趋势</a></li><li class="toc-h3"><a href="#1-数据搬运的高昂能耗代价bill-dally-tom-olson-经验量级">1. 数据搬运的高昂能耗代价（Bill Dally / Tom Olson 经验量级）</a></li><li class="toc-h3"><a href="#2-能效优化计算的三大核心趋势">2. 能效优化计算的三大核心趋势</a></li><li class="toc-h3"><a href="#3-全讲核心总结">3. 全讲核心总结</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 16：硬件同步原语、可扩展自旋锁与屏障实现 · 交互精学版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="Test-and-Set/LL-SC/CAS、TTS 退避、Ticket/MCS 队列锁与树形/感应反转屏障" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../16_synchronization/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link active" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 16 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 16：硬件同步原语、可扩展自旋锁与屏障实现</h1>
+        <p class="chapter-subtitle">Test-and-Set/LL-SC/CAS、TTS 退避、Ticket/MCS 队列锁与树形/感应反转屏障</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../16_synchronization/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在多核计算机体系结构中，同步原语绝不仅仅是软件层的“几行循环代码”——<strong>同步本质上是对缓存一致性协议（Cache Coherence）与片上互连网络（Interconnect）带宽的极限压测</strong>。本精学指南站在模块 II（缓存一致性 L10–L12 → 互连网络 L15 → 同步原语 L16 → 无锁与事务内存 L17–L18）的交汇点，将硬件原子指令微架构、六种自旋锁的一致性流量数学推导、MCS 链表交接竞态窗口、集中式屏障死锁证明与树形/散布屏障拓扑分析彻底打通。</p>
+<hr>
+<h2 id="1-系统定位与核心问题地图">1. 系统定位与核心问题地图</h2>
+<p>前序课程（L10–L12）已经揭示：在监听总线或目录式多处理器中，<strong>写失效（Write-Invalidate）协议下的写操作成本远高于读操作</strong>——一次普通的本地读命中（<code>S</code> 或 <code>E/M</code> 态）仅耗费 1–4 周期且零互连流量；而一次需要获取独占权的写请求（<code>BusRdX</code> / <code>Upgrade</code>）则会引发全系统或目录追踪范围内的缓存行失效，消耗数十至数百周期并挤占共享互连带宽。</p>
+<div class="callout"><p><strong>核心工程洞察：同步设计的唯一第一性原理</strong></p>
+<p>在共享内存多处理器上设计高性能锁与屏障，其核心目标可以归结为三句话：</p>
+<ol>
+<li><strong>等待期间零写流量</strong>：等待线程必须在本地缓存的 <code>S</code>（或 <code>E/M</code>）态中自旋读，绝不在持锁/等待期间发射 <code>BusRdX</code>。</li>
+<li><strong>交接瞬间定向唤醒</strong>：资源释放时，应尽可能只失效<strong>唯一一个</strong>后继者的缓存行（$O(1)$ 流量），而非广播失效全部 $P-1$ 个等待者（$O(P)$ 甚至引发 $O(P^2)$ 争抢风暴）。</li>
+<li><strong>拓扑并行化消除串行热点</strong>：当 $P$ 增大且互连支持并行通信（如 2D Mesh/Torus/Fat-Tree）时，必须通过树形汇聚或对称散布将 $O(P)$ 的全局串行关键路径（Span）压缩至 $O(\log P)$。</li>
+</ol>
+</div>
+<h3 id="11-忙等待-vs-阻塞硬件延迟量级决策边界">1.1 忙等待 vs 阻塞：硬件延迟量级决策边界</h3>
+<p>从微架构延迟视角看，选择自旋锁（Busy Waiting）还是操作系统阻塞互斥锁（Blocking Mutex）取决于预期等待时间 $T_{\text{wait}}$ 与上下文切换开销 $T_{\text{ctx}}$ 的对比：</p>
+<ul>
+<li><strong>操作系统阻塞切换成本</strong>：用户态陷入内核态（System Call） + 调度器选核与线程队列操作 + 寄存器/页表/TLB 上下文切换 + 唤醒后重新预热 L1/L2 Cache，总开销通常在 <strong>$2\text{--}20\ \mu\text{s}$</strong>（约 $6\times 10^3 \sim 6\times 10^4$ 个 CPU 时钟周期）。</li>
+<li><strong>无竞争/短临界区自旋成本</strong>：一次原子指令加短临界区执行仅需 <strong>$10\text{--}200\ \text{ns}$</strong>（几十至几百个周期）。</li>
+<li><strong>结论</strong>：当临界区极短（$T_{\text{wait}} \ll 2 T_{\text{ctx}}$）且系统未过度订阅（物理核数 $\ge$ 活跃线程数）时，忙等待显著胜出；反之，若系统过度订阅（例如锁持有者被 OS 抢占换出），自旋线程将白白烧尽整个时间片导致严重性能塌缩（Lock Holder Preemption 问题）。工业界主流实现（如 Linux <code>futex</code> 自适应互斥锁）通常采取<strong>先短时自旋、超时再阻塞</strong>的混合策略。</li>
+</ul>
+<hr>
+<h2 id="2-硬件原子指令微架构tsfetch-and-opcas-与-llsc">2. 硬件原子指令微架构：<code>TS</code>、<code>Fetch-and-Op</code>、<code>CAS</code> 与 <code>LL/SC</code></h2>
+<p>普通指令序列 <code>ld</code> → <code>cmp</code> → <code>st</code> 之所以失败，是因为处理器在 <code>ld</code> 与 <code>st</code> 之间允许其他核心通过缓存一致性协议夺走该缓存行并完成写入。硬件原子读-改-写（RMW）指令从微架构层面关闭了这一竞态窗口。</p>
+<h3 id="21-cache-locking现代-cpu-如何实现单条原子指令">2.1 Cache Locking：现代 CPU 如何实现单条原子指令？</h3>
+<p>早期多处理器执行 x86 <code>lock</code> 前缀指令时会直接拉高物理总线的 <code>LOCK#</code> 信号线，锁死整个内存总线（Bus Locking），导致所有核心哪怕访问毫不相干的内存地址也会被全部卡住。</p>
+<p>现代多核处理器几乎全部采用 <strong>Cache Locking（缓存锁）</strong> 机制实现 <code>test_and_set</code>、<code>lock xadd</code>（<code>fetch_and_add</code>）、<code>xchg</code> 与 <code>lock cmpxchg</code>（<code>CAS</code>）：</p>
+<ol>
+<li>处理器核心向片上互连发起 <code>BusRdX</code>（或目录 <code>GetM</code>），将目标缓存行以 <strong><code>M</code>（Modified）独占态</strong>取入本地 L1 Data Cache。</li>
+<li>在极短的原子窗口（读出旧值 → ALU 计算/比较 → 写回新值到 L1 Cache）内，该核的缓存控制器<strong>暂缓响应</strong>任何针对该缓存行地址的外部 Snoop 探测或目录失效请求。</li>
+<li>写回完成并提交后，恢复对外响应 Snoop 请求。</li>
+</ol>
+<p>由于原子性被完全限定在目标缓存行的 <code>M</code> 态独占窗口内，<strong>其他核心访问不同缓存行的访存操作完全不受阻塞</strong>。需要注意的是，若原子操作跨越了两条缓存行边界（未对齐原子访问，Split Lock），硬件无法锁定单行，被迫退化为昂贵的全局总线锁（性能暴跌数十倍）。</p>
+<h3 id="22-四类核心硬件原子原语对比">2.2 四类核心硬件原子原语对比</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">硬件原语</th>
+<th style="text-align:left">典型 ISA 指令</th>
+<th style="text-align:left">核心语义</th>
+<th style="text-align:left">典型用途</th>
+<th style="text-align:left">优缺点与硬件特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Test-and-Set (<code>TS</code>)</strong></td>
+<td style="text-align:left">旧式 <code>ts</code> / x86 <code>xchg reg, [mem]</code></td>
+<td style="text-align:left">读旧值并无条件置 <code>1</code></td>
+<td style="text-align:left">TS / TTS 锁、退避锁</td>
+<td style="text-align:left">表达能力弱（共识数 Consensus Number = 2），无法直接实现通用无锁结构</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Fetch-and-Op</strong></td>
+<td style="text-align:left">x86 <code>lock xadd</code>、ARM <code>LDADD</code>、RISC-V <code>AMOADD</code></td>
+<td style="text-align:left">原子读旧值并执行加/减/交换/位运算</td>
+<td style="text-align:left">Ticket 锁、数组锁、MCS 入队（<code>swap</code>）、屏障计数器</td>
+<td style="text-align:left">单指令完成，高竞争下无重试活锁；现代网络/片上互连甚至可在 LLC/目录端就地执行（Far Atomics）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Compare-and-Swap (<code>CAS</code>)</strong></td>
+<td style="text-align:left">x86 <code>lock cmpxchg</code></td>
+<td style="text-align:left">若 <code>*addr == expected</code>，则 <code>*addr = desired</code> 并置 <code>ZF=1</code>；否则回填 <code>expected = *addr</code></td>
+<td style="text-align:left">MCS 释放检查、无锁栈/队列/链表、自旋实现任意原子操作</td>
+<td style="text-align:left">共识数 = $\infty$（图灵完备的通用同步原语）；<strong>存在 ABA 问题</strong>（值从 A→B→A 时 CAS 无法察觉中间变化）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Load-Linked / Store-Conditional (<code>LL/SC</code>)</strong></td>
+<td style="text-align:left">ARM <code>LDXR</code>/<code>STXR</code>、RISC-V <code>LR</code>/<code>SC</code>、MIPS <code>LL</code>/<code>SC</code></td>
+<td style="text-align:left"><code>LL</code> 读值并设置缓存行保留标志；<code>SC</code> 仅在保留未被失效破坏时写入成功</td>
+<td style="text-align:left">RISC 体系实现所有原子操作与无锁结构</td>
+<td style="text-align:left">完美契合精简指令集流水线；<strong>天然免疫 ABA 问题</strong>（任何中途写都会失效保留位）；但易受伪共享/中断导致的伪失败（Spurious Failure）影响</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>关键微架构差异</strong>：x86 的 <code>lock cmpxchg</code> 是单条指令且隐含完整的全内存屏障（Full Memory Barrier，排空本地 Store Buffer）；而 ARM/RISC-V 的 <code>LL/SC</code> 允许在 <code>LL</code> 与 <code>SC</code> 之间插入少量寄存器算术指令，且需要显式选择 Acquire/Release 变体（如 <code>LDAXR</code>/<code>STLXR</code>）来控制内存序。由于 <code>LL/SC</code> 依赖本地缓存行粒度的 Reservation Monitor，在 <code>LL</code> 与 <code>SC</code> 之间严禁执行复杂访存、系统调用或长时间循环，否则极易因缓存行被驱逐或中断触发而永久活锁。</p>
+</blockquote>
+<hr>
+<h2 id="3-自旋锁演进全景缓存一致性流量数学推导">3. 自旋锁演进全景：缓存一致性流量数学推导</h2>
+<p>理解锁的演进，最好的方式是把总线（监听 MESI 协议）和目录互连上的每一条 <code>BusRd</code>、<code>BusRdX</code> 和 <code>Invalidate</code> 消息数清楚。</p>
+<h3 id="31-从-ts-锁到-tts-锁消除持锁期写风暴">3.1 从 TS 锁到 TTS 锁：消除“持锁期写风暴”</h3>
+<figure class="book-figure"><img src="../../assets/images/16_synchronization_s11.png" alt="Slide 11：Test-and-Set 锁在三核上的缓存一致性流量时序图。P0 持有锁期间（橙色区域），P1 与 P2 的每次失败 T&amp;S 都发出 BusRdX，不断抢占并失效锁所在缓存行，甚至将锁持有者 P0 缓存中的该行也反复失效" loading="lazy" /><figcaption>Slide 11：Test-and-Set 锁在三核上的缓存一致性流量时序图。P0 持有锁期间（橙色区域），P1 与 P2 的每次失败 T&amp;S 都发出 BusRdX，不断抢占并失效锁所在缓存行，甚至将锁持有者 P0 缓存中的该行也反复失效</figcaption></figure>
+<p>观察 Slide 11 中 <strong>TS 锁</strong>的致命缺陷：</p>
+<ul>
+<li>即使锁值已经是 <code>1</code>，<code>ts</code> 指令在硬件上依然是一条<strong>写指令</strong>，每次执行都必须向总线广播 <code>BusRdX</code> 获取 <code>M</code> 态独占权。</li>
+<li>设临界区持续时间为 $T_c$，单次 <code>BusRdX</code> 事务耗时为 $t_{\text{bus}}$。在 P0 持锁期间，其余 $P-1$ 个核不断以最高速率向总线倾泻 <code>BusRdX</code>，总线利用率瞬间飙升至 100%。</li>
+<li><strong>灾难性的二次伤害（Slide 13）</strong>：当 P0 执行临界区内的普通数据访问时，或者 P0 结束临界区准备执行 <code>st mem[addr], #0</code> 释放锁时，它发现自己缓存里的锁行早已被 P1/P2 失效，<strong>连释放锁都必须排在 $P-1$ 个无效自旋 <code>BusRdX</code> 后面苦苦抢占总线</strong>！随着 $P$ 增大，锁交接延迟呈超线性爆炸。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/16_synchronization_s14.png" alt="Slide 14：理想锁性能评价五大维度（低延迟、低互连流量、可扩展性、低存储开销、公平性）及 TS 锁缺陷定位" loading="lazy" /><figcaption>Slide 14：理想锁性能评价五大维度（低延迟、低互连流量、可扩展性、低存储开销、公平性）及 TS 锁缺陷定位</figcaption></figure>
+<p><strong>TTS（Test-and-Test-and-Set）锁</strong>通过增加内层只读自旋 <code>while (*lock != 0);</code> 实现了第一次质变：</p>
+<ul>
+<li><strong>持锁阶段</strong>：$P-1$ 个等待核各发一次 <code>BusRd</code> 后，锁行以 <strong><code>S</code>（Shared）态</strong>安静驻留在所有等待核的 L1 Cache 中。只要 P0 不释放锁，总线流量为 <strong>$0$</strong>！</li>
+<li><strong>释放瞬间（Thundering Herd / 惊群效应）</strong>：
+<ol>
+<li>持锁核写 <code>*lock = 0</code>：发出 $1$ 次 <code>BusRdX</code>，向全部 $P-1$ 个等待核广播失效消息。</li>
+<li>全体等待核读缺失：全部 $P-1$ 个核立即各自发出 <code>BusRd</code> 读取到 <code>0</code>（共 $P-1$ 次 <code>BusRd</code>）。</li>
+<li>全体等待核同时抢锁：全部 $P-1$ 个核紧接着都跳出内层循环，<strong>几乎同时发起 <code>test_and_set</code></strong>（共 $P-1$ 次 <code>BusRdX</code>）！</li>
+<li>第 1 个抢到总线的核成功将锁置 <code>1</code>，并使其他 $P-2$ 个核的缓存行失效；但其余 $P-2$ 个核早已发射的 <code>BusRdX</code> 仍会依次夺取总线执行失败的 <code>T&amp;S</code>（把锁行在各核之间像乒乓球一样来回踢 $P-2$ 次，每次踢走都产生失效）！</li>
+<li>最后，这 $P-2$ 个失败者回到内层 <code>while (*lock != 0)</code>，各自再发一次 <code>BusRd</code> 把锁行重新拉回 <code>S</code> 态。</li>
+</ol>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/16_synchronization_s17.png" alt="Slide 17：Test-and-Test-and-Set 锁特性——每次锁释放对每个等待核产生一次失效（O(P) 次失效），若所有核均缓存该锁则总互连流量达 O(P²)，存储仍为单 int，但依旧无公平性" loading="lazy" /><figcaption>Slide 17：Test-and-Test-and-Set 锁特性——每次锁释放对每个等待核产生一次失效（O(P) 次失效），若所有核均缓存该锁则总互连流量达 O(P²)，存储仍为单 int，但依旧无公平性</figcaption></figure>
+<p>我们来精确核算 TTS 锁的复杂度：</p>
+<ul>
+<li><strong>单次锁交接（Per-Handoff）总线事务数</strong>：$1\ (\text{unlock } \text{BusRdX}) + (P-1)\ (\text{BusRd}) + (P-1)\ (\text{争抢 } \text{BusRdX}) + (P-2)\ (\text{回退重读 } \text{BusRd}) = 3P - 3 = O(P)$ 次总线事务（惊群风暴）。</li>
+<li><strong>为何 Slide 17 指出总互连流量可达 $O(P^2)$？</strong>这里有两层等价的数学含义：
+<ol>
+<li><strong>点对点/目录网络的单次交接消息数</strong>：若系统采用非广播的点对点互连，单次 <code>BusRdX</code> 需要向至多 $O(P)$ 个共享副本发送失效消息；在释放瞬间 $P-1$ 个核轮番执行 <code>BusRdX</code>，若每次失效/探测涉及 $O(P)$ 个缓存副本，则单次锁交接的网络消息复杂度即达 $O(P^2)$。</li>
+<li><strong>$P$ 个核全部依次完成一次加解锁的总总线事务数</strong>：第 $k$ 个核释放锁时剩余 $P-k$ 个等待核产生 $O(P-k)$ 次事务，总计 $\sum_{k=1}^{P} O(P - k) = O(P^2)$ 次总线事务！</li>
+</ol>
+</li>
+</ul>
+<h3 id="32-六种主流自旋锁的一致性流量与工程特性全维对比表">3.2 六种主流自旋锁的一致性流量与工程特性全维对比表</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">锁实现</th>
+<th style="text-align:center">持锁期间流量</th>
+<th style="text-align:center">单次交接总线事务（Per Handoff）</th>
+<th style="text-align:center">全部 $P$ 核依次过锁总流量</th>
+<th style="text-align:center">无竞争延迟</th>
+<th style="text-align:center">每锁存储开销（$L$ 个锁、$P$ 核）</th>
+<th style="text-align:center">公平性</th>
+<th style="text-align:left">核心硬件瓶颈与工程权衡</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Test-and-Set (<code>TS</code>)</strong></td>
+<td style="text-align:center"><strong>持续无限 <code>BusRdX</code></strong></td>
+<td style="text-align:center">无界 / 持续饱和（至少 $\Omega(P)$）</td>
+<td style="text-align:center"><strong>$O(P^2)$ 及以上持续 <code>BusRdX</code> 风暴</strong></td>
+<td style="text-align:center">极低（1 次 <code>ts</code>）</td>
+<td style="text-align:center">$O(1)$（1 <code>int</code>）</td>
+<td style="text-align:center">无（易饥饿）</td>
+<td style="text-align:left">持锁期间打满总线，连解锁和临界区内部访存都被阻塞</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Test-and-Test-and-Set (<code>TTS</code>)</strong></td>
+<td style="text-align:center"><strong>$0$</strong>（本地 <code>S</code> 态自旋）</td>
+<td style="text-align:center"><strong>$O(P)$ 惊群</strong>（$P-1$ 次 <code>BusRd</code> + $P-1$ 次 <code>BusRdX</code>）</td>
+<td style="text-align:center"><strong>$O(P^2)$</strong>（目录网络单次交接即可能达 $O(P^2)$ 消息）</td>
+<td style="text-align:center">略高于 TS（读 + <code>ts</code>）</td>
+<td style="text-align:center">$O(1)$（1 <code>int</code>）</td>
+<td style="text-align:center">无（易饥饿）</td>
+<td style="text-align:left">释放瞬间全部等待者同时发起 <code>BusRdX</code> 争抢，引发严重惊群</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>TS/TTS + 指数退避（Backoff）</strong></td>
+<td style="text-align:center">较低（按指数间隔探测）</td>
+<td style="text-align:center">平均低于 TS/TTS，最坏仍非 $O(1)$</td>
+<td style="text-align:center">随退避参数改善，但无严格 $O(P)$ 上界</td>
+<td style="text-align:center">无竞争低；<strong>有竞争高</strong>（退避过头导致锁空转）</td>
+<td style="text-align:center">$O(1)$（1 <code>int</code>）</td>
+<td style="text-align:center"><strong>极差（严重饥饿）</strong></td>
+<td style="text-align:left">新到达线程初始退避短（<code>amount=1</code>），持续插队饿死老线程</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Ticket Lock</strong></td>
+<td style="text-align:center"><strong>$0$</strong>（读 <code>now_serving</code> 命中 <code>S</code> 态）</td>
+<td style="text-align:center"><strong>$O(P)$ 广播失效</strong>（1 次 <code>BusRdX</code> + $P-1$ 次 <code>BusRd</code>，<strong>无 <code>BusRdX</code> 惊群</strong>）</td>
+<td style="text-align:center"><strong>$O(P^2)$</strong>（总读重载数 $\sum (P-k)$）</td>
+<td style="text-align:center">很低（1 次 <code>xadd</code>）</td>
+<td style="text-align:center">$O(1)$（2 <code>int</code>）</td>
+<td style="text-align:center"><strong>严格 FIFO</strong></td>
+<td style="text-align:left">彻底消除解锁时的原子写争抢，但全体等待者共享 <code>now_serving</code> 缓存行，解锁仍全员失效重载</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Array-Based Lock (Anderson)</strong></td>
+<td style="text-align:center"><strong>$0$</strong>（读各自独立缓存行 <code>status[i]</code>）</td>
+<td style="text-align:center"><strong>$O(1)$</strong>（仅失效唯一后继核的 1 条缓存行）</td>
+<td style="text-align:center"><strong>$O(P)$</strong></td>
+<td style="text-align:center">中等（需原子循环自增取模）</td>
+<td style="text-align:center"><strong>$O(P)$ 缓存行/锁</strong>（总计 $O(L \cdot P)$）</td>
+<td style="text-align:center"><strong>严格 FIFO</strong></td>
+<td style="text-align:left">完美实现 $O(1)$ 交接，但每个锁须预分配 $P \times 64\text{B}$，且 $P$ 须预先固定，海量锁时内存爆炸</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MCS Queue Lock</strong></td>
+<td style="text-align:center"><strong>$0$</strong>（读线程本地私有 <code>mlock-&gt;state</code>）</td>
+<td style="text-align:center"><strong>$O(1)$</strong>（仅写 <code>mlock-&gt;next-&gt;state</code>，单播失效 1 核）</td>
+<td style="text-align:center"><strong>$O(P)$</strong></td>
+<td style="text-align:center">略高（入队 <code>swap</code> + 无竞争解锁 <code>CAS</code>）</td>
+<td style="text-align:center"><strong>$O(1)$/锁 + $O(1)$/活跃线程</strong>（总计 $O(L + P)$）</td>
+<td style="text-align:center"><strong>严格 FIFO</strong></td>
+<td style="text-align:left">兼得 $O(1)$ 交接流量、FIFO 公平、NUMA 本地自旋与紧凑存储；API 需传递节点 <code>mlock</code></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>伪共享警告（Ticket Lock 与 Array Lock 的实战陷阱）</strong></p>
+<ol>
+<li><strong>Ticket Lock 的字段隔离</strong>：若 <code>next_ticket</code> 与 <code>now_serving</code> 落在同一条 64 字节缓存行内，则<strong>新到达线程</strong>执行 <code>atomic_increment(&amp;next_ticket)</code> 时会顺带把所有正在自旋读取 <code>now_serving</code> 的老线程的缓存行全部失效！将二者填充到不同缓存行（Cache-Line Padding）可在高到达率场景下显著削减无谓失效。</li>
+<li><strong>Array Lock 的 <code>padded_int</code></strong>：若 <code>status[P]</code> 不按缓存行大小（64 字节）对齐填充，连续 16 个 <code>int</code> 会挤在同一条缓存行里，解锁写 <code>status[next] = 0</code> 会一次性失效相邻十几个核的自旋行，使 $O(1)$ 交接退化回 $O(P)$ 伪共享风暴。</li>
+</ol>
+</div>
+<hr>
+<h2 id="4-mcs-队列锁深度剖析指针交接时序与隐蔽竞态窗口">4. MCS 队列锁深度剖析：指针交接时序与隐蔽竞态窗口</h2>
+<p>MCS 锁（Mellor-Crummey &amp; Scott, 1991）是可扩展自旋锁工程设计的巅峰之作，被广泛用于 Linux 内核 <code>qspinlock</code>（Queued Spinlock）的底层设计。理解 MCS 锁必须把<strong>队列链表演化图</strong>与<strong>两条最容易写错的并发边界</strong>彻底吃透。</p>
+<h3 id="41-mcs-链表队列交接可视化图解">4.1 MCS 链表队列交接可视化图解</h3>
+<p>假设三个线程 <code>T0</code>、<code>T1</code>、<code>T2</code> 依次调用 <code>AcquireQLock(&amp;glock, &amp;mlock_i)</code>，每个线程的 <code>mlock_i</code> 均分配在各自的线程栈（位于各自的本地 NUMA 节点与私有缓存行）中：</p>
+<pre><code class="hljs language-text">[状态 0: 初始空闲]
+  glock ──► NULL
+
+[状态 1: T0 执行 atomic_swap(&amp;glock, &amp;m0)，返回 prev = NULL → T0 直接持锁]
+  glock ──────────────────────┐
+                              ▼
+                     ┌─────────────────┐
+                     │ m0 (T0 持锁中)   │
+                     │ state: UNLOCKED │
+                     │ next : NULL     │
+                     └─────────────────┘
+
+[状态 2: T1、T2 依次入队，形成 FIFO 链表，各自在本地私有缓存行自旋]
+  glock ───────────────────────────────────────────────────────────────┐
+                                                                       ▼
+  ┌─────────────────┐        ┌───────────────────┐        ┌───────────────────┐
+  │ m0 (T0 持锁中)   │        │ m1 (T1 本地自旋)   │        │ m2 (T2 本地自旋)   │
+  │ state: UNLOCKED │  next  │ state: LOCKED ◄─┐ │  next  │ state: LOCKED ◄─┐ │
+  │ next ───────────┼───────►│ next ───────────┼─┼───────►│ next : NULL     │ │
+  └─────────────────┘        └─────────────────┘ │        └─────────────────┘ │
+                                   ▲             │              ▲             │
+                                   └─ T1 仅读 m1 ─┘              └─ T2 仅读 m2 ─┘
+                                     (L1 Cache 命中)               (L1 Cache 命中)
+
+[状态 3: T0 释放锁 — 发现 m0-&gt;next == m1 ≠ NULL，执行 m1-&gt;state = UNLOCKED]
+  • 互连上仅产生 1 次定向写失效（仅失效 T1 的 m1 缓存行，T2 的 m2 纹丝不动！）
+  • T1 观测到 m1-&gt;state == UNLOCKED 立即进入临界区；T0 随即回收自己的栈变量 m0。
+</code></pre>
+<h3 id="42-mcs-锁中最精妙的两大并发不变量">4.2 MCS 锁中最精妙的两大并发不变量</h3>
+<p>对照 Slide 22 的伪代码（将 <code>ATOMIC()</code> 显式写作 <code>prev = atomic_swap(glock, mlock)</code>）：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 入队核心片段</span>
+mlock-&gt;next  = <span class="hljs-literal">NULL</span>;
+mlock-&gt;state = UNLOCKED;
+prev = atomic_swap(glock, mlock);   <span class="hljs-comment">// (1) 原子抢占队尾</span>
+<span class="hljs-keyword">if</span> (prev == <span class="hljs-literal">NULL</span>) <span class="hljs-keyword">return</span>;           <span class="hljs-comment">// 队列原为空，直接持锁返回</span>
+mlock-&gt;state = LOCKED;              <span class="hljs-comment">// (2) 必须在链接 prev-&gt;next 之前置 LOCKED！</span>
+prev-&gt;next = mlock;                 <span class="hljs-comment">// (3) 公开自己给前驱（弱内存序需 Release 语义）</span>
+<span class="hljs-keyword">while</span> (mlock-&gt;state == LOCKED) ;    <span class="hljs-comment">// (4) 仅在本地缓存行自旋（需 Acquire 语义）</span>
+</code></pre>
+<p><strong>不变量 1：为什么 <code>(2) mlock-&gt;state = LOCKED</code> 绝对不能放到 <code>(3) prev-&gt;next = mlock</code> 之后？</strong></p>
+<ul>
+<li>一旦执行 <code>(3) prev-&gt;next = mlock</code>，前驱线程 <code>prev</code> 在 <code>ReleaseQLock</code> 中就可以立刻看到 <code>prev-&gt;next != NULL</code>，并马上执行 <code>prev-&gt;next-&gt;state = UNLOCKED</code> 将锁交接给当前线程。</li>
+<li>如果 <code>(2)</code> 排在 <code>(3)</code> 后面，就会出现致命的<strong>唤醒丢失（Lost Wakeup）</strong>：前驱刚写入 <code>mlock-&gt;state = UNLOCKED</code>，当前线程紧接着执行 <code>mlock-&gt;state = LOCKED</code> 把它覆盖掉，导致当前线程在 <code>(4)</code> 永久死锁！</li>
+<li><strong>进一步优化</strong>：实际上在 <code>(1) atomic_swap</code> 之前直接初始化 <code>mlock-&gt;state = LOCKED</code> 同样正确且更干净（若 <code>prev == NULL</code> 则直接返回根本不检查 <code>state</code>）。</li>
+</ul>
+<p><strong>不变量 2：<code>ReleaseQLock</code> 里的 <code>do ... while (1)</code> 循环究竟在等什么？</strong>
+看 Slide 22 的释放代码：</p>
+<pre><code class="hljs language-c">ReleaseQLock(*glock, *mlock) {
+    <span class="hljs-keyword">do</span> {
+        <span class="hljs-keyword">if</span> (mlock-&gt;next == <span class="hljs-literal">NULL</span>) {
+            x = CMPXCHG(glock, mlock, <span class="hljs-literal">NULL</span>);  <span class="hljs-comment">// (A) 尝试原子将队尾复原为 NULL</span>
+            <span class="hljs-keyword">if</span> (x == mlock) <span class="hljs-keyword">return</span>;           <span class="hljs-comment">// 确实无人排队，安全释放！</span>
+        } <span class="hljs-keyword">else</span> {
+            mlock-&gt;next-&gt;state = UNLOCKED;    <span class="hljs-comment">// (B) 定向唤醒后继者，O(1) 流量！</span>
+            <span class="hljs-keyword">return</span>;
+        }
+    } <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>);
+}
+</code></pre>
+<p>这里隐藏着多核并发中最经典的<strong>瞬态半链接窗口（Transient Unlinked Window）</strong>：</p>
+<ol>
+<li>时刻 $t_1$：线程 <code>T1</code> 刚刚执行完 <code>(1) prev = atomic_swap(glock, m1)</code>，此时 <code>*glock</code> 已经指向 <code>m1</code>（不再等于 <code>m0</code>），但 <code>T1</code> <strong>尚未执行到 <code>(3) m0-&gt;next = m1</code></strong>！</li>
+<li>时刻 $t_2$：持锁者 <code>T0</code> 调用 <code>ReleaseQLock</code>。它检查 <code>m0-&gt;next</code>，发现此时仍为 <code>NULL</code>！</li>
+<li>时刻 $t_3$：<code>T0</code> 执行 <code>(A) CMPXCHG(glock, m0, NULL)</code>。由于 <code>*glock</code> 已是 <code>m1 != m0</code>，<strong><code>CMPXCHG</code> 必然失败</strong>（返回 <code>x = m1</code>），从而避免误将 <code>*glock</code> 覆盖为 <code>NULL</code> 导致把 <code>T1</code> 弄丢！</li>
+<li>时刻 $t_4$：<code>T0</code> 既然知道 <code>*glock != m0</code>，就百分百确定<strong>必有一个后继者正在赶来写入 <code>m0-&gt;next</code> 的路上</strong>！于是 <code>T0</code> 在 <code>do ... while (1)</code> 中短暂自旋（通常仅几条指令时间），直到 <code>T1</code> 完成 <code>m0-&gt;next = m1</code> 后，下一轮循环进入 <code>else</code> 分支执行 <code>(B) m0-&gt;next-&gt;state = UNLOCKED</code> 完成 $O(1)$ 交接！</li>
+</ol>
+<hr>
+<h2 id="5-屏障barrier的正确性证明与拓扑扩展">5. 屏障（Barrier）的正确性证明与拓扑扩展</h2>
+<h3 id="51-严格证明为什么朴素集中式屏障slide-24必然死锁">5.1 严格证明：为什么朴素集中式屏障（Slide 24）必然死锁？</h3>
+<p>回顾 Slide 24 存在缺陷的集中式屏障逻辑：首位到达者（<code>counter == 0</code>）将 <code>flag = 0</code>，末位到达者（<code>num_arrived == P</code>）将 <code>counter = 0; flag = 1;</code>，其余线程自旋等待 <code>while (flag == 0);</code>。</p>
+<p>下面构造一个仅有 2 个线程（<code>T0</code>, <code>T1</code>，$P=2$）执行连续两次屏障 <code>Barrier(b, 2); work(); Barrier(b, 2);</code> 的<strong>确定性死锁调度轨迹</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">逻辑时刻</th>
+<th style="text-align:left">线程 <code>T0</code> 动作</th>
+<th style="text-align:left">线程 <code>T1</code> 动作</th>
+<th style="text-align:center"><code>b-&gt;counter</code></th>
+<th style="text-align:center"><code>b-&gt;flag</code></th>
+<th style="text-align:left">系统状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">$t_1$</td>
+<td style="text-align:left">进入 Barrier #1：看到 <code>counter==0</code>，设 <code>flag=0</code>，<code>++counter</code> 得 <code>1</code>，解锁后进入 <code>while(flag==0)</code></td>
+<td style="text-align:left">尚未到达 Barrier #1</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left"><code>T0</code> 在 Barrier #1 等待</td>
+</tr>
+<tr>
+<td style="text-align:center">$t_2$</td>
+<td style="text-align:left">（此时 <code>T0</code> 被调度延迟或尚未观测到更新）</td>
+<td style="text-align:left">进入 Barrier #1：<code>++counter</code> 得 <code>2 == P</code>，解锁后执行 <code>counter=0; flag=1;</code>，退出 Barrier #1</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:left">Barrier #1 已释放，但 <code>T0</code> 尚未读到 <code>flag==1</code></td>
+</tr>
+<tr>
+<td style="text-align:center">$t_3$</td>
+<td style="text-align:left">仍停留在 Barrier #1 的 <code>while(flag==0)</code> 判断前</td>
+<td style="text-align:left">快速完成 <code>work()</code>，<strong>进入 Barrier #2</strong>：加锁，看到 <code>counter==0</code>，于是执行 <strong><code>b-&gt;flag = 0</code></strong>！随后 <code>++counter</code> 得 <code>1</code>，解锁进入 Barrier #2 的 <code>while(flag==0)</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><strong><code>0</code></strong></td>
+<td style="text-align:left"><strong><code>T1</code> 在 Barrier #2 覆写了 <code>T0</code> 尚未消费的释放信号！</strong></td>
+</tr>
+<tr>
+<td style="text-align:center">$t_4$</td>
+<td style="text-align:left">在 Barrier #1 读取 <code>b-&gt;flag</code>，读到 <strong><code>0</code></strong>，继续死等！</td>
+<td style="text-align:left">在 Barrier #2 读取 <code>b-&gt;flag</code>，读到 <strong><code>0</code></strong>，继续死等！</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left"><strong>永久死锁（Deadlock）</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>缺陷本质</strong>：单一极性的 <code>flag</code>（永远用 <code>0</code> 表示“等待”、用 <code>1</code> 表示“释放”）无法区分<strong>第 $k$ 轮屏障的释放状态</strong>与<strong>第 $k+1$ 轮屏障的等待状态</strong>，导致跨轮次的状态污染。</p>
+<div class="callout"><p><strong>工程排查：Slide 25 双计数器方案的隐患与高昂代价</strong></p>
+<p>Slide 25 引入 <code>leave_counter</code> 试图在清零 <code>flag</code> 前等待所有线程离开上一轮屏障，这虽然揭示了“隔离两轮屏障生命周期”的思路，但存在两大工程缺陷：</p>
+<ol>
+<li><strong>双倍锁争用与双自旋</strong>：每个线程退出时必须再次获取全局锁递增 <code>leave_counter</code>，直接把锁争用翻倍。</li>
+<li><strong>细微竞态漏洞</strong>：若两个快线程 <code>T1</code>、<code>T2</code> 先后进入 Barrier #2 且均看到 <code>arrive_counter == 0</code>、<code>leave_counter != P</code>，它们先后执行 <code>unlock(lock); while (leave_counter != P);</code>。当 <code>leave_counter</code> 达到 <code>P</code> 后，<code>T1</code> 先抢到锁清 <code>flag = 0</code> 并推进整个 Barrier #2 甚至完成释放（<code>flag = 1</code>），此时若才刚醒来的 <code>T2</code> 抢到锁继续执行 <code>b-&gt;flag = 0</code>，将再次破坏 <code>flag</code>！正确做法是改用 <code>while</code> 重检条件，或直接采用下方无懈可击的<strong>感应反转屏障</strong>。</li>
+</ol>
+</div>
+<h3 id="52-感应反转屏障sense-reversing-barrier正确性证明">5.2 感应反转屏障（Sense-Reversing Barrier）正确性证明</h3>
+<p>Slide 26 的感应反转屏障为每个线程维护私有变量 <code>local_sense</code>（初始为 <code>0</code>），共享初始值 <code>b-&gt;flag = 0</code>、<code>b-&gt;counter = 0</code>。每轮屏障 $k = 1, 2, 3, \dots$ 对应的期望极性为 $s_k = k \bmod 2 \in \{1, 0\}$：</p>
+<ul>
+<li><strong>第 1 轮（$k=1$）</strong>：所有线程将 <code>local_sense</code> 翻转为 <code>1</code>，等待 <code>b-&gt;flag == 1</code>。第 $P$ 个到达者将 <code>b-&gt;counter = 0</code> 后置 <code>b-&gt;flag = 1</code>。</li>
+<li><strong>第 2 轮（$k=2$）</strong>：即使快线程 <code>T1</code> 立刻进入第 2 轮，它只是将自己的私有 <code>local_sense</code> 翻转为 <code>0</code>，然后递增 <code>b-&gt;counter</code>（由 <code>0</code> 变 <code>1</code>）并在 <code>while (b-&gt;flag != 0)</code> 上自旋——<strong>它完全不会修改 <code>b-&gt;flag</code>（此时仍为 <code>1</code>）</strong>！</li>
+<li><strong>归纳不变量（Safety Invariant）</strong>：在所有 $P$ 个线程全部观测到 <code>b-&gt;flag == s_k</code> 并离开第 $k$ 轮屏障之前，进入第 $k+1$ 轮屏障的线程数严格满足 $n_{k+1} \le P - 1 < P$。因此，<strong>绝不可能有任何线程在第 $k+1$ 轮触发 <code>num_arrived == P</code> 并改写 <code>b-&gt;flag</code></strong>！只有当最后一个慢线程离开第 $k$ 轮并抵达第 $k+1$ 轮（成为第 $P$ 个到达者）时，<code>b-&gt;flag</code> 才会被翻转为 $s_{k+1} = 1 - s_k$。</li>
+</ul>
+<blockquote>
+<p><strong>关键顺序约束（弱内存序必考点）</strong>：在末位线程分支中：</p>
+<pre><code class="hljs language-c">b-&gt;counter = <span class="hljs-number">0</span>;          <span class="hljs-comment">// 必须先清零 counter</span>
+memory_fence_release();  <span class="hljs-comment">// 防止 CPU/编译器将两句写重排！</span>
+b-&gt;flag = local_sense;   <span class="hljs-comment">// 释放信号必须最后可见</span>
+</code></pre>
+<p>若 <code>b-&gt;flag = local_sense</code> 被乱序排到 <code>b-&gt;counter = 0</code> 之前生效，则被唤醒的快线程可能冲入下一轮屏障并递增 <code>b-&gt;counter</code>，紧接着又被迟到的 <code>b-&gt;counter = 0</code> 抹除计数，导致下一轮屏障永远少算一个人而死锁！</p>
+</blockquote>
+<h3 id="53-突破-op-串行墙组合树屏障与散布屏障可视化对比">5.3 突破 $O(P)$ 串行墙：组合树屏障与散布屏障可视化对比</h3>
+<p>在拥有 $P$ 个处理器的非总线并行互连（如 2D Mesh/Torus/Fat-Tree）上，集中式屏障将所有 $P$ 个线程串行化于同一个计数器锁，导致关键路径延迟（Span）为 $O(P)$。下面对比两种经典的 $O(\log P)$ 可扩展屏障：</p>
+<pre><code class="hljs language-text">【方案 A：组合树屏障（Combining Tree Barrier，以 8 核二叉树为例）】
+
+       上升汇聚阶段（Span = lg P = 3 步）               下降唤醒阶段（Span = lg P = 3 步）
+                 [Root: cnt=2]                                   [Root: flag=s]
+                  ▲         ▲                                     │          │
+             ┌────┘         └────┐                           ┌────▼────┐┌────▼────┐
+         [Node A]             [Node B]                    [Node A:s]    [Node B:s]
+          ▲    ▲               ▲    ▲                      │      │      │      │
+       ┌──┘    └──┐         ┌──┘    └──┐                ┌──▼──┐┌──▼──┐┌──▼──┐┌──▼──┐
+     [N0]       [N1]      [N2]       [N3]             [N0:s] [N1:s] [N2:s] [N3:s]
+     ▲  ▲       ▲  ▲      ▲  ▲       ▲  ▲              │  │   │  │   │  │   │  │
+    P0  P1     P2  P3    P4  P5     P6  P7            P0 P1  P2 P3  P4 P5  P6 P7
+
+  • 每个内部节点仅承受 k 个子节点竞争（k=2 时局部锁几乎无争用）；
+  • 仅该节点第 k 个到达者向父节点递归递增；总通信消息数 = O(P)，关键路径延迟 = 2·log_k(P)。
+
+
+【方案 B：散布屏障（Dissemination Barrier，以 P=8 为例，仅需 ⌈log₂ 8⌉ = 3 轮）】
+
+  Round 0 (stride = 2⁰ = 1):  Pi 通知 P(i+1 mod 8)    [例: P0→P1, P1→P2, ..., P7→P0]
+  Round 1 (stride = 2¹ = 2):  Pi 通知 P(i+2 mod 8)    [例: P0→P2, P1→P3, ..., P7→P1]
+  Round 2 (stride = 2² = 4):  Pi 通知 P(i+4 mod 8)    [例: P0→P4, P1→P5, ..., P7→P3]
+
+  经过 Round 0 后，P0 已知 {P0, P7} 到达；
+  经过 Round 1 后，P0 收到 P6 信号（P6 已涵盖 {P6, P5}），故 P0 已知 {P0, P7, P6, P5} 到达；
+  经过 Round 2 后，P0 收到 P4 信号（P4 已涵盖 {P4, P3, P2, P1}），故 P0 确知全体 8 核均已到达！
+</code></pre>
+<p><strong>三种屏障的体系结构对比表</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">屏障类型</th>
+<th style="text-align:center">关键路径延迟（Span）</th>
+<th style="text-align:center">总互连消息数</th>
+<th style="text-align:center">是否有共享热点</th>
+<th style="text-align:center">自旋内存局部性</th>
+<th style="text-align:left">适用互连拓扑</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>感应反转集中式屏障</strong></td>
+<td style="text-align:center">$O(P)$（单锁串行）</td>
+<td style="text-align:center">$O(P)$（含广播失效）</td>
+<td style="text-align:center">极高（单锁 + 单 <code>flag</code>）</td>
+<td style="text-align:center">所有核共享 <code>flag</code></td>
+<td style="text-align:left">小规模共享总线（$P \le 8$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>组合树屏障（$k$ 叉树）</strong></td>
+<td style="text-align:center">$O(\log_k P)$（上升+下降约 $2\log_k P$）</td>
+<td style="text-align:center">$O(P)$</td>
+<td style="text-align:center">低（分散至各级树节点）</td>
+<td style="text-align:center">子树共享父节点 <code>flag</code></td>
+<td style="text-align:left">大规模目录/Mesh/Fat-Tree（网络带宽受限时优）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>散布屏障（Dissemination）</strong></td>
+<td style="text-align:center"><strong>$\lceil \log_2 P \rceil$</strong>（无下降阶段，延迟约减半）</td>
+<td style="text-align:center">$O(P \log P)$</td>
+<td style="text-align:center"><strong>无（全对称点对点）</strong></td>
+<td style="text-align:center"><strong>极佳</strong>（每核仅自旋本地私有标志数组）</td>
+<td style="text-align:left">大规模分布式共享内存 / NUMA / 高对分带宽互连</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="6-衔接下一讲为什么锁并非终点">6. 衔接下一讲：为什么锁并非终点？</h2>
+<figure class="book-figure"><img src="../../assets/images/16_synchronization_s29.png" alt="Slide 29：课程衔接预告——针对低竞争共享变量的乐观并发思路，若省去加锁并在中途发生并发冲突该如何检测与回滚？" loading="lazy" /><figcaption>Slide 29：课程衔接预告——针对低竞争共享变量的乐观并发思路，若省去加锁并在中途发生并发冲突该如何检测与回滚？</figcaption></figure>
+<p>即便 MCS 锁已将锁交接流量压低至理论下界 $O(1)$，基于锁的悲观并发控制（Pessimistic Concurrency Control）仍面临三大固有结构性局限：</p>
+<ol>
+<li><strong>锁护航（Lock Convoy）与持有者抢占</strong>：一旦持锁线程被操作系统抢占或发生缺页异常，整条 MCS 队列中的所有后续线程全部被迫停摆。</li>
+<li><strong>不可组合性（Non-Composability）</strong>：两个各自线程安全的加锁数据结构无法通过简单调用组合成一个原子事务（易引发锁序死锁）。</li>
+<li><strong>低竞争下的无谓开销</strong>：即使冲突概率低于 $0.1\%$，悲观锁每次仍须付出原子指令与内存屏障代价。</li>
+</ol>
+<p>这正是后续两讲——<strong>L17 无锁数据结构（Lock-Free）</strong>与 <strong>L18 事务内存（Transactional Memory）</strong>要攻克的终极命题。</p>
+<hr>
+<h2 id="7-深度推导与架构师自测题">7. 深度推导与架构师自测题</h2>
+<details class="problem-details"><summary>思考题 1：分别用 x86 <code>lock cmpxchg</code> 与 RISC <code>LL/SC</code> 实现 <code>test_and_set</code> 与 <code>fetch_and_add</code>，并对比其微观行为</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>给出使用 x86 <code>lock cmpxchg</code> 实现原子 <code>test_and_set(int* addr)</code>（Slide 21 自测题）和原子 <code>fetch_and_add(int* addr, int delta)</code> 的汇编或伪代码逻辑。</li>
+<li>给出使用 RISC <code>LL/SC</code> 实现原子 <code>fetch_and_add(int* addr, int delta)</code> 的汇编序列，并说明为何高竞争下 <code>LL/SC</code> 容易发生“活锁/伪失败”？</li>
+</ol>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>基于 x86 <code>lock cmpxchg</code> 的实现</strong>：</p>
+<ul>
+<li><strong>原子 <code>test_and_set(addr)</code></strong>：只需将期望旧值 <code>EAX</code> 设为 <code>0</code>，目标新值 <code>ECX</code> 设为 <code>1</code>，执行一次 <code>lock cmpxchg</code>（无需循环！）：<pre><code class="hljs">; 输入: RDI = addr, 输出: EAX = 旧值 (0 表示抢锁成功, 1 表示已被占用)
+mov  eax, 0
+mov  ecx, 1
+lock cmpxchg [rdi], ecx
+; 若 [rdi] == 0: 原子写入 1, ZF=1, EAX 仍为 0 (成功!)
+; 若 [rdi] == 1: 内存不变,   ZF=0, EAX 被硬件载入 1 (失败!)
+</code></pre>
+注意：当锁已被占用（<code>[rdi] == 1</code>）时，现代 x86 的 <code>lock cmpxchg</code> 仍需要以 <code>M</code> 态独占获取该缓存行（产生 <code>BusRdX</code>），因此若直接用于紧循环，其流量特征与朴素 TS 锁一致。</li>
+<li><strong>原子 <code>fetch_and_add(addr, delta)</code></strong>（当没有 <code>lock xadd</code> 时用 CAS 模拟）：<pre><code class="hljs language-c"><span class="hljs-type">int</span> <span class="hljs-title function_">fetch_and_add_cas</span><span class="hljs-params">(<span class="hljs-type">int</span>* addr, <span class="hljs-type">int</span> delta)</span> {
+    <span class="hljs-type">int</span> old_val, new_val;
+    <span class="hljs-keyword">do</span> {
+        old_val = *addr;
+        new_val = old_val + delta;
+    } <span class="hljs-keyword">while</span> (!CAS(addr, old_val, new_val));
+    <span class="hljs-keyword">return</span> old_val;
+}
+</code></pre>
+</li>
+</ul>
+</li>
+<li>
+<p><strong>基于 RISC <code>LL/SC</code> 的 <code>fetch_and_add</code> 实现</strong>：</p>
+<pre><code class="hljs">; R1 = addr, R2 = delta, 返回 R0 = old_val
+retry:
+    LL   R0, 0(R1)        ; 加载旧值，并在本地缓存行建立 Reservation
+    ADD  R3, R0, R2       ; 计算新值
+    SC   R3, 0(R1)        ; 尝试条件写回，成功则 R3=1，失败则 R3=0
+    BEQZ R3, retry        ; 若失败则重试
+</code></pre>
+<ul>
+<li><strong>伪失败（Spurious Failure）与活锁分析</strong>：<code>LL/SC</code> 的硬件保留粒度通常是<strong>一整条缓存行（64 字节）</strong>而非单个字。若其他核心修改了<strong>同一缓存行内的无关变量（伪共享）</strong>，或者发生时钟中断/缓存行被容量驱逐，都会清空保留寄存器使 <code>SC</code> 失败。在高竞争下，若 $P$ 个核同时执行 <code>LL</code> 后发起 <code>SC</code>，第一个成功者的 <code>BusRdX</code> 会同时摧毁其余 $P-1$ 个核的保留位，迫使它们全部重跑循环；甚至在某些弱实现上，如果 <code>LL</code> 内部就请求独占权，还可能出现两核相互失效对方保留位而双双失败的活锁（因此商用芯片如 ARM/RISC-V 会为 <code>LL/SC</code> 保留位提供短时间防抢占窗口，并在 ARMv8.1 LSE / RISC-V Zacas 中引入单指令 <code>LDADD</code>/<code>CAS</code>）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2：量化对比 $P=16$ 核下 <code>TTS</code>、<code>Ticket Lock</code> 与 <code>MCS Lock</code> 的单次交接总线事务与延迟</summary><div class="details-body"><p><strong>题目</strong>：假设某 16 核共享总线多处理器采用写失效 MESI 协议，所有 $P = 16$ 个核当前都在竞争同一把锁（1 个核持锁，15 个核正在自旋等待）。忽略临界区内部访存，仅统计<strong>从持锁核开始释放锁，到下一个成功核进入临界区且所有其余失败者恢复静默自旋为止</strong>，以下三种锁分别在总线上引发多少次事务（细分 <code>BusRdX</code> 与 <code>BusRd</code>）？</p>
+<ol>
+<li><code>TTS</code> 锁（最坏情况：全部 15 个等待核同时观测到 <code>0</code> 并发起 <code>T&amp;S</code>）；</li>
+<li><code>Ticket Lock</code>（假设 <code>next_ticket</code> 与 <code>now_serving</code> 位于不同缓存行，且交接瞬间无新线程到达）；</li>
+<li><code>MCS Lock</code>（队列中已有 15 个等待者，且释放者的 <code>next</code> 指针已经链接完毕）。</li>
+</ol>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong><code>TTS</code> 锁（$P=16$，15 个等待核）</strong>：</p>
+<ul>
+<li>释放核写 <code>*lock = 0</code>：需 <strong>$1$ 次 <code>BusRdX</code></strong>（广播失效全部 15 个等待核的 <code>S</code> 副本）。</li>
+<li>15 个等待核全部发生读缺失，加载新值 <code>0</code>：<strong>$15$ 次 <code>BusRd</code></strong>。</li>
+<li>15 个等待核均看到 <code>0</code>，全部发起 <code>test_and_set</code>：<strong>$15$ 次 <code>BusRdX</code></strong>（第 1 个成功置 <code>1</code>，其余 14 个依次夺取总线执行失败的 <code>T&amp;S</code> 并相互失效）。</li>
+<li>14 个失败者回到内层 <code>while (*lock != 0)</code>，除最后一个拿到 <code>M</code> 态的失败者外，其余至少 $13$ 个失败核需重新加载缓存行进入 <code>S</code> 态：<strong>$13$（或至多 $14$）次 <code>BusRd</code></strong>。</li>
+<li><strong>合计</strong>：$16$ 次 <code>BusRdX</code> + $28\text{--}29$ 次 <code>BusRd</code> $\approx \mathbf{44\text{--}45}$ <strong>次总线事务</strong>！随着 $P$ 增大按 $3P - 3 = O(P)$ 线性膨胀，且包含高达 $P$ 次破坏性的 <code>BusRdX</code> 写风暴。</li>
+</ul>
+</li>
+<li>
+<p><strong><code>Ticket Lock</code>（$P=16$，15 个等待核）</strong>：</p>
+<ul>
+<li>释放核执行 <code>now_serving++</code>：<strong>$1$ 次 <code>BusRdX</code></strong>（失效全部 15 个等待核的 <code>now_serving</code> 副本）。</li>
+<li>15 个等待核全部发生读缺失，重新读取 <code>now_serving</code>：<strong>$15$ 次 <code>BusRd</code></strong>。</li>
+<li>恰好 1 个核发现 <code>my_ticket == now_serving</code>，直接进入临界区（<strong>$0$ 次额外 <code>BusRdX</code></strong>）；其余 14 个核保留在 <code>S</code> 态静默等待。</li>
+<li><strong>合计</strong>：$1$ 次 <code>BusRdX</code> + $15$ 次 <code>BusRd</code> $= \mathbf{16}$ <strong>次总线事务</strong>（严格等于 $P$，消除了全部争抢写风暴，但仍有 $P-1$ 次广播读重载）。</li>
+</ul>
+</li>
+<li>
+<p><strong><code>MCS Lock</code>（$P=16$，队列中 15 个等待核）</strong>：</p>
+<ul>
+<li>释放核执行 <code>mlock-&gt;next-&gt;state = UNLOCKED</code>：<strong>$1$ 次 <code>BusRdX</code></strong>（仅失效唯一后继核本地私有节点 <code>next</code> 的那 1 条缓存行；其余 14 个等待核的私有缓存行零受扰！）。</li>
+<li>唯一后继核读取到 <code>state == UNLOCKED</code>：<strong>$1$ 次 <code>BusRd</code></strong>（直接从释放核 Cache-to-Cache 转发）。</li>
+<li><strong>合计</strong>：$1$ 次 <code>BusRdX</code> + $1$ 次 <code>BusRd</code> $= \mathbf{2}$ <strong>次总线事务</strong>（严格 <strong>$O(1)$</strong>，与核数 $P$ 完全无关！即使扩展到 $P = 256$ 核，单次交接仍只需 2 次事务）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 3：追踪 MCS 释放竞态窗口与感应反转屏障的弱内存序故障</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>在 Slide 22 的 MCS 锁 <code>AcquireQLock</code> 中，如果工程师不小心把这两行写反：<pre><code class="hljs language-c">prev-&gt;next = mlock;      <span class="hljs-comment">// (误放在前)</span>
+mlock-&gt;state = LOCKED;   <span class="hljs-comment">// (误放在后)</span>
+</code></pre>
+请给出一个两线程（<code>T0</code>、<code>T1</code>）的具体交错执行序列，证明该改动会导致永久死锁。</li>
+<li>在 Slide 26 的感应反转屏障中，如果在 ARMv8 / RISC-V 这类弱内存序处理器上未加任何内存屏障，以下末位线程代码会发生什么故障？<pre><code class="hljs language-c">b-&gt;counter = <span class="hljs-number">0</span>;
+b-&gt;flag = local_sense;
+</code></pre>
+应当在何处插入何种内存语义（Acquire / Release）才能保证既正确又高效？</li>
+</ol>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>MCS 写反导致的死锁轨迹（Lost Wakeup）</strong>：</p>
+<ul>
+<li>$t_1$：<code>T0</code> 持有锁（<code>*glock == m0</code>, <code>m0-&gt;next == NULL</code>）。</li>
+<li>$t_2$：<code>T1</code> 调用 <code>AcquireQLock</code>，完成 <code>prev = atomic_swap(glock, m1)</code>，得到 <code>prev = m0</code>，<code>*glock</code> 变为 <code>m1</code>。</li>
+<li>$t_3$：<code>T1</code> 先执行 <code>m0-&gt;next = m1;</code>。此时 <code>m1-&gt;state</code> 尚未置 <code>LOCKED</code>（仍为 <code>UNLOCKED</code>）。</li>
+<li>$t_4$：<code>T0</code> 恰好此时调用 <code>ReleaseQLock</code>，检测到 <code>m0-&gt;next == m1 != NULL</code>，立即执行 <strong><code>m1-&gt;state = UNLOCKED;</code></strong> 并退出释放锁！</li>
+<li>$t_5$：<code>T1</code> 恢复执行下一句 <strong><code>m1-&gt;state = LOCKED;</code></strong>，把刚刚 <code>T0</code> 写入的 <code>UNLOCKED</code> 覆盖抹掉！</li>
+<li>$t_6$：<code>T1</code> 进入 <code>while (m1-&gt;state == LOCKED);</code>，由于 <code>T0</code> 早已离开且再无任何前驱会写 <code>m1-&gt;state</code>，<code>T1</code> 陷入永久死锁，连带之后所有排队在 <code>m1</code> 身后的线程全部死锁！</li>
+</ul>
+</li>
+<li>
+<p><strong>感应反转屏障在弱内存序下的重排故障与最小内存序修复</strong>：</p>
+<ul>
+<li><strong>故障一（清零被推迟）</strong>：若硬件或编译器将 <code>b-&gt;flag = local_sense</code> 重排到 <code>b-&gt;counter = 0</code> 之前对其他核心可见，快线程 <code>T1</code> 观测到新 <code>flag</code> 后立刻退出第 $k$ 轮并进入第 $k+1$ 轮，将 <code>b-&gt;counter</code> 加 1；随后末位线程延迟生效的 <code>b-&gt;counter = 0</code> 把 <code>T1</code> 的计数清零，导致第 $k+1$ 轮最多只能计到 $P-1$，全体死锁！</li>
+<li><strong>故障二（临界区数据可见性违背）</strong>：屏障的语义要求<strong>所有线程在屏障前（第 $k$ 阶段）对共享数据的修改，必须对所有线程在屏障后（第 $k+1$ 阶段）可见</strong>。若 <code>b-&gt;flag = local_sense</code> 没有 <strong>Release</strong> 语义，或 <code>while (b-&gt;flag != local_sense)</code> 没有 <strong>Acquire</strong> 语义，则屏障后的读指令可能乱序提前到屏障前执行，读到旧数据！</li>
+<li><strong>最小高效修复方案</strong>：
+<ul>
+<li>对计数器的更新与锁的获取/释放保证 Acquire-Release 配对（确保所有非末位线程屏障前的写操作 Happens-Before 末位线程观察到 <code>num_arrived == p</code>）；</li>
+<li>末位线程将 <code>b-&gt;counter = 0;</code> 放在释放前，并对 <code>b-&gt;flag</code> 执行 <strong>Store-Release</strong>（<code>atomic_store_explicit(&amp;b-&gt;flag, local_sense, memory_order_release)</code>），阻止 <code>b-&gt;counter = 0</code> 及所有屏障前访存越过 <code>flag</code> 向下重排；</li>
+<li>等待线程对 <code>b-&gt;flag</code> 执行 <strong>Load-Acquire</strong>（<code>while (atomic_load_explicit(&amp;b-&gt;flag, memory_order_acquire) != local_sense);</code>），阻止屏障后所有读写越过自旋循环向上重排。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../15_interconnects/"><span class="pager-dir">← 上一节 (Lec 15)</span><span class="pager-title">L15 互连网络与片上路由</span></a>
+        <a class="pager-card next" href="../17_lockfree/"><span class="pager-dir">下一节 (Lec 17) →</span><span class="pager-title">L17 无锁数据结构设计</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-系统定位与核心问题地图">1. 系统定位与核心问题地图</a></li><li class="toc-h3"><a href="#11-忙等待-vs-阻塞硬件延迟量级决策边界">1.1 忙等待 vs 阻塞：硬件延迟量级决策边界</a></li><li class="toc-h2"><a href="#2-硬件原子指令微架构tsfetch-and-opcas-与-llsc">2. 硬件原子指令微架构：TS、Fetch-and-Op、CAS 与 LL/SC</a></li><li class="toc-h3"><a href="#21-cache-locking现代-cpu-如何实现单条原子指令">2.1 Cache Locking：现代 CPU 如何实现单条原子指令？</a></li><li class="toc-h3"><a href="#22-四类核心硬件原子原语对比">2.2 四类核心硬件原子原语对比</a></li><li class="toc-h2"><a href="#3-自旋锁演进全景缓存一致性流量数学推导">3. 自旋锁演进全景：缓存一致性流量数学推导</a></li><li class="toc-h3"><a href="#31-从-ts-锁到-tts-锁消除持锁期写风暴">3.1 从 TS 锁到 TTS 锁：消除“持锁期写风暴”</a></li><li class="toc-h3"><a href="#32-六种主流自旋锁的一致性流量与工程特性全维对比表">3.2 六种主流自旋锁的一致性流量与工程特性全维对比表</a></li><li class="toc-h2"><a href="#4-mcs-队列锁深度剖析指针交接时序与隐蔽竞态窗口">4. MCS 队列锁深度剖析：指针交接时序与隐蔽竞态窗口</a></li><li class="toc-h3"><a href="#41-mcs-链表队列交接可视化图解">4.1 MCS 链表队列交接可视化图解</a></li><li class="toc-h3"><a href="#42-mcs-锁中最精妙的两大并发不变量">4.2 MCS 锁中最精妙的两大并发不变量</a></li><li class="toc-h2"><a href="#5-屏障barrier的正确性证明与拓扑扩展">5. 屏障（Barrier）的正确性证明与拓扑扩展</a></li><li class="toc-h3"><a href="#51-严格证明为什么朴素集中式屏障slide-24必然死锁">5.1 严格证明：为什么朴素集中式屏障（Slide 24）必然死锁？</a></li><li class="toc-h3"><a href="#52-感应反转屏障sense-reversing-barrier正确性证明">5.2 感应反转屏障（Sense-Reversing Barrier）正确性证明</a></li><li class="toc-h3"><a href="#53-突破-op-串行墙组合树屏障与散布屏障可视化对比">5.3 突破 $O(P)$ 串行墙：组合树屏障与散布屏障可视化对比</a></li><li class="toc-h2"><a href="#6-衔接下一讲为什么锁并非终点">6. 衔接下一讲：为什么锁并非终点？</a></li><li class="toc-h2"><a href="#7-深度推导与架构师自测题">7. 深度推导与架构师自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>核心架构复盘（Exam 1 Review）：多核、GPU、调度与缓存一致性综合精析 · 交互精学版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="贯穿期中全部核心体系结构与性能诊断考点的系统化串讲与典型题推导" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../revision_exam1/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link active" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Review · 交互精学版</div>
+        <h1 class="chapter-title">核心架构复盘（Exam 1 Review）：多核、GPU、调度与缓存一致性综合精析</h1>
+        <p class="chapter-subtitle">贯穿期中全部核心体系结构与性能诊断考点的系统化串讲与典型题推导</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../revision_exam1/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>CMU 15-418 / 15-618 的期中考试（Exam 1）并非孤立考查某一条指令或某一个 API 语法，而是高度强调<strong>跨层次的硬件—软件因果推演能力</strong>：给你一段 ISPC/CUDA/C++ 并行代码或一条访存轨迹，要求你自顶向下追踪它在调度层、缓存层次、总线/互连网络和执行单元上的精确行为，并用定量边界给出解释。本精学指南将 Lectures 01–12 串联成一张统一的体系结构知识网，并对 <code>revision_exam1.pdf</code> 中的全部例题、代码陷阱、状态机轨迹与思考题提供完整分步推导。</p>
+<hr>
+<h2 id="1-期中核心知识全景图谱lectures-0112-跨层串联">1. 期中核心知识全景图谱（Lectures 01–12 跨层串联）</h2>
+<p>从单核功耗墙到多核可扩展一致性，Lectures 01–12 的所有机制都围绕同一个根本矛盾展开：<strong>如何在有限的晶体管功耗与内存带宽预算下，最大化算力利用率并保证并行语义正确？</strong></p>
+<pre><code class="hljs language-text">+======================================================================================+
+|                     CMU 15-418 Exam 1 跨层体系结构全景图（L01–L12）                      |
++======================================================================================+
+| [应用与算法层 L06–L09]  分解(Decomposition) → 分配(Assignment) → 编排(Orchestration)    |
+|                        静态(Blocked/Interleaved) / 半静态 / 动态 / Work-Stealing      |
+|                        性能边界: Work(W), Span(D), Amdahl/Gustafson, Roofline(AI)     |
++------------------------------------------|-------------------------------------------+
+                                           v
++--------------------------------------------------------------------------------------+
+| [编程模型抽象层 L04–L05] 共享地址空间(Pthreads/OpenMP) | 消息传递(MPI) | 数据并行(SPMD)  |
+|                         ISPC (Gang/Varying/Uniform)  | CUDA (Grid/Block/Thread/SMEM) |
++------------------------------------------|-------------------------------------------+
+                                           v
++--------------------------------------------------------------------------------------+
+| [核心微架构层 L01–L03, L05]                                                            |
+|   单核 ILP (L02): 超标量 / 乱序执行(Tomasulo, ROB, 寄存器重命名) / 分支预测 -&gt; 收益递减    |
+|   多核 + SIMD + SMT (L03): 多核复制算力 | SIMD 共享取指译码(掩码执行) | SMT 多上下文藏延迟 |
+|   GPU SM (L05): Warp(32线程) SIMT 执行 | 零开销上下文切换 | Occupancy 受限于寄存器/SMEM  |
++------------------------------------------|-------------------------------------------+
+                                           v
++--------------------------------------------------------------------------------------+
+| [存储层次与一致性层 L08, L10–L12]                                                      |
+|   局部性优化 (L08): Cache Blocking / 固有通信 vs 人为通信 / 伪共享(False Sharing)       |
+|   一致性契约 (L10): Program Order + Write Propagation + Write Serialization (SWMR)    |
+|   监听协议 (L10, L12): MSI / MESI / MOESI | 瞬态状态(IM/SM/MI) | 拆分总线 | L1⊆L2 包容性 |
+|   目录协议 (L11): 全位向量 O(M·P) -&gt; 3/4-Hop 点对点消息 -&gt; 节点分组 / 有限指针 / 稀疏目录 |
++======================================================================================+
+</code></pre>
+<h3 id="期中高频定量公式与硬件判据速查表">期中高频定量公式与硬件判据速查表</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">知识模块</th>
+<th style="text-align:left">核心公式 / 硬件不变量</th>
+<th style="text-align:left">考试直接用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Amdahl 定律（强扩展）</strong></td>
+<td style="text-align:left">$S(P) = \frac{1}{(1 - f) + \frac{f}{P}} \le \frac{1}{1 - f}$</td>
+<td style="text-align:left">固定问题规模，串行比例 $1-f$ 决定加速比天花板。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Gustafson 定律（弱扩展）</strong></td>
+<td style="text-align:left">$S_{\text{scaled}}(P) = (1 - f) + P \cdot f$</td>
+<td style="text-align:left">随核数 $P$ 等比例增大并行工作量，固定执行时间。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Work–Span 调度界（L09）</strong></td>
+<td style="text-align:left">$\max\left(\frac{W}{P},\, D\right) \le T_P \le \frac{W}{P} + D$</td>
+<td style="text-align:left">$W$ 为总工作量，$D$ 为关键路径长度；最大并行度 $P_{\max} = W/D$。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Roofline 模型（L08–L09）</strong></td>
+<td style="text-align:left">$P_{\text{att}} = \min\!\left(P_{\text{peak}},\, \text{AI} \times B_{\text{peak}}\right)$</td>
+<td style="text-align:left">算术强度 $\text{AI} = \text{FLOPs}/\text{Bytes}$；拐点 $\text{AI}^* = P_{\text{peak}}/B_{\text{peak}}$ 区分带宽受限与算力受限。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU SM 占用率（L05）</strong></td>
+<td style="text-align:left">$\text{Active Blocks/SM} = \min\!\left(B_{\max},\, \left\lfloor\frac{T_{\max}}{T_b}\right\rfloor,\, \left\lfloor\frac{R_{\text{SM}}}{R_b}\right\rfloor,\, \left\lfloor\frac{S_{\text{SM}}}{S_b}\right\rfloor\right)$</td>
+<td style="text-align:left">逐项检查线程块上限、线程数上限、寄存器总量与共享内存总量四重瓶颈。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>缓存一致性 SWMR（L10）</strong></td>
+<td style="text-align:left">任意逻辑时刻，同一缓存行要么仅有 1 个写者（M），要么有 $0\sim P$ 个读者（S/E）</td>
+<td style="text-align:left">判断任意状态机轨迹或消息序列是否违背一致性的黄金不变量。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全位向量目录开销（L11）</strong></td>
+<td style="text-align:left">$\text{Overhead} = \frac{M \cdot (P + 1)}{8 \cdot M \cdot L} = \frac{P + 1}{8L}$</td>
+<td style="text-align:left">$M$ 为内存缓存行数，$L$ 为行字节数，$P$ 为核数；直接量化大核数下的目录膨胀。</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>CMU 15-418 Exam 1 高分答题策略（短答题 &amp; 带解释选择题）</strong></p>
+<ol>
+<li><strong>必须落到硬件机制，拒绝空泛结论</strong>：回答性能差异时，不能只写「局部性更好」或「开销更小」，必须指明是 <strong>Stride-1 连续向量加载 vs Gather</strong>、<strong>减少进入临界区次数 $G$ 倍</strong>、<strong>消除 <code>BusRdX</code> 伪共享乒乓</strong>，还是 <strong>SM 活跃 Warp 数量不足导致无法隐藏全局内存延迟</strong>。</li>
+<li><strong>区分容易混淆的成对概念</strong>：
+<ul>
+<li><strong>SIMD 内部交错 vs 多核间分块</strong>：同一 SIMD Gang 内用交错（Interleaved）获得连续向量加载；跨多核线程间用分块（Blocked）减少边界通信和伪共享。</li>
+<li><strong>一致性（Coherence）vs 内存序（Consistency）</strong>：一致性只管<strong>单一地址</strong>的读后写顺序与写序列化；跨多个地址的可见顺序属于内存一致性模型（期中后内容）。</li>
+<li><strong>固有通信 vs 人为通信</strong>：固有通信由算法与任务划分决定（如网格幽灵行）；人为通信由硬件实现约束引入（如缓存容量淘汰、大缓存行引发的伪共享与冷加载冗余字节）。</li>
+</ul>
+</li>
+<li><strong>写同步原语与协议题时必查「竞态窗口」</strong>：看到循环中的 <code>barrier</code> 检查是否少放了防覆盖屏障；看到目录协议 <code>write miss</code> 检查是否在收到全部 <code>ack</code> 之前就暴露了新写值。</li>
+</ol>
+</div>
+<hr>
+<h2 id="2-专题精讲与真题逐题详解覆盖-slides-224-全部考点">2. 专题精讲与真题逐题详解（覆盖 Slides 2–24 全部考点）</h2>
+<h3 id="21-ispc-simd-执行模型交错式-vs-分块式slides-23">2.1 ISPC SIMD 执行模型：交错式 vs 分块式（Slides 2–3）</h3>
+<p>ISPC 采用 <strong>SPMD（Single Program, Multiple Data）编程模型</strong>，但编译器将其静态映射到底层 CPU 的 <strong>SIMD 向量执行单元</strong>（例如 AVX2 的 8-wide <code>float</code> 或 AVX-512 的 16-wide <code>float</code>）。理解 Slides 2–3 的关键在于把源码中的每一行翻译成底层向量寄存器与访存指令：</p>
+<pre><code class="hljs language-text">假设 programCount = 8 (AVX2 256-bit 向量寄存器), N = 1024, count = 128
+
+[Slide 2: Interleaved 交错式]  idx = i + programIndex
+  i = 0 时 8 个通道访问地址: x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]
+  -&gt; 连续 32 字节! 只需 1 条 vmovups 向量加载指令, 命中 1 条缓存行 (64B)
+
+[Slide 3: Blocked 分块式]      idx = programIndex * 128 + i
+  i = 0 时 8 个通道访问地址: x[0], x[128], x[256], x[384], x[512], x[640], x[768], x[896]
+  -&gt; 步长 512 字节! 必须使用高延迟 vgatherdps 收集指令, 每次迭代触碰 8 条不同缓存行!
+</code></pre>
+<details class="problem-details"><summary>真题精解 1：ISPC <code>sin(x)</code> 交错式（Slide 2）vs 分块式（Slide 3）访存效率、<code>uniform</code> 语义与代码隐蔽 Bug 辨析</summary><div class="details-body"><p><strong>问题拆解</strong>：</p>
+<ol>
+<li>在同一个 CPU 核心的 SIMD Gang 上运行时，Slide 2（交错式）和 Slide 3（分块式）哪个更快？硬件层面原因是什么？</li>
+<li>为什么 Slide 2 强调 <code>uniform</code> 修饰符「纯粹是性能优化，而非正确性必需」？去掉所有 <code>uniform</code> 后硬件指令会有何变化？</li>
+<li>如果将任务分配从「单个核内 SIMD 通道间」换成「8 个独立 CPU 核心的多线程间」，交错式与分块式的优劣是否会反转？</li>
+<li>检查 Slide 3 代码中存在的一处数学逻辑错误。</li>
+</ol>
+<p><strong>分步详解</strong>：</p>
+<ol>
+<li>
+<p><strong>SIMD 通道间：Slide 2（交错式）显著更快</strong></p>
+<ul>
+<li>在 Slide 2 中，同一条指令周期内 <code>programIndex = 0..7</code> 对应的索引 <code>idx = i + programIndex</code> 是<strong>步长为 1（unit-stride）的连续内存地址</strong>。编译器可直接生成单条连续向量加载/存储指令（<code>vmovups</code>/<code>vmovaps</code>），一次加载填满全部 8 个通道，且 8 个 <code>float</code>（32 字节）恰好落在同一条 64 字节缓存行内，硬件预取器也能轻松识别顺序流。</li>
+<li>在 Slide 3 中，同一时刻 8 个通道访问的 <code>idx = programIndex * count + i</code> 彼此间隔 <code>count = 128</code> 个 <code>float</code>（即 512 字节）。这无法使用连续向量访存，只能退化为昂贵的 <strong>Gather/Scatter 指令</strong>（<code>vgatherdps</code> 或标量循环逐通道拼装）。不仅指令吞吐率低得多，而且同时激活 8 条分散的缓存行，极易触发 L1 Cache 组冲突（当 <code>count * 4</code> 为 2 的幂如 512B/4096B 时，可能映射到同一 Cache Set 造成严重的 Conflict Misses）。</li>
+</ul>
+</li>
+<li>
+<p><strong><code>uniform</code> 关键字的硬件优化机制</strong></p>
+<ul>
+<li>如果变量（如 <code>i</code>、<code>j</code>、<code>denom</code>、<code>sign</code>）不加 <code>uniform</code>，ISPC 默认它是 <code>varying</code> 类型，会在<strong>向量寄存器</strong>中复制 <code>programCount</code> 份相同的值，占用稀缺的向量寄存器文件（如仅 16 个 YMM 寄存器），并用向量算术指令重复算 8 次相同结果。</li>
+<li>加上 <code>uniform</code> 后，编译器可将其放入<strong>标量通用寄存器</strong>（如 <code>rax/rbx</code>），用低开销标量指令计算；更重要的是，<code>for (uniform int j=1; j&lt;=terms; j++)</code> 的循环控制分支变成纯粹的<strong>标量分支</strong>，无需维护执行掩码（execution mask）和全零掩码检测，因此不会改变程序逻辑正确性，但大幅削减寄存器压力和指令数。</li>
+</ul>
+</li>
+<li>
+<p><strong>跨多核线程间：优劣完全反转！</strong></p>
+<ul>
+<li>若将 8 个工作单元换成 8 个独立 CPU 核心（如 Pthreads/OpenMP 线程），<strong>分块式（Blocked）</strong>反而显著优于交错式！</li>
+<li>原因：若 8 个核心按交错式写入 <code>result[i + tid]</code>，相邻的 8 个 <code>float</code> 位于<strong>同一条 64B 缓存行</strong>，每次写 <code>result[idx]</code> 都会引发剧烈的<strong>伪共享（False Sharing）</strong>与总线 <code>BusRdX</code> 失效风暴；而分块式让每个核心独占连续的一整段缓存行（512 字节），完全消除伪共享并充分利用单核硬件流预取。</li>
+<li><strong>最佳工程实践（两级混合映射）</strong>：多核间采用分块式（每核分一段连续大块），单核内部 SIMD Gang 对该大块采用交错式（每次步进 <code>programCount</code>）。</li>
+</ul>
+</li>
+<li>
+<p><strong>Slide 3 代码隐蔽 Bug 辨析</strong></p>
+<ul>
+<li>$\sin(x)$ 泰勒展开为 $\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots$。当 <code>j = 1</code> 时计算完 $3!$ 项后，下一项分母应从 $3!$ 变为 $5! = 3! \times 4 \times 5$；当 <code>j = 2</code> 时变为 $7! = 5! \times 6 \times 7$，通项乘子为 $(2j+2)(2j+3)$（Slide 2 正确）。</li>
+<li>Slide 3 误写成了 <code>denom *= (j+3) * (j+4);</code>，导致 <code>j=1</code> 乘了 $4 \times 5$，<code>j=2</code> 却乘了 $5 \times 6$（少乘了项），计算结果错误。</li>
+</ul>
+</li>
+</ol>
+<p><strong>考场易错点自查</strong>：</p>
+<ul>
+<li>不要把「ISPC 里的 Interleaved」和「多线程里的 Interleaved」混为一谈，必须先看清并行粒度是 <strong>SIMD Lane</strong> 还是 <strong>Independent Core</strong>。</li>
+</ul>
+</div></details>
+<hr>
+<h3 id="22-cuda-线程层次同步原语与-gpu-sm-资源瓶颈slides-46">2.2 CUDA 线程层次、同步原语与 GPU SM 资源瓶颈（Slides 4–6）</h3>
+<figure class="book-figure"><img src="../../assets/images/revision_exam1_s05.png" alt="Slide 5：基本 CUDA 语法——主机端（Host）串行启动 6 个 4×3 线程块（共 72 个线程）以及设备端（Device）SPMD 核函数 matrixAdd 的全局索引映射" loading="lazy" /><figcaption>Slide 5：基本 CUDA 语法——主机端（Host）串行启动 6 个 4×3 线程块（共 72 个线程）以及设备端（Device）SPMD 核函数 matrixAdd 的全局索引映射</figcaption></figure>
+<p>将 Slides 4–6 的 CUDA 抽象与 Lecture 05 的 GPU 硬件架构对齐：</p>
+<ul>
+<li><strong>软件层次</strong>：<code>Grid</code>（核函数一次启动的全部工作） $\rightarrow$ <code>Thread Block</code>（共享同一块 Shared Memory，可执行 <code>__syncthreads()</code>） $\rightarrow$ <code>Thread</code>（独立寄存器与程序计数器语义）。</li>
+<li><strong>硬件映射</strong>：<code>Thread Block</code> 被调度器动态分配到某一个 <strong>SM（Streaming Multiprocessor）</strong> 上且在完成前不可迁移；SM 将每个 Block 的线程按每 32 个划分为 <strong>Warp</strong>，按 SIMT（单指令多线程）方式锁步执行。</li>
+</ul>
+<details class="problem-details"><summary>真题精解 2：为什么 CUDA 中没有 <code>gridIdx</code> 和 <code>threadDim</code>？（Slide 4）+ 合并访存与同步死锁陷阱（Slides 5–6）</summary><div class="details-body"><p><strong>问题 1：为什么 CUDA 中有 <code>gridDim</code>、<code>blockIdx</code>、<code>blockDim</code>、<code>threadIdx</code>，却没有 <code>gridIdx</code> 和 <code>threadDim</code>？</strong></p>
+<ul>
+<li><strong>没有 <code>gridIdx</code></strong>：一次核函数启动（kernel launch）只创建并执行<strong>唯一一个 Grid</strong>。Grid 本身是此次核函数启动的顶层容器，不存在更高一级的「Grid 数组」，因此无需用 <code>gridIdx</code> 去索引当前处于哪一个 Grid 中。</li>
+<li><strong>没有 <code>threadDim</code></strong>：Thread 是 CUDA 执行模型中<strong>最细粒度的原子执行单元</strong>（单个标量执行流），它不再包含更低一级的子线程集合，因此不存在内部维度尺寸 <code>threadDim</code>。</li>
+</ul>
+<p><strong>问题 2：Slide 5 的 <code>matrixAdd</code> 核函数中，为什么把 <code>threadIdx.x</code> 映射到 <code>i</code>（列索引），把 <code>threadIdx.y</code> 映射到 <code>j</code>（行索引）？</strong></p>
+<ul>
+<li>C/C++ 二维数组 <code>C[Ny][Nx]</code> 采用<strong>行优先（Row-Major）</strong>内存布局：<code>C[j][i]</code> 对应的线性地址为 <code>base + (j * Nx + i) * sizeof(float)</code>。</li>
+<li>GPU 硬件将线程块内按 <code>(threadIdx.x 变化最快, threadIdx.y 次之, threadIdx.z 最慢)</code> 的顺序将连续的 32 个线程打包为一个 <strong>Warp</strong>。</li>
+<li>当 <code>i = blockIdx.x * blockDim.x + threadIdx.x</code> 时，同一个 Warp 中相邻线程的 <code>threadIdx.x</code> 相邻，访问的 <code>A[j][i]</code>、<code>B[j][i]</code>、<code>C[j][i]</code> 在全局内存中是<strong>地址连续的（stride-1）</strong>，硬件内存控制器可将其合并（Coalescing）为最少的 32B/128B 内存事务。</li>
+<li><strong>反例（常见考题陷阱）</strong>：若把 <code>C[j][i]</code> 错写成 <code>C[i][j]</code>，同一 Warp 内相邻线程的访存跨度变为 <code>Nx * 4</code> 字节，触发非合并访存（Uncoalesced Access），内存事务数暴增至最多 32 倍，带宽利用率暴跌。</li>
+</ul>
+<p><strong>问题 3：Slide 6 的 CUDA 同步原语有哪些经典死锁陷阱？为什么 CUDA 不提供跨 Block 的全局 <code>__syncgrid()</code> 指令（在常规执行模型下）？</strong></p>
+<ol>
+<li><strong>分支发散中的 <code>__syncthreads()</code> 死锁</strong>：<pre><code class="hljs language-cpp"><span class="hljs-keyword">if</span> (threadIdx.x &lt; <span class="hljs-number">16</span>) {
+    __syncthreads(); <span class="hljs-comment">// 致命错误！else 分支的线程永远不会到达此屏障</span>
+}
+</code></pre>
+<code>__syncthreads()</code> 要求 Block 内<strong>所有线程</strong>全部到达（或全部不执行该屏障），否则等待的线程永久阻塞。</li>
+<li><strong>为什么常规 CUDA 核函数不支持跨 Block 屏障？</strong>
+<ul>
+<li>GPU 允许启动成千上万个 Block（远超硬件 SM 能同时驻留的 Block 上限）。假设硬件总共只能同时驻留 32 个 Block，而 Grid 启动了 1000 个 Block。如果前 32 个 Block 停在跨 Block 屏障上等待另外 968 个 Block，由于 Block 在释放资源前不会退出 SM，剩下 968 个 Block <strong>永远无法被调度上 SM 执行</strong>，系统必然死锁！</li>
+<li>因此，跨所有线程的全局同步在基础 CUDA 模型中必须通过<strong>结束当前核函数（利用 Host/Device 隐式屏障）并启动下一个核函数</strong>来实现。</li>
+</ul>
+</li>
+<li><strong>原子操作性能注意</strong>：Slide 6 提到 <code>atomicAdd</code> 同时支持 Global Memory 和 Shared Memory，但当大量线程竞争同一个地址时，原子操作会在 L2/DRAM 或 Shared Memory Bank 上串行化，必须先在线程块内用 Shared Memory 做树形归约，再由每块 1 个线程对全局内存执行一次 <code>atomicAdd</code>。</li>
+</ol>
+</div></details>
+<hr>
+<h3 id="23-共享地址空间-vs-消息传递二维网格求解器slides-78">2.3 共享地址空间 vs 消息传递二维网格求解器（Slides 7–8）</h3>
+<p>Slides 7–8 通过同一个 2D 红黑/五点模板网格求解器（5-point Stencil Grid Solver）对比了两种并行编程模型的核心工程差异：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">共享地址空间求解器（Slide 7）</th>
+<th style="text-align:left">消息传递求解器（Slide 8）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>数据视图</strong></td>
+<td style="text-align:left">所有线程共享单一全局二维数组 <code>A[n+2][n+2]</code></td>
+<td style="text-align:left">每个进程私有 <code>localA[rows_per_thread+2][N+2]</code>，首尾各多分配 1 行作 <strong>Ghost Rows</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>邻域边界通信</strong></td>
+<td style="text-align:left"><strong>隐式</strong>：读取 <code>A[i±1, j]</code> / <code>A[i, j±1]</code> 时由硬件缓存一致性协议自动拉取远程缓存行</td>
+<td style="text-align:left"><strong>显式</strong>：每轮迭代前用 <code>send</code>/<code>recv</code> 与 <code>tid-1</code>、<code>tid+1</code> 交换长度为 <code>N+2</code> 的边界行</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全局收敛归约</strong></td>
+<td style="text-align:left">本地累加 <code>myDiff</code> $\rightarrow$ 加锁合并到共享 <code>diff</code> $\rightarrow$ <code>barrier</code> 同步</td>
+<td style="text-align:left">非 0 号进程发送 <code>my_diff</code> 给 0 号进程 $\rightarrow$ 0 号进程求和并广播 <code>done</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主要开销与隐患</strong></td>
+<td style="text-align:left">锁竞争、三重 <code>barrier</code> 同步延迟、边界行缓存一致性失效</td>
+<td style="text-align:left">显式消息拷贝与序列化开销、同步 <code>send</code> 顺序不当引发<strong>通信死锁</strong></td>
+</tr>
+</tbody>
+</table></div>
+<details class="problem-details"><summary>真题精解 3：2D 网格求解器（Slides 7–8）三重屏障必要性、消息传递死锁修复与通信计算比推导</summary><div class="details-body"><p><strong>问题 1（Slide 7 经典必考题）：为什么 <code>while (!done)</code> 循环内部需要足足 3 个 <code>barrier</code>？去掉任意一个会发生什么数据竞争？</strong></p>
+<p>我们逐一分析 Slide 7 中的三个 <code>barrier(myBarrier, NUM_PROCESSORS)</code>：</p>
+<ul>
+<li><strong>第 1 个 Barrier（紧跟 <code>diff = 0.f;</code> 之后，计算循环之前）</strong>：
+<ul>
+<li><strong>必要性</strong>：防止某线程 $T_a$ 率先完成本地网格计算并执行 <code>diff += myDiff</code>，而慢线程 $T_b$ 此时才执行到 <code>diff = 0.f;</code>，把 $T_a$ 刚累加进去的 <code>myDiff</code> <strong>直接清零覆盖</strong>！</li>
+</ul>
+</li>
+<li><strong>第 2 个 Barrier（在 <code>unlock(myLock)</code> 之后，<code>if (diff/(n*n) &lt; TOLERANCE)</code> 之前）</strong>：
+<ul>
+<li><strong>必要性</strong>：确保<strong>所有线程</strong>都已经把各自的 <code>myDiff</code> 累加到全局 <code>diff</code> 中，然后才允许任何线程去读取 <code>diff</code> 判断收敛。否则早到的线程读到偏小的部分和，会错误地把 <code>done</code> 设为 <code>true</code> 并提前终止。</li>
+</ul>
+</li>
+<li><strong>第 3 个 Barrier（在 <code>if (...) done = true;</code> 之后，循环末尾）</strong>：
+<ul>
+<li><strong>必要性</strong>：防止快线程判断完 <code>diff</code>（发现未收敛）后立刻进入下一轮迭代并执行 <code>diff = 0.f;</code>，而慢线程此时<strong>尚未执行</strong>本轮的 <code>if (diff/(n*n) &lt; TOLERANCE)</code>！一旦快线程把 <code>diff</code> 清零，慢线程读到 <code>0 &lt; TOLERANCE</code>，就会把 <code>done</code> 误设为 <code>true</code> 导致提前退出，甚至其他线程已进入下一轮而引发永久屏障死锁！</li>
+<li><em>(延伸优化)</em>：若改用局部私有变量或只在主线程更新 <code>diff</code> / 双缓冲 <code>diff[iter % 2]</code>，可减少一次屏障，但在 Slide 7 的单变量 <code>diff</code> 写法下，3 个屏障缺一不可。</li>
+</ul>
+</li>
+</ul>
+<p><strong>问题 2（Slide 7 性能优化分析）：为什么把锁从内层 <code>(i, j)</code> 循环挪到外层累加 <code>myDiff</code>？</strong></p>
+<ul>
+<li>若在内层直接 <code>lock(); diff += abs(...); unlock();</code>，每轮迭代每个线程需加锁 $O(n^2 / P)$ 次，总锁竞争次数高达 $O(n^2)$，所有核彻底串行化在 <code>myLock</code> 缓存行上。</li>
+<li>改为私有局部变量 <code>myDiff</code> 累加后，每轮迭代每个线程仅加锁 <strong>1 次</strong>，总锁竞争次数降至 $O(P)$，同步开销降低 $O(n^2 / P^2)$ 倍。</li>
+</ul>
+<p><strong>问题 3（Slide 8 消息传递死锁诊断与代码 Bug 排查）：</strong></p>
+<ol>
+<li><strong>严重死锁风险（同步 <code>send</code> 场景）</strong>：
+观察 Slide 8 第 238–246 行：所有线程都<strong>先连续调用两次 <code>send</code>（向 <code>tid-1</code> 和 <code>tid+1</code> 发送），再调用两次 <code>recv</code></strong>。
+<ul>
+<li>若底层消息传递库的 <code>send</code> 是<strong>阻塞/同步语义</strong>（例如消息体积 <code>sizeof(float)*(N+2)</code> 超出 MPI 急切协议缓冲区上限，切换为 Rendezvous 握手协议，必须等对方调用 <code>recv</code> 才能返回），则所有线程都会卡死在第一个 <code>send</code> 调用处，没有任何线程能执行到 <code>recv</code>，发生<strong>全系统死锁</strong>！</li>
+<li><strong>修复方案 A（奇偶交错）</strong>：偶数 <code>tid</code> 先 <code>send</code> 后 <code>recv</code>，奇数 <code>tid</code> 先 <code>recv</code> 后 <code>send</code>（先处理与 <code>tid+1</code> 配对，再处理与 <code>tid-1</code> 配对）。</li>
+<li><strong>修复方案 B（非阻塞通信）</strong>：全部改用非阻塞 <code>isend</code> / <code>irecv</code>，随后调用 <code>waitall</code> 等待传输完成。</li>
+</ul>
+</li>
+<li><strong>Slide 8 原代码中的两处经典笔误（考试看代码题常考边界条件）</strong>：
+<ul>
+<li>循环边界 <code>for (int i=1; i&lt;get_num_threads()-1; i++)</code> 漏掉了最后一个线程 <code>tid = get_num_threads()-1</code>！正确应为 <code>i &lt; get_num_threads()</code>。否则最后一个线程的 <code>my_diff</code> 永远不被接收，且它永远等不到 <code>MSG_ID_DONE</code> 而永久挂起。</li>
+<li>大小写/拼写不一致：<code>n+1</code> 应为 <code>N+1</code>，<code>&amp;mydiff</code> 应为 <code>&amp;my_diff</code>，<code>MSD_ID_DONE</code> 应为 <code>MSG_ID_DONE</code>。</li>
+</ul>
+</li>
+</ol>
+<p><strong>问题 4（量化对比）：1D 按行划分 vs 2D 按块划分的通信-计算比推导</strong>
+对于 $N \times N$ 网格与 $P$ 个处理器：</p>
+<ul>
+<li>每个处理器的计算量相同：$W_{\text{proc}} = \frac{N^2}{P}$ 个网格点更新（每点 5 次浮点运算）。</li>
+<li><strong>1D 按行条带划分（Slides 7–8 采用）</strong>：每个处理器分得 $(N/P) \times N$ 子块，需与上下邻居交换 2 条长度为 $N$ 的边界行，单核通信量 $C_{\text{1D}} = 2N$（读 + 写计为常数倍 $O(N)$），通信-计算比为：
+\[\frac{C_{\text{1D}}}{W_{\text{proc}}} = \frac{2N}{N^2 / P} = \frac{2P}{N}\]</li>
+<li><strong>2D $\sqrt{P} \times \sqrt{P}$ 分块划分</strong>：每个处理器分得 $(N/\sqrt{P}) \times (N/\sqrt{P})$ 子块，周长为 $4N/\sqrt{P}$，通信-计算比为：
+\[\frac{C_{\text{2D}}}{W_{\text{proc}}} = \frac{4N / \sqrt{P}}{N^2 / P} = \frac{4\sqrt{P}}{N}\]</li>
+<li><strong>结论</strong>：当 $P > 4$ 时，2D 分块的周长/面积比（Surface-to-Volume Ratio）严格优于 1D 条带划分，通信量降低 $\frac{\sqrt{P}}{2}$ 倍！</li>
+</ul>
+</div></details>
+<hr>
+<h3 id="24-负载均衡动态任务粒度与分布式工作窃取slides-913">2.4 负载均衡、动态任务粒度与分布式工作窃取（Slides 9–13）</h3>
+<figure class="book-figure"><img src="../../assets/images/revision_exam1_s10.png" alt="Slide 10：「半静态」分配示意图——左侧展示粒子模拟中随粒子移动周期性调整的四叉树空间划分，右侧展示自适应网格（Adaptive Mesh）按颜色标识分配给不同处理器的子区域" loading="lazy" /><figcaption>Slide 10：「半静态」分配示意图——左侧展示粒子模拟中随粒子移动周期性调整的四叉树空间划分，右侧展示自适应网格（Adaptive Mesh）按颜色标识分配给不同处理器的子区域</figcaption></figure>
+<p>四种任务分配策略的核心权衡矩阵：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">分配策略</th>
+<th style="text-align:left">适用负载特征</th>
+<th style="text-align:left">运行时同步开销</th>
+<th style="text-align:left">负载均衡能力</th>
+<th style="text-align:left">典型场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>静态分配（Static，Slide 9）</strong></td>
+<td style="text-align:left">任务数量与单任务开销在启动前可精确预知</td>
+<td style="text-align:left">极低（近似为 0）</td>
+<td style="text-align:left">对均匀负载完美；对不均匀负载极差</td>
+<td style="text-align:left">稠密矩阵乘、规则 2D 网格求解器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>半静态分配（Semi-Static，Slide 10）</strong></td>
+<td style="text-align:left">负载空间分布随时间<strong>缓慢演化</strong>，近期可预测未来</td>
+<td style="text-align:left">低（仅在重划分周期触发）</td>
+<td style="text-align:left">良好（间隔期保持静态）</td>
+<td style="text-align:left">N-Body 粒子模拟、流体力学自适应网格</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>集中式动态队列（Dynamic，Slides 11–12）</strong></td>
+<td style="text-align:left">任务耗时或任务数不可预测（如素性检测、光线追踪）</td>
+<td style="text-align:left">中～高（共享计数器/锁竞争随 $P$ 恶化）</td>
+<td style="text-align:left">优（粒度越细越均衡）</td>
+<td style="text-align:left">独立任务池、不规则循环</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分布式工作窃取（Work-Stealing，Slide 13）</strong></td>
+<td style="text-align:left">任务动态生成（分治递归树）且核数较多</td>
+<td style="text-align:left">极低（仅空闲窃取时通信）</td>
+<td style="text-align:left">优，且保留生产者-消费者缓存局部性</td>
+<td style="text-align:left">Cilk、Intel TBB、Rayon、不规则树搜索</td>
+</tr>
+</tbody>
+</table></div>
+<details class="problem-details"><summary>真题精解 4：动态调度粒度折衷数学分析与 Work-Stealing 四大硬件/系统设计问题（Slides 11–13）</summary><div class="details-body"><p><strong>问题 1（Slide 11）：将 <code>lock(counter_lock); i = counter++; unlock(counter_lock);</code> 替换为硬件原子指令 <code>atomic_incr(counter)</code> 有哪些优缺点？</strong></p>
+<ul>
+<li><strong>优点</strong>：消除显式锁的获取/释放开销（至少 2 次原子/写总线事务降为 1 次 <code>lock xadd</code>），且具备<strong>无锁（Lock-Free）</strong>特性，避免了持锁线程被操作系统抢占导致的整机停顿（Lock-Holder Preemption）。</li>
+<li><strong>局限（高频考点）</strong>：<code>atomic_incr</code> <strong>并没有消除硬件层的缓存一致性争用</strong>！当大量核心高频执行 <code>atomic_incr(counter)</code> 时，<code>counter</code> 所在的单一缓存行仍然必须在所有核心的 L1 缓存之间以 <code>M</code> 态剧烈乒乓迁移（Cache-line Ping-Ponging），成为可扩展性瓶颈。因此仍需结合 Slide 12 的粗粒度分块或 Slide 13 的分布式队列。</li>
+</ul>
+<p><strong>问题 2（Slide 12）：增大任务粒度 <code>GRANULARITY = G</code> 背后的定量折衷是什么？</strong>
+设总迭代数为 $N$，处理器数为 $P$，单次进入临界区耗时 $t_{\text{sync}}$，单个元素计算耗时均值 $\bar{t}$、最大耗时 $t_{\max}$：</p>
+<ul>
+<li><strong>同步总开销</strong>：共有 $\lceil N / G \rceil$ 次临界区访问，总串行同步耗时约为 $\frac{N}{G} \cdot t_{\text{sync}}$，与 $G$ 成<strong>反比</strong>（Slide 12 中 $G=10$ 使临界区进入次数减少 10 倍）。</li>
+<li><strong>尾部负载不均衡（Tail Imbalance）</strong>：最后一个领到任务的线程最多可能比其他线程多算 $G$ 个元素，最坏尾部拖尾耗时达 $G \cdot t_{\max}$，与 $G$ 成<strong>正比</strong>。</li>
+<li><strong>最优粒度思想</strong>：若采用静态固定 $G$，需满足 $G \cdot \bar{t} \gg P \cdot t_{\text{sync}}$（避免临界区成为串行瓶颈），同时 $G \cdot t_{\max} \ll \frac{N \bar{t}}{P}$（避免尾部拖尾）。更好的动态方案是 <strong>Guided Self-Scheduling（递减块大小）</strong>：初期分配大块（如剩余任务量的 $\frac{1}{2P}$）摊薄同步开销，末尾逐步缩小至 $G=1$ 精细填平尾差。</li>
+</ul>
+<p><strong>问题 3（Slide 13）：逐一作答分布式工作窃取（Work-Stealing）的四大实现挑战</strong></p>
+<pre><code class="hljs language-text">   本地线程拥有者 (Owner)                    远程空闲窃取者 (Thief)
+   Push / Pop (LIFO 栈底)                   Steal (FIFO 栈顶)
+            |                                       |
+            v                                       v
+   +--------+--------+--------+--------+--------+---+
+   | 新生小任务 |  子任务  |  子任务  |  较大任务 | 最老最大任务 |
+   +--------+--------+--------+--------+--------+---+
+     Bottom (热数据在本地 L1 Cache)           Top (粗粒度子树, 减少后续窃取)
+</code></pre>
+<ol>
+<li><strong>向谁窃取？（Who to steal from?）</strong>
+<ul>
+<li><strong>标准答案</strong>：<strong>随机选择受害者（Randomized Victim Selection）</strong>。</li>
+<li><strong>原因</strong>：维护全局「谁任务最多」的优先队列会重新引入集中式同步瓶颈；Blumofe–Leiserson 定理证明，随机窃取在期望意义下总窃取次数受限于 $O(P \cdot D)$，足以达到接近最优的并行加速比 $T_P = O(W/P + D)$。</li>
+</ul>
+</li>
+<li><strong>每次窃取多少任务？（How much to steal?）</strong>
+<ul>
+<li><strong>递归分治任务树</strong>：从受害者双端队列（Deque）的<strong>顶端（最老的一端）窃取 1 个任务</strong>。因为在深度优先生成的分治树中，最老的任务对应<strong>规模最大的子树</strong>，窃取 1 个即可让窃取者忙很久，极大降低通信频率。</li>
+<li><strong>扁平独立任务袋</strong>：可一次窃取受害者队列中<strong>一半（Half）</strong>的任务，以对数步数快速均衡负载。</li>
+</ul>
+</li>
+<li><strong>如何检测程序终止？（How to detect program termination?）</strong>
+<ul>
+<li>不能仅因为某线程本地队列为空就退出（别的线程可能正在运行且马上会 <code>spawn</code> 出新任务）。</li>
+<li>常用机制：维护全局活跃/非空线程计数器（或环形令牌检测算法），只有当所有 $P$ 个线程同时处于空闲状态且不存在任何正在传输中的任务时，才宣告全局终止。</li>
+</ul>
+</li>
+<li><strong>如何保证本地队列访问极快且维持互斥？（Fast local access + mutual exclusion）</strong>
+<ul>
+<li>采用 <strong>双端队列（Chase–Lev Work-Stealing Deque）</strong>：本地拥有者在 <strong>Bottom 端</strong>以 LIFO 方式压栈/弹栈（既最大化生产者-消费者时间局部性，又在常规非空情形下无需加锁，仅需轻量的内存屏障）；远程窃取者只从 <strong>Top 端</strong>通过原子 <code>CAS</code>（Compare-And-Swap）竞争窃取。拥有者与窃取者仅在队列<strong>仅剩最后 1 个元素</strong>时才会发生竞争并通过 <code>CAS</code> 裁决互斥，从而将常见路径的同步开销降到最低。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<hr>
+<h3 id="25-缓存一致性形式化定义msimesi-状态机与完整轨迹推导slides-1418">2.5 缓存一致性形式化定义、MSI/MESI 状态机与完整轨迹推导（Slides 14–18）</h3>
+<p><strong>切记区分两个核心概念</strong>：</p>
+<ul>
+<li><strong>缓存一致性（Cache Coherence，期中必考）</strong>：针对<strong>单个内存地址 $X$</strong>，定义其所有缓存副本的行为规范（三条件：程序顺序、写传播、写序列化）。核心硬件不变量为 <strong>SWMR（Single-Writer, Multiple-Reader）</strong>。</li>
+<li><strong>内存一致性模型（Memory Consistency，期中后讲授）</strong>：针对<strong>多个不同地址 $X, Y$</strong>，定义读写操作之间跨处理器的可见顺序（如 SC、TSO、Relaxed）。</li>
+</ul>
+<h4>MSI 与 MESI 协议关键差异速览</h4>
+<p>在 MSI（Slide 16）中，如果某个单线程私有数据（无人共享）先被读取再被修改：</p>
+<ul>
+<li><strong>MSI</strong>：<code>LD X</code> 时从 <code>I -&gt; S</code>（发 <code>BusRd</code>）；紧接着 <code>ST X</code> 时，尽管没有其他核持有 <code>X</code>，控制器仍必须从 <code>S -&gt; M</code> 发起一次 <strong><code>BusRdX</code>（或 <code>BusUpgr</code>）总线广播</strong>，浪费总线带宽与延迟。</li>
+<li><strong>MESI 引入 <code>E</code>（Exclusive，独占干净态）</strong>：<code>LD X</code> 时若总线上共享信号线（Shared line）无人拉高，直接进入 <code>E</code> 态；随后 <code>ST X</code> 时可直接<strong>静默升级 <code>E -&gt; M</code>，零总线事务</strong>！</li>
+</ul>
+<details class="problem-details"><summary>真题精解 5：Slide 17（Assignment 2, Problem 3）MSI 执行轨迹逐行推演 + 两大高频考场变式</summary><div class="details-body"><p>下表给出 Slide 17 全部 12 步执行的完整硬件级推演（包括总线事务、监听动作、数据来源以及四个缓存槽位状态；初始内存 <code>X = 0, Y = 0</code>，<code>X</code> 与 <code>Y</code> 位于<strong>不同缓存行</strong>）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">步序</th>
+<th style="text-align:left">处理器指令</th>
+<th style="text-align:left">发起总线事务</th>
+<th style="text-align:left">远端监听动作</th>
+<th style="text-align:left">数据提供方</th>
+<th style="text-align:center">P0: X</th>
+<th style="text-align:center">P0: Y</th>
+<th style="text-align:center">P1: X</th>
+<th style="text-align:center">P1: Y</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">0</td>
+<td style="text-align:left">Initial</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">1</td>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:left">P0 发 <code>BusRd(X)</code></td>
+<td style="text-align:left">无（P1 为 I）</td>
+<td style="text-align:left">主存（0）</td>
+<td style="text-align:center"><strong>S/0</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">2</td>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:left">P1 发 <code>BusRd(X)</code></td>
+<td style="text-align:left">P0 保持 S</td>
+<td style="text-align:left">主存（0）</td>
+<td style="text-align:center">S/0</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>S/0</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">3</td>
+<td style="text-align:left"><code>P0: ST X ← 1</code></td>
+<td style="text-align:left">P0 发 <code>BusRdX(X)</code></td>
+<td style="text-align:left">P1 监听失效：<code>S → I</code></td>
+<td style="text-align:left">—（命中升级）</td>
+<td style="text-align:center"><strong>M/1</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">4</td>
+<td style="text-align:left"><code>P0: ST X ← 2</code></td>
+<td style="text-align:left"><strong>无（写命中 M）</strong></td>
+<td style="text-align:left">无</td>
+<td style="text-align:left">本地写入</td>
+<td style="text-align:center"><strong>M/2</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">5</td>
+<td style="text-align:left"><code>P1: ST X ← 3</code></td>
+<td style="text-align:left">P1 发 <code>BusRdX(X)</code></td>
+<td style="text-align:left">P0 <code>flush(X=2)</code> 并 <code>M → I</code></td>
+<td style="text-align:left">P0 缓存写回</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>M/3</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">6</td>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:left"><strong>无（读命中 M）</strong></td>
+<td style="text-align:left">无</td>
+<td style="text-align:left">本地读取（3）</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>M/3</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">7</td>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:left">P0 发 <code>BusRd(X)</code></td>
+<td style="text-align:left">P1 <code>flush(X=3)</code> 并 <code>M → S</code></td>
+<td style="text-align:left">P1 缓存提供</td>
+<td style="text-align:center"><strong>S/3</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>S/3</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">8</td>
+<td style="text-align:left"><code>P0: ST X ← 4</code></td>
+<td style="text-align:left">P0 发 <code>BusRdX(X)</code></td>
+<td style="text-align:left">P1 监听失效：<code>S → I</code></td>
+<td style="text-align:left">—（命中升级）</td>
+<td style="text-align:center"><strong>M/4</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">9</td>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:left">P1 发 <code>BusRd(X)</code></td>
+<td style="text-align:left">P0 <code>flush(X=4)</code> 并 <code>M → S</code></td>
+<td style="text-align:left">P0 缓存提供</td>
+<td style="text-align:center"><strong>S/4</strong></td>
+<td style="text-align:center">I</td>
+<td style="text-align:center"><strong>S/4</strong></td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">10</td>
+<td style="text-align:left"><code>P0: LD Y</code></td>
+<td style="text-align:left">P0 发 <code>BusRd(Y)</code></td>
+<td style="text-align:left">无（P1 为 I）</td>
+<td style="text-align:left">主存（0）</td>
+<td style="text-align:center">S/4</td>
+<td style="text-align:center"><strong>S/0</strong></td>
+<td style="text-align:center">S/4</td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">11</td>
+<td style="text-align:left"><code>P0: ST Y ← 1</code></td>
+<td style="text-align:left">P0 发 <code>BusRdX(Y)</code></td>
+<td style="text-align:left">无（P1 为 I）</td>
+<td style="text-align:left">—（MSI 必发总线）</td>
+<td style="text-align:center">S/4</td>
+<td style="text-align:center"><strong>M/1</strong></td>
+<td style="text-align:center">S/4</td>
+<td style="text-align:center">I</td>
+</tr>
+<tr>
+<td style="text-align:center">12</td>
+<td style="text-align:left"><code>P1: ST Y ← 2</code></td>
+<td style="text-align:left">P1 发 <code>BusRdX(Y)</code></td>
+<td style="text-align:left">P0 <code>flush(Y=1)</code> 并 <code>M → I</code></td>
+<td style="text-align:left">P0 缓存写回</td>
+<td style="text-align:center">S/4</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:center">S/4</td>
+<td style="text-align:center"><strong>M/2</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>高频考场变式 A：如果把协议从 MSI 换成 MESI，哪些步骤会发生变化？</strong></p>
+<ul>
+<li><strong>第 1 步 <code>P0: LD X</code></strong>：由于总线上无人共享 <code>X</code>，P0 直接进入 <strong><code>E/0</code></strong>（而非 <code>S/0</code>）。</li>
+<li><strong>第 2 步 <code>P1: LD X</code></strong>：P0 监听到 <code>BusRd(X)</code>，将自身从 <code>E/0</code> 降级为 <strong><code>S/0</code></strong> 并拉高共享信号线，P1 进入 <strong><code>S/0</code></strong>。</li>
+<li><strong>第 10 步 <code>P0: LD Y</code></strong>：无人共享 <code>Y</code>，P0 直接进入 <strong><code>E/0</code></strong>！</li>
+<li><strong>第 11 步 <code>P0: ST Y ← 1</code></strong>：P0 从 <code>E/0</code> <strong>静默升级到 <code>M/1</code>，完全不发 <code>BusRdX(Y)</code></strong>（节省 1 次总线事务！这是 MESI 相对 MSI 最典型的得分点）。</li>
+</ul>
+<p><strong>高频考场变式 B：如果 <code>X</code> 和 <code>Y</code> 恰好落在同一个缓存行内（伪共享），第 10–12 步会发生什么？</strong></p>
+<ul>
+<li>第 9 步结束时，P0 和 P1 都已经以 <code>S</code> 态缓存了包含 <code>(X=4, Y=0)</code> 的整条缓存行！</li>
+<li><strong>第 10 步 <code>P0: LD Y</code></strong>：<strong>直接读命中（Hit）</strong>，零总线事务！</li>
+<li><strong>第 11 步 <code>P0: ST Y ← 1</code></strong>：P0 发 <code>BusRdX</code>，导致 <strong>P1 缓存中的 <code>X</code> 也被连带失效为 <code>I</code></strong>（伪共享危害：P0 只改了 <code>Y</code>，却把 P1 正在用的 <code>X</code> 踢出了缓存！）。</li>
+<li><strong>第 12 步 <code>P1: ST Y ← 2</code></strong>：P1 发 <code>BusRdX</code>，P0 <code>flush(X=4, Y=1)</code> 并整体失效为 <code>I</code>，P1 拿到整行变为 <code>M/(X=4, Y=2)</code>。</li>
+</ul>
+<p><strong>考场易错点自查</strong>：</p>
+<ul>
+<li>第 5 步和第 12 步中，<code>ST</code> 指令写的是整个缓存行中的某一个字（word），因此在 MSI 中执行 <code>BusRdX</code> 仍必须让原拥有者 <code>flush</code> 整条缓存行，否则该行内其余未改写的字节会丢失！</li>
+<li>在写回缓存（Write-Back Cache）中，第 7 步 <code>P1</code> 收到 <code>BusRd</code> 触发 <code>flush</code> 后，数据同时更新主存（或直接缓存到缓存传输并写回主存），从而使两者均可安全进入干净的 <code>S</code> 态。</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>真题精解 6：多级缓存包容性（Inclusion Property，Slide 18）的硬件约束与替换/升级陷阱</summary><div class="details-body"><p><strong>核心考点</strong>：为什么仅靠「L2 缓存容量大于 L1」并<strong>不能自动保证</strong>包容性（$\text{L1} \subseteq \text{L2}$）？硬件设计必须额外强制哪三条规则？</p>
+<ol>
+<li><strong>L2 替换时的反向失效（Back-Invalidation）</strong>：
+<ul>
+<li>假设 L1 和 L2 都采用 LRU 替换策略。某缓存行在 L1 中被频繁命中（L1 中很「热」），由于 L1 命中不会访问 L2，L2 认为该行长期未被访问（在 L2 中最「冷」），从而将其从 L2 驱逐！</li>
+<li>一旦该行被 L2 驱逐但仍留在 L1 中，包容性就被破坏，后续 L2 监听总线时会彻底漏掉针对该行的失效请求！</li>
+<li><strong>硬件强制规则 1</strong>：当 L2 驱逐某缓存行时，必须向 L1 发送 <strong>Back-Invalidation</strong>，将其从 L1 同步驱逐（若 L1 中为脏，还需先将脏数据写回 L2）。</li>
+</ul>
+</li>
+<li><strong>拥有态包容（Ownership / Modified Inclusion，Slide 18 第二条）</strong>：
+<ul>
+<li>如果某缓存行在 L1 和 L2 中都处于 <code>S</code> 态，随后 CPU 写入该行，L1 升级为 <code>M</code> 态。若 L2 不知情（仍以为自己是 <code>S</code> 态），当总线上出现另一核的 <code>BusRd</code> 时，L2 看到自己是 <code>S</code> 态就会直接忽略，导致新读者从主存读到<strong>过期的旧数据</strong>！</li>
+<li><strong>硬件强制规则 2</strong>：L1 若采用 Write-Back，在从 <code>S -&gt; M</code> 升级时必须通知 L2 将该行同步标记为 <code>M</code>（或拥有位 <code>Modified-in-L1</code>），确保 <code>L1 为 M ⇒ L2 必为 M</code>。这样 L2 监听总线时，无需打断 L1 流水线查询标签阵列，就能立刻知道是否需要向 L1 索取最新脏数据并 <code>flush</code> 到总线。</li>
+</ul>
+</li>
+<li><strong>非包容性（Non-Inclusive / Exclusive）缓存的代价</strong>：
+<ul>
+<li>如果系统放弃包容性（如部分 AMD 处理器采用 Exclusive L2/L3 换取更大有效总容量），则必须额外维护独立的监听过滤器（Snoop Filter）或同时对 L1 广播监听请求，消耗 L1 标签端口带宽。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<hr>
+<h3 id="26-人为通信伪共享与缓存行大小的影响slides-1920">2.6 人为通信、伪共享与缓存行大小的影响（Slides 19–20）</h3>
+<figure class="book-figure"><img src="../../assets/images/revision_exam1_s20.png" alt="Slide 20：1 MB 缓存仿真中缓存行大小（8、16、32、64、128、256 字节）对四类典型并行应用（Barnes-Hut、Radiosity、Ocean Sim、Radix Sort）未命中率及五类未命中占比的影响" loading="lazy" /><figcaption>Slide 20：1 MB 缓存仿真中缓存行大小（8、16、32、64、128、256 字节）对四类典型并行应用（Barnes-Hut、Radiosity、Ocean Sim、Radix Sort）未命中率及五类未命中占比的影响</figcaption></figure>
+<p>并行程序缓存未命中的完整分类（<strong>4C + 细化</strong>）：</p>
+<ol>
+<li><strong>Cold（冷启动/强制未命中）</strong>：首次访问某缓存行，增大缓存行通常因空间预取而<strong>降低</strong>。</li>
+<li><strong>Capacity / Conflict（容量/冲突未命中）</strong>：工作集超过缓存容量或组相联映射冲突。</li>
+<li><strong>Coherence / Communication（一致性未命中）</strong>，细分为：
+<ul>
+<li><strong>True Sharing（真共享）</strong>：核 A 写了字 $x$，随后核 B 读取/写入<strong>同一个字 $x$</strong>（属于<strong>固有通信</strong>）。</li>
+<li><strong>False Sharing（伪共享）</strong>：核 A 写了字 $x$，核 B 读写<strong>同一缓存行内的另一个字 $y$</strong>（属于<strong>人为通信</strong>）。</li>
+<li><strong>Upgrade（升级未命中）</strong>：本地已有 <code>S</code> 态数据，但需要写入而发起 <code>S -&gt; M</code> 升级事务。</li>
+</ul>
+</li>
+</ol>
+<details class="problem-details"><summary>真题精解 7：Slide 20 四大应用缓存行大小曲线深度诊断（考试看图解释高频题）</summary><div class="details-body"><p><strong>题目背景</strong>：观察 Slide 20 中缓存行大小从 <code>8 B</code> 增大到 <code>256 B</code> 时四个应用的未命中率变化，解释为什么不同应用呈现出截然不同的趋势，尤其解释 <strong>Ocean Sim</strong> 与 <strong>Radix Sort</strong> 的巨大差异。</p>
+<p><strong>逐一诊断</strong>：</p>
+<ol>
+<li><strong>Ocean Sim（单调下降：约 $2.5\% \to 0.5\%$）</strong>
+<ul>
+<li><strong>访问模式</strong>：规则 2D 网格有限差分求解器，按块划分后每个线程按行连续扫描网格，具有极强的<strong>空间局部性</strong>，且不同线程的数据块边界极少与同一缓存行重叠。</li>
+<li><strong>趋势解释</strong>：缓存行每翻一倍，一次未命中就能多预取一倍的有用相邻网格点，因此 <strong>Cold、Capacity/Conflict 与 True Sharing 未命中率全部显著下降</strong>，几乎不存在 False Sharing。</li>
+</ul>
+</li>
+<li><strong>Radix Sort（典型的剧烈 U 形曲线：$10.2\% \to 2.1\% \to 5.0\%$）</strong>
+<ul>
+<li><strong>前半段（<code>8 B -&gt; 64 B</code>）</strong>：未命中率从 $>10\%$ 骤降至 $\sim 2.1\%$。此时每个线程顺序扫描输入数组并更新直方图，增大缓存行利用了输入数组的空间局部性，大幅削减了 Cold 与 True Sharing 未命中。</li>
+<li><strong>后半段（<code>64 B -&gt; 256 B</code>）</strong>：未命中率剧烈反弹至 $\sim 5\%$，且图中几乎全部增量都来自浅灰色的 <strong>False Sharing（伪共享）</strong>！</li>
+<li><strong>硬件根因</strong>：在基数排序的直方图统计或全局分散写回（scatter）阶段，多个处理器并发写入各自归属的计数桶或目标数组相邻区域。当缓存行大到 <code>128 B</code> / <code>256 B</code> 时，多个处理器互不相干的写目标被迫挤入同一条大缓存行中，导致剧烈的一致性乒乓失效。</li>
+</ul>
+</li>
+<li><strong>Barnes-Hut 与 Radiosity（低总未命中率 $<0.25\%$，平缓 U 形）</strong>
+<ul>
+<li>两者工作集大部分能装入 1 MB 缓存。在 Radiosity 中，随着缓存行从 <code>8 B</code> 增至 <code>256 B</code>，True Sharing 稳步下降，但 False Sharing 稳步上升，两者在 <code>64 B–128 B</code> 附近相互抵消达到极小值。</li>
+</ul>
+</li>
+</ol>
+<p><strong>工程优化对策（如果题目问如何消除 Radix Sort 在大缓存行下的性能退化）</strong>：</p>
+<ol>
+<li><strong>数据结构填充对齐（Padding）</strong>：为每个线程的局部计数器/直方图数组按缓存行大小对齐（例如 <code>alignas(64)</code> 或尾部补齐填充字节），确保不同线程写入的变量落在不同缓存行。</li>
+<li><strong>调整并行分配与布局</strong>：避免多线程交错写入相邻元素；先在线程私有缓冲区聚合写操作，再按缓存行边界对齐批量写出。</li>
+</ol>
+<p><strong>考场易错点自查</strong>：</p>
+<ul>
+<li>切勿以为「增大缓存行一定降低未命中率」——必须明确指出存在<strong>空间局部性收益</strong>与<strong>伪共享 + 带宽浪费代价</strong>的权衡，这也是现代 CPU 普遍停留在 <strong>64 字节</strong>缓存行的根本原因。</li>
+</ul>
+</div></details>
+<hr>
+<h3 id="27-基于目录的可扩展缓存一致性消息路径与存储开销slides-2124">2.7 基于目录的可扩展缓存一致性、消息路径与存储开销（Slides 21–24）</h3>
+<figure class="book-figure"><img src="../../assets/images/revision_exam1_s23.png" alt="Slide 23：基于目录协议的写未命中（示例 3）点对点消息流——处理器 P0 写入驻留于 P1 和 P2 缓存中的干净缓存行，经历 4 步请求与失效确认后方可执行写入" loading="lazy" /><figcaption>Slide 23：基于目录协议的写未命中（示例 3）点对点消息流——处理器 P0 写入驻留于 P1 和 P2 缓存中的干净缓存行，经历 4 步请求与失效确认后方可执行写入</figcaption></figure>
+<p>当核数扩展到数十乃至数百核时，监听协议的共享总线会在两个维度撞墙：</p>
+<ol>
+<li><strong>总线带宽墙</strong>：每次未命中都必须向所有 $P$ 个核广播，总监听流量以 $O(P)$ 随总请求率成平方级恶化，且每个核的 L2 标签阵列必须每秒处理所有其他核发来的监听查询。</li>
+<li><strong>物理互连延迟</strong>：全局有序原子总线无法在大型片上网络（2D Mesh）或多路 NUMA 节点间维持高主频。</li>
+</ol>
+<p>目录协议（Directory-Based Coherence）通过<strong>按物理地址静态映射主节点（Home Node）</strong>，把全网广播降为<strong>仅发给实际共享者的点对点单播消息（$O(k)$，通常 $k \ll P$）</strong>，以稍高的单次访问关键路径跳数（3-Hop / 4-Hop）换取了近乎线性的系统可扩展性。</p>
+<details class="problem-details"><summary>真题精解 8：Slide 23 写未命中消息流正确性证明 &amp; Slide 24 全位向量目录存储开销推导与四大优化权衡</summary><div class="details-body"><p><strong>问题 1（Slide 23 核心机制题）：在步骤 2 中，P0 已经收到了主目录发来的 <code>data</code> 和 <code>sharer ids</code>，为什么 P0 不能立刻执行写操作，而必须等到步骤 4a（P2 的 ack）和步骤 4b（P1 的 ack）全部返回后才能写入？</strong></p>
+<ul>
+<li><strong>反证法（违背一致性条件 3 写序列化 &amp; SWMR 不变量）</strong>：
+假设 P0 在步骤 2 收到数据后立刻把 <code>X</code> 改写为新值 <code>V_new</code>，此时发往 P1 和 P2 的失效消息仍在互连网络中传输尚未送达。
+<ul>
+<li>若此时有第三方 P3（或 P0 自己通过其他信号通知 P1）在 P1 收到失效消息之前，P1 依然持有状态为 <code>S</code> 的旧副本 <code>V_old</code>。结果出现<strong>同一逻辑时刻既有写者 P0（<code>V_new</code>）又有读者 P1（<code>V_old</code>）</strong>，违背 SWMR；如果另一核观测到新值后触发 P1 读，P1 却读到旧值，直接破坏写序列化与因果可见性！</li>
+</ul>
+</li>
+<li><strong>延迟优化变体（考试常问：如何减少 Slide 23 的跳数？）</strong>：
+<ul>
+<li>Slide 23 展示的是 <strong>4-Hop 协议</strong>（Requester-Initiated Invalidations）：<code>P0 → Home → P0 → {P1, P2} → P0</code>。</li>
+<li>若改为 <strong>3-Hop 协议</strong>（Home-Initiated Invalidations）：主目录在收到步骤 1 的 <code>write miss</code> 后，<strong>并行</strong>向 <code>P0</code> 发送 <code>data + sharer count (2)</code>，同时直接向 <code>P1</code>、<code>P2</code> 发送 <code>invalidate</code>；<code>P1</code> 和 <code>P2</code> 直接把 <code>ack</code> 发给 <code>P0</code>。这样消除了 <code>Home → P0 → {P1, P2}</code> 的串行转发，关键路径从 <strong>4 跳缩短为 3 跳</strong>！</li>
+</ul>
+</li>
+</ul>
+<p><strong>问题 2（Slide 24 定量计算）：推导全位向量（Full-Bit Vector）目录的存储开销占比，并代入典型数值检验。</strong>
+设系统有 $P$ 个处理器，总主存容量对应 $M$ 条缓存行，每条缓存行大小为 $L$ 字节（即 $8L$ 比特）：</p>
+<ul>
+<li>每条目录表项需要 $P$ 个存在位（presence bits） + $1$ 个脏位（dirty bit）$= P + 1$ 比特。</li>
+<li>全部主存总比特数 $= M \times 8L$；全部目录总比特数 $= M \times (P + 1)$。</li>
+<li><strong>目录存储开销占主存容量的比例为</strong>：
+\[\text{Directory Overhead} = \frac{M \cdot (P + 1)}{M \cdot 8L} = \frac{P + 1}{8L}\]</li>
+<li><strong>代入典型考题数值（$L = 64\text{ B} \Rightarrow 8L = 512\text{ bits}$）</strong>：
+<ul>
+<li>当 $P = 16$：开销 $= \frac{17}{512} \approx 3.3\%$（完全可接受）。</li>
+<li>当 $P = 64$：开销 $= \frac{65}{512} \approx 12.7\%$（开始显著）。</li>
+<li>当 $P = 1024$：开销 $= \frac{1025}{512} \approx 200.2\%$（<strong>目录本身竟然比主内存还大 2 倍！</strong>绝对不可扩展）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>问题 3（直接作答 Slide 24 幻灯片上的原题）：「增大缓存行大小（减小 $M$ 项）以降低目录开销，会带来哪些可能的问题？（结合上一讲的图表作答）」</strong></p>
+<ul>
+<li>从公式 $\frac{P+1}{8L}$ 看，把缓存行 $L$ 从 64B 增大到 256B 确实能让目录总项数 $M$ 缩小为 $1/4$，存储开销降至 $1/4$。</li>
+<li><strong>但结合 Slide 20 的实验图表，这会引入三大严重负面后果</strong>：
+<ol>
+<li><strong>伪共享（False Sharing）灾难性恶化</strong>：如 Slide 20 中的 <strong>Radix Sort</strong>，缓存行增至 128B/256B 时伪共享未命中率暴涨，反而大幅推高目录失效流量和执行时间。</li>
+<li><strong>互连带宽浪费（Over-fetching 人为通信）</strong>：对于空间局部性较差的不规则访存应用，每次未命中都必须跨片上网络传输 256B 数据，其中绝大多数是无用字节，挤占互连带宽。</li>
+<li><strong>有效缓存槽位数减少</strong>：在总缓存容量固定（如 1 MB）时，行变宽导致缓存总行数变为 $1/4$，可能恶化不规则应用的冲突/容量未命中。</li>
+</ol>
+</li>
+</ul>
+<p><strong>问题 4（Slide 24 其余三种优化方案的机制与折衷总结）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">优化方案</th>
+<th style="text-align:center">压缩目标</th>
+<th style="text-align:left">核心原理</th>
+<th style="text-align:left">代价 / 处理溢出的机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>层级化节点分组（Hierarchical）</strong></td>
+<td style="text-align:center">减小 $P \to P/g$</td>
+<td style="text-align:left">每 $g$ 个核组成一个节点（片内/插槽内用监听协议），目录只按节点记 1 个存在位</td>
+<td style="text-align:left">节点内恢复广播监听，且跨节点失效后需在节点内二次监听</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>有限指针方案（Limited Pointer）</strong></td>
+<td style="text-align:center">减小 $P \to i\log_2 P$</td>
+<td style="text-align:left">统计表明绝大多数缓存行同时仅有极少数共享者，每项只存 $i$ 个共享者 ID（各 $\log_2 P$ 位）</td>
+<td style="text-align:left">当共享者数 $> i$ 时触发溢出：$\text{Dir}_i\text{B}$ 退化为写时全网广播；$\text{Dir}_i\text{NB}$ 强制失效踢出一名已有共享者</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>稀疏目录（Sparse Directory）</strong></td>
+<td style="text-align:center">减小 $M \to O(P \cdot C/L)$</td>
+<td style="text-align:left">绝大多数主存行当前并不在<strong>任何</strong>核的缓存中；将目录做成类似 Cache 的组相联表，仅记录当前被缓存的行</td>
+<td style="text-align:left">目录项发生容量/冲突替换时，必须向被替换表项的所有共享者发送<strong>提前失效（Back-Invalidation）</strong></td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<hr>
+<h2 id="3-考前综合压轴模拟自测跨章节综合诊断">3. 考前综合压轴模拟自测（跨章节综合诊断）</h2>
+<p>以下两道模拟题仿照 CMU 15-418 历年期中压轴大题风格，综合考查 <strong>Roofline + 缓存行伪共享</strong> 与 <strong>GPU SM Occupancy + Work-Span 调度界</strong>，建议先独立演算再展开解析核对。</p>
+<details class="problem-details"><summary>压轴自测 1：Roofline 瓶颈判定、Work–Span 边界与多线程直方图伪共享计算</summary><div class="details-body"><p><strong>题目</strong>：
+一台 8 核共享内存处理器，每核支持单精度 AVX2 向量 FMA（8-wide，每周期执行 1 条 FMA = 16 FLOPs/cycle），主频 $2.0\text{ GHz}$，共享主存峰值带宽 $B_{\text{peak}} = 64\text{ GB/s}$，L1/L2 缓存行大小为 $64\text{ B}$。</p>
+<ol>
+<li>计算该处理器的单精度峰值算力 $P_{\text{peak}}$（GFLOP/s）与 Roofline 拐点算术强度 $\text{AI}^*$（FLOPs/Byte）。</li>
+<li>某并行程序对长度为 $N = 10^8$ 的 <code>float</code> 数组每个元素执行 4 次浮点运算并写回另一个 <code>float</code> 数组（<code>Y[i] = a*X[i]*X[i] + b*X[i] + c</code>，使用 2 次 FMA），假设无缓存复用（需读 <code>X</code> 并写回 <code>Y</code>；考虑写分配 Write-Allocate）。求其算术强度与 Roofline 理论最高性能，并判断属于算力受限还是带宽受限。</li>
+<li>另一段 8 线程并行统计代码定义了 <code>int count[8];</code>，线程 <code>tid</code> 反复执行 <code>count[tid]++</code>。从缓存一致性（MESI）和硬件性能角度解释为何 8 线程比单线程还慢，并给出精确修改方案。</li>
+</ol>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>峰值算力与 Roofline 拐点</strong>：</p>
+<ul>
+<li>单核峰值算力 $= 16\text{ FLOPs/cycle} \times 2.0\text{ GHz} = 32\text{ GFLOP/s}$。</li>
+<li>8 核总峰值算力：
+\[P_{\text{peak}} = 8 \times 32 = 256\text{ GFLOP/s}\]</li>
+<li>Roofline 拐点算术强度：
+\[\text{AI}^* = \frac{P_{\text{peak}}}{B_{\text{peak}}} = \frac{256\text{ GFLOP/s}}{64\text{ GB/s}} = 4\text{ FLOPs/Byte}\]</li>
+</ul>
+</li>
+<li>
+<p><strong>算术强度与性能上限</strong>：</p>
+<ul>
+<li>每个数组元素执行 4 FLOPs（2 次乘加）。</li>
+<li>访存字节数：读取 <code>X[i]</code>（4B） + 写分配加载 <code>Y[i]</code> 所在缓存行（4B） + 脏缓存行写回 <code>Y[i]</code>（4B）$= 12\text{ Bytes/element}$（若使用非临时流存储 <code>movntps</code> 绕过写分配，则为 $8\text{ Bytes/element}$）。</li>
+<li>常规写分配下的算术强度：
+\[\text{AI} = \frac{4\text{ FLOPs}}{12\text{ Bytes}} = \frac{1}{3}\text{ FLOP/Byte} \ll \text{AI}^* = 4\text{ FLOPs/Byte}\]</li>
+<li>结论：<strong>严重内存带宽受限（Memory-Bandwidth Bound）</strong>。理论最高性能仅为：
+\[P_{\text{att}} = \text{AI} \times B_{\text{peak}} = \frac{1}{3} \times 64 \approx 21.33\text{ GFLOP/s}\]
+（仅利用了 $21.33 / 256 \approx 8.3\%$ 的峰值算力；即使开启 SIMD 向量化也无法突破该带宽上限，必须通过算子融合提升算术强度。）</li>
+</ul>
+</li>
+<li>
+<p><strong>伪共享诊断与修复</strong>：</p>
+<ul>
+<li><code>int count[8]</code> 总大小仅 $8 \times 4 = 32\text{ Bytes} < 64\text{ B}$，全部 8 个线程的计数器落在<strong>同一条缓存行</strong>内！</li>
+<li>每次任一线程执行 <code>count[tid]++</code> 都必须通过总线发起 <code>BusRdX</code>，强行将其他 7 个核的缓存行失效为 <code>I</code> 并触发当前拥有者 <code>flush</code>。8 核之间发生剧烈的缓存行乒乓迁移，每次自增延迟从 1 周期 L1 命中退化为数十上百周期的跨核一致性传输，反而远慢于单核本地执行。</li>
+<li><strong>修复方案</strong>：方案 A（推荐）：每个线程先在栈上/寄存器局部变量 <code>int local_count = 0</code> 中累加，循环结束后只写回一次 <code>count[tid] = local_count</code>；方案 B：用 <code>struct alignas(64) PaddedInt { int val; char pad[60]; } count[8];</code> 将每个元素隔离到独立缓存行。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>压轴自测 2：GPU SM 占用率（Occupancy）四重资源瓶颈量化计算</summary><div class="details-body"><p><strong>题目</strong>：
+某 GPU 的单个 SM 具有以下硬件规格：</p>
+<ul>
+<li>最多同时驻留线程块数：$B_{\max} = 16$；</li>
+<li>最多同时驻留线程数：$T_{\max} = 2048$（即最多 64 个 Warp，Warp 大小为 32）；</li>
+<li>寄存器文件总量：$R_{\text{SM}} = 65536$ 个 32 位寄存器；</li>
+<li>共享内存总量：$S_{\text{SM}} = 64\text{ KB}$。</li>
+</ul>
+<p>现启动一个 CUDA 核函数，每个 Thread Block 包含 <code>256</code> 个线程，每个线程编译后消耗 <code>40</code> 个寄存器，每个 Thread Block 申请 <code>12 KB</code> 共享内存。</p>
+<ol>
+<li>计算该 SM 最多能同时驻留多少个 Thread Block 与多少个 Warp？当前的 SM Occupancy 是多少？</li>
+<li>指出限制 Occupancy 的<strong>决定性瓶颈资源</strong>是哪一项？如果通过优化核函数将每线程寄存器数从 <code>40</code> 降到 <code>32</code>，Occupancy 会提升到多少？此时新的瓶颈又是什么？</li>
+</ol>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>逐项计算四重硬件上限</strong>：</p>
+<ul>
+<li>单 Block 线程数 $T_b = 256$（即 $256 / 32 = 8$ 个 Warp）。</li>
+<li><strong>受最大 Block 数限制</strong>：$B_1 = 16$ 个 Block。</li>
+<li><strong>受最大线程数限制</strong>：$B_2 = \lfloor 2048 / 256 \rfloor = 8$ 个 Block。</li>
+<li><strong>受寄存器总量限制</strong>：单 Block 需寄存器 $R_b = 256 \times 40 = 10240$ 个，故：
+\[B_3 = \left\lfloor \frac{65536}{10240} \right\rfloor = 6 \text{ 个 Block}\]</li>
+<li><strong>受共享内存总量限制</strong>：单 Block 需共享内存 $S_b = 12\text{ KB}$，故：
+\[B_4 = \left\lfloor \frac{64}{12} \right\rfloor = 5 \text{ 个 Block}\]</li>
+<li><strong>取四者最小值</strong>：
+\[\text{Active Blocks/SM} = \min(16,\, 8,\, 6,\, 5) = 5 \text{ 个 Block}\]</li>
+<li>活跃线程数 $= 5 \times 256 = 1280$ 线程（$= 40$ 个活跃 Warp）。</li>
+<li><strong>SM Occupancy</strong>：
+\[\text{Occupancy} = \frac{40\text{ Warps}}{64\text{ Warps}} = \frac{1280}{2048} = 62.5\%\]</li>
+</ul>
+</li>
+<li>
+<p><strong>瓶颈识别与优化分析（典型考场陷阱题！）</strong>：</p>
+<ul>
+<li><strong>当前决定性瓶颈</strong>：是<strong>共享内存（Shared Memory）</strong>（仅允许 5 个 Block），而不是寄存器（允许 6 个 Block）！</li>
+<li><strong>将寄存器从 40 降到 32 的后果</strong>：寄存器上限从 $B_3 = 6$ 提高到 $\lfloor 65536 / (256 \times 32) \rfloor = 8$ 个 Block，但因为共享内存上限仍然卡在 $B_4 = 5$，最终 $\min(16, 8, 8, 5) = 5$，<strong>SM Occupancy 纹丝不动，依然是 $62.5\%$！</strong></li>
+<li><strong>真正有效的优化</strong>：必须先将单 Block 共享内存用量从 <code>12 KB</code> 压缩至 $\le 10.6\text{ KB}$（如 <code>8 KB</code>，使 $B_4 = 8$），才能解除共享内存瓶颈，让活跃块数随寄存器优化同步跃升至 6 块（$75\%$）乃至 8 块（$100\%$）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../23_dl_model_pipeline/"><span class="pager-dir">← 上一节 (Lec 23)</span><span class="pager-title">L23 模型并行与流水线并行</span></a>
+        <div></div>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-期中核心知识全景图谱lectures-0112-跨层串联">1. 期中核心知识全景图谱（Lectures 01–12 跨层串联）</a></li><li class="toc-h3"><a href="#期中高频定量公式与硬件判据速查表">期中高频定量公式与硬件判据速查表</a></li><li class="toc-h2"><a href="#2-专题精讲与真题逐题详解覆盖-slides-224-全部考点">2. 专题精讲与真题逐题详解（覆盖 Slides 2–24 全部考点）</a></li><li class="toc-h3"><a href="#21-ispc-simd-执行模型交错式-vs-分块式slides-23">2.1 ISPC SIMD 执行模型：交错式 vs 分块式（Slides 2–3）</a></li><li class="toc-h3"><a href="#22-cuda-线程层次同步原语与-gpu-sm-资源瓶颈slides-46">2.2 CUDA 线程层次、同步原语与 GPU SM 资源瓶颈（Slides 4–6）</a></li><li class="toc-h3"><a href="#23-共享地址空间-vs-消息传递二维网格求解器slides-78">2.3 共享地址空间 vs 消息传递二维网格求解器（Slides 7–8）</a></li><li class="toc-h3"><a href="#24-负载均衡动态任务粒度与分布式工作窃取slides-913">2.4 负载均衡、动态任务粒度与分布式工作窃取（Slides 9–13）</a></li><li class="toc-h3"><a href="#25-缓存一致性形式化定义msimesi-状态机与完整轨迹推导slides-1418">2.5 缓存一致性形式化定义、MSI/MESI 状态机与完整轨迹推导（Slides 14–18）</a></li><li class="toc-h3"><a href="#26-人为通信伪共享与缓存行大小的影响slides-1920">2.6 人为通信、伪共享与缓存行大小的影响（Slides 19–20）</a></li><li class="toc-h3"><a href="#27-基于目录的可扩展缓存一致性消息路径与存储开销slides-2124">2.7 基于目录的可扩展缓存一致性、消息路径与存储开销（Slides 21–24）</a></li><li class="toc-h2"><a href="#3-考前综合压轴模拟自测跨章节综合诊断">3. 考前综合压轴模拟自测（跨章节综合诊断）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

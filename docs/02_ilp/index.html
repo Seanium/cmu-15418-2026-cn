@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 02：指令级并行（ILP）、超标量与乱序执行微架构 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="流水线冒险、动态调度（Tomasulo/ROB）、寄存器重命名与分支预测极限" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/02_ilp/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link active" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 02 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 02：指令级并行（ILP）、超标量与乱序执行微架构</h1>
+        <p class="chapter-subtitle">流水线冒险、动态调度（Tomasulo/ROB）、寄存器重命名与分支预测极限</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/02_ilp/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲系统剖析现代通用处理器（CPU）如何在保持<strong>顺序执行语义假象</strong>的前提下，依靠硬件动态挖掘<strong>指令级并行（Instruction-Level Parallelism, ILP）</strong>来加速单线程串行程序。课程以 ARM 平台的多项式求值循环为贯穿案例，依次递进地展开顺序模型、流水线（Pipelining）、数据冒险与前递（Forwarding）、控制冒险与分支投机（Speculation）、数据流模型（Dataflow）、超标量乱序执行微架构（Superscalar Out-of-Order Execution，含寄存器重命名、Tomasulo 动态调度与重排序缓冲区 ROB）、结构冒险（Structural Hazards）以及 ILP 扩展瓶颈（$O(W^2)$ 调度复杂度与功耗墙），最终阐明产业界转向多核（Multicore）体系结构的深层必然性。</p>
+<hr>
+<h2 id="一处理器形态分化与硬件并行哲学slides-114">一、处理器形态分化与硬件并行哲学（Slides 1–14）</h2>
+<h3 id="11-为何存在如此多类型的处理器slides-24">1.1 为何存在如此多类型的处理器？（Slides 2–4）</h3>
+<p>现代计算系统中并存着 CPU、GPU、FPGA 以及面向深度神经网络（DNN）、数字信号处理（DSP）、可编程网络交换等领域的各类专用处理器。之所以产生如此显著的架构分化，根本原因在于<strong>不同处理器针对截然不同的程序工作负载而设计</strong>：</p>
+<ul>
+<li><strong>CPU（中央处理器）</strong>：面向“串行（Sequential）”代码——即单线程或少量线程，控制流复杂、分支密集、需要极低的单线程执行延迟。</li>
+<li><strong>GPU（图形处理器 / 通用并行计算处理器）</strong>：面向具有海量独立计算任务的程序，即所谓“天然并行（Embarrassingly Parallel）”或大规模数据并行负载。</li>
+<li><strong>其他专用加速器</strong>：面向深度神经网络（DNN）、数字信号处理（DSP）、网络包处理等具有高度规则计算模式的领域。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/02_ilp_s02.png" alt="Slide 2：多类处理器概览——CPU（Intel Core i7）、GPU、FPGA（Intel Stratix 10）与网络/专用交换机芯片等硬件形态对比，引出“为何存在如此多处理器架构及其本质差异”的核心问题" loading="lazy" /><figcaption>Slide 2：多类处理器概览——CPU（Intel Core i7）、GPU、FPGA（Intel Stratix 10）与网络/专用交换机芯片等硬件形态对比，引出“为何存在如此多处理器架构及其本质差异”的核心问题</figcaption></figure>
+<p>回顾第 1 讲的核心观察：历史上依靠提高主频、加深流水线与挖掘 ILP 来驱动单核性能持续增长的技术路线已经触顶（tapped out）。本讲的核心任务正是从微架构底层回答：<strong>CPU 是如何挖掘 ILP 的？以及这条路线为何最终耗尽了扩展空间？</strong></p>
+<h3 id="12-并行贯穿体系结构并行在哪里由谁寻找slides-57">1.2 并行贯穿体系结构：并行在哪里？由谁寻找？（Slides 5–7）</h3>
+<p>加速程序的核心归根结底在于<strong>并行（Parallelism）</strong>，其基本三步范式为：</p>
+<ol>
+<li><strong>发现彼此独立的工作（Find independent work）</strong>；</li>
+<li><strong>并行执行这些独立工作（Execute it in parallel）</strong>；</li>
+<li><strong>收获性能收益（Profit）</strong>。</li>
+</ol>
+<p>围绕这一范式，不同处理器在两个根本架构问题上采取了截然相反的设计哲学：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">核心架构问题</th>
+<th style="text-align:left">CPU 设计哲学</th>
+<th style="text-align:left">GPU 设计哲学</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>并行在哪里？（Where is the parallelism?）</strong></td>
+<td style="text-align:left"><strong>指令级并行（ILP）</strong>：隐式（Implicit）、细粒度（Fine-grain）</td>
+<td style="text-align:left"><strong>线程级与数据级并行（TLP &amp; DLP）</strong>：显式（Explicit）、粗粒度（Coarse-grain）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>由谁负责寻找并行？（Whose job to find parallelism?）</strong></td>
+<td style="text-align:left"><strong>硬件动态调度指令</strong>：硬件复杂昂贵 $\implies$ 少量大核（数十个核心）；编写高性能软件相对容易</td>
+<td style="text-align:left"><strong>软件显式暴露并行性</strong>：硬件简洁廉价 $\implies$ 海量小核（数千个核心）；编写高性能软件通常较困难</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="13-芯片面积可视化对比控制调度-vs-纯粹计算slides-811">1.3 芯片面积可视化对比：控制调度 vs. 纯粹计算（Slides 8–11）</h3>
+<p>通过对比经典 CPU 与现代 GPU 的芯片版图（Die Photo），可以直观看到上述设计哲学的物理代价：</p>
+<ul>
+<li><strong>Intel Pentium 4 &quot;Northwood&quot;（2002）</strong>：版图中真正用于<strong>执行指令（运算单元）</strong>的面积仅占很小一块；<strong>芯片绝大部分面积都消耗在指令调度、分支预测、乱序控制与缓存等非执行逻辑上</strong>，而非直接执行程序算术运算。</li>
+<li><strong>NVIDIA H100（2022）</strong>：版图中绝大多数面积分布着规则排列的流多处理器阵列，<strong>绝大部分硅片面积直接用于执行程序计算</strong>；其余面积主要用于高带宽 I/O（NVLink、PCIe）与存储子系统（HBM 控制器、L2 Cache），而非复杂的单线程动态调度器。</li>
+</ul>
+<h3 id="14-本讲核心路线图slides-1214">1.4 本讲核心路线图（Slides 12–14）</h3>
+<p>本讲聚焦于 <strong>CPU 如何挖掘 ILP 以加速串行代码</strong>，涵盖三大核心微架构思想：</p>
+<ol>
+<li><strong>流水线与超标量（Pipelining &amp; Superscalar）</strong>：在同一时刻并行处理多条指令；</li>
+<li><strong>乱序执行（Out-of-Order Execution）</strong>：每当指令的操作数“就绪（ready）”时，由硬件动态调度执行，而不受限于静态编写顺序；</li>
+<li><strong>投机执行（Speculation）</strong>：猜测程序下一步将走向何方以发现更多独立工作，并在猜错时“回滚（rolling back）”错误状态。</li>
+</ol>
+<p>而贯穿这一切的最高约束条件在于：<strong>CPU 必须在对外完全维持“指令按程序顺序、一次执行一条”这一抽象假象的前提下，完成上述所有并发与乱序优化。</strong></p>
+<hr>
+<h2 id="二贯穿案例多项式求值的-arm-汇编与动态指令流slides-1522">二、贯穿案例：多项式求值的 ARM 汇编与动态指令流（Slides 15–22）</h2>
+<h3 id="21-c-语言实现与-arm-编译结果slides-1518">2.1 C 语言实现与 ARM 编译结果（Slides 15–18）</h3>
+<p>考虑如下计算多项式 $\sum_{j=0}^{\text{terms}-1} \text{coef}[j] \cdot x^j$ 的 C 函数：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> <span class="hljs-title function_">poly</span><span class="hljs-params">(<span class="hljs-type">int</span> *coef,
+         <span class="hljs-type">int</span> terms, <span class="hljs-type">int</span> x)</span> {
+  <span class="hljs-type">int</span> power = <span class="hljs-number">1</span>;
+  <span class="hljs-type">int</span> value = <span class="hljs-number">0</span>;
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; terms; j++) {
+    value += coef[j] * power;
+    power *= x;
+  }
+  <span class="hljs-keyword">return</span> value;
+}
+</code></pre>
+<p>将其编译为 ARM 汇编代码，可分为<strong>序言（Preamble）</strong>、<strong>循环迭代体（Iteration，标号 <code>.L3</code>）</strong>与<strong>收尾返回（Fini / <code>.L4</code>）</strong>三个部分：</p>
+<pre><code class="hljs language-arm"><span class="hljs-symbol">poly:</span>
+  <span class="hljs-comment">; --- Preamble（序言：边界检查、保存寄存器与初始化） ---</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-number">#0</span>
+  <span class="hljs-keyword">ble</span>     .L4
+  <span class="hljs-keyword">push</span>    {<span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>}
+  <span class="hljs-keyword">mov</span>     <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r0</span>
+  <span class="hljs-keyword">add</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r1</span>, <span class="hljs-keyword">lsl</span> <span class="hljs-number">#2</span>
+  <span class="hljs-keyword">movs</span>    <span class="hljs-built_in">r4</span>, <span class="hljs-number">#1</span>
+  <span class="hljs-keyword">movs</span>    <span class="hljs-built_in">r0</span>, <span class="hljs-number">#0</span>
+
+  <span class="hljs-comment">; --- Iteration（核心循环体 .L3） ---</span>
+<span class="hljs-symbol">.L3:</span>
+  <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r5</span>, [<span class="hljs-built_in">r3</span>], <span class="hljs-number">#4</span>      <span class="hljs-comment">; r5 &lt;- coef[j]; r3 &lt;- r3 + 4 (即 j++)，包含两个操作</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>            <span class="hljs-comment">; 比较：j &lt; terms?（比较当前指针与尾指针）</span>
+  <span class="hljs-keyword">mla</span>     <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>, <span class="hljs-built_in">r0</span>    <span class="hljs-comment">; value += r5 * power（乘加 fused mul + add）</span>
+  <span class="hljs-keyword">mul</span>     <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r4</span>        <span class="hljs-comment">; power *= x</span>
+  <span class="hljs-keyword">bne</span>     .L3               <span class="hljs-comment">; 若未到达末尾，则跳回 .L3 继续迭代</span>
+
+  <span class="hljs-comment">; --- Fini（恢复寄存器并返回） ---</span>
+  <span class="hljs-keyword">pop</span>     {<span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>}
+  <span class="hljs-keyword">bx</span>      <span class="hljs-built_in">lr</span>
+<span class="hljs-symbol">.L4:</span>
+  <span class="hljs-keyword">movs</span>    <span class="hljs-built_in">r0</span>, <span class="hljs-number">#0</span>
+  <span class="hljs-keyword">bx</span>      <span class="hljs-built_in">lr</span>
+</code></pre>
+<p>各寄存器的语义分配如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">寄存器</th>
+<th style="text-align:left">对应变量与含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>r0</code></td>
+<td style="text-align:left"><code>value</code>（多项式累加结果，也是返回值）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>r1</code></td>
+<td style="text-align:left"><code>&amp;coef[terms]</code>（数组尾后边界指针，由 <code>r0 + (terms &lt;&lt; 2)</code> 算得）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>r2</code></td>
+<td style="text-align:left"><code>x</code>（自变量底数，循环内只读）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>r3</code></td>
+<td style="text-align:left"><code>&amp;coef[j]</code>（当前元素指针，每轮自增 4 字节）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>r4</code></td>
+<td style="text-align:left"><code>power</code>（当前幂次 $x^j$，初始为 <code>1</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>r5</code></td>
+<td style="text-align:left"><code>coef[j]</code>（当前加载的多项式系数）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="22-动态指令执行轨迹polya-3-xslides-1922">2.2 动态指令执行轨迹：<code>poly(A, 3, x)</code>（Slides 19–22）</h3>
+<p>当调用 <code>poly(A, 3, x)</code> 时，处理器实际看到的动态指令流（Dynamic Instruction Stream）按时间展开依次为：</p>
+<ol>
+<li><strong>Preamble</strong>：<code>cmp</code>, <code>ble</code>, <code>push</code>, <code>mov</code>, <code>add</code>, <code>movs</code>, <code>movs</code>；</li>
+<li><strong>$j=0$ 迭代</strong>：<code>ldr</code>, <code>cmp</code>, <code>mla</code>, <code>mul</code>, <code>bne</code>；</li>
+<li><strong>$j=1$ 迭代</strong>：<code>ldr</code>, <code>cmp</code>, <code>mla</code>, <code>mul</code>, <code>bne</code>；</li>
+<li><strong>$j=2$ 迭代</strong>：<code>ldr</code>, <code>cmp</code>, <code>mla</code>, <code>mul</code>, <code>bne</code>；</li>
+<li><strong>Fini</strong>：<code>pop</code>, <code>bx</code>。</li>
+</ol>
+<pre><code class="hljs language-arm">  <span class="hljs-comment">; Preamble</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-number">#0</span>
+  <span class="hljs-keyword">ble</span>     .L4
+  <span class="hljs-keyword">push</span>    {<span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>}
+  <span class="hljs-keyword">mov</span>     <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r0</span>
+  <span class="hljs-keyword">add</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r1</span>, <span class="hljs-keyword">lsl</span> <span class="hljs-number">#2</span>
+  <span class="hljs-keyword">movs</span>    <span class="hljs-built_in">r4</span>, <span class="hljs-number">#1</span>
+  <span class="hljs-keyword">movs</span>    <span class="hljs-built_in">r0</span>, <span class="hljs-number">#0</span>
+  <span class="hljs-comment">; J=0 iteration</span>
+  <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r5</span>, [<span class="hljs-built_in">r3</span>], <span class="hljs-number">#4</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>
+  <span class="hljs-keyword">mla</span>     <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>, <span class="hljs-built_in">r0</span>
+  <span class="hljs-keyword">mul</span>     <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r4</span>
+  <span class="hljs-keyword">bne</span>     .L3
+  <span class="hljs-comment">; J=1 iteration</span>
+  <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r5</span>, [<span class="hljs-built_in">r3</span>], <span class="hljs-number">#4</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>
+  <span class="hljs-keyword">mla</span>     <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>, <span class="hljs-built_in">r0</span>
+  <span class="hljs-keyword">mul</span>     <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r4</span>
+  <span class="hljs-keyword">bne</span>     .L3
+  <span class="hljs-comment">; J=2 iteration</span>
+  <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r5</span>, [<span class="hljs-built_in">r3</span>], <span class="hljs-number">#4</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>
+  <span class="hljs-keyword">mla</span>     <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>, <span class="hljs-built_in">r0</span>
+  <span class="hljs-keyword">mul</span>     <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r4</span>
+  <span class="hljs-keyword">bne</span>     .L3
+  <span class="hljs-comment">; Fini</span>
+  <span class="hljs-keyword">pop</span>     {<span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>}
+  <span class="hljs-keyword">bx</span>      <span class="hljs-built_in">lr</span>
+</code></pre>
+<p>后续所有微架构分析都将围绕这一循环体（每轮 5 条指令）展开。</p>
+<hr>
+<h2 id="三软硬件契约与简单顺序-cpu-模型slides-2336">三、软硬件契约与简单顺序 CPU 模型（Slides 23–36）</h2>
+<h3 id="31-体系结构与微架构的边界slide-23">3.1 体系结构与微架构的边界（Slide 23）</h3>
+<ul>
+<li><strong>指令集体系结构（ISA）</strong>是硬件与软件之间的<strong>功能契约（Functional Contract）</strong>：它精确规定了每条指令“做什么（what）”，但不规定硬件“怎么做（how）”（例如按顺序定义的 x86 或 ARM 指令序列）。</li>
+<li><strong>处理器微架构（Microarchitecture, $\mu\text{Arch}$）</strong>则是 ISA 在具体硅片上的<strong>实现方式（how）</strong>。</li>
+</ul>
+<p>这种抽象分层可精炼地概括为类比关系：</p>
+<p>\[\text{Arch} : \mu\text{Arch} \;\;::\;\; \text{Interface（接口）} : \text{Implementation（实现）}\]</p>
+<h3 id="32-四阶段简单顺序-cpu-模型slides-2436">3.2 四阶段简单顺序 CPU 模型（Slides 24–36）</h3>
+<p>最基础的 CPU 模型按程序顺序逐条执行指令，并将每条指令的执行划分为 4 个阶段（真实处理器通常拥有多得多的阶段）：</p>
+<ol>
+<li><strong>取指（Fetch）</strong>：从内存（指令缓存）读取下一条指令；</li>
+<li><strong>译码（Decode）</strong>：解析指令操作类型并读取输入操作数寄存器；</li>
+<li><strong>执行（Execute）</strong>：在运算单元或访存单元中执行必要操作；</li>
+<li><strong>提交（Commit）</strong>：将计算结果写回架构寄存器或内存。</li>
+</ol>
+<p>以循环体首条指令 <code>ldr r5, [r3], #4</code> 为例，它在简单 CPU 中的四拍执行过程为：</p>
+<ol>
+<li><strong>Fetch</strong>：从内存读取 <code>ldr r5, [r3], #4</code>；</li>
+<li><strong>Decode</strong>：译码 <code>ldr r5, [r3], #4</code> 并读取输入寄存器 <code>r3</code>；</li>
+<li><strong>Execute</strong>：加载地址 <code>r3</code> 处的内存值，同时计算 <code>r3 + 4</code>；</li>
+<li><strong>Commit</strong>：将加载值写入 <code>r5</code>，将新地址写入 <code>r3</code>。</li>
+</ol>
+<p>只有当 <code>ldr</code> 完成 Commit 后，下一条 <code>cmp</code> 才会进入 Fetch，随后再执行 <code>mla</code> 等指令。假设每个阶段耗时 $1\text{ ns}$：</p>
+<ul>
+<li><strong>指令延迟（Latency）</strong>：$4\text{ ns/instr}$；</li>
+<li><strong>处理器吞吐（Throughput）</strong>：$1\text{ instr} / 4\text{ ns} = 0.25\text{ instr/ns}$。</li>
+</ul>
+<p><strong>核心缺陷</strong>：这种简单非流水线 CPU 极其浪费硬件——在任意时刻，4 个功能阶段中仅有 1 个处于工作状态，其余 <strong>75% 的硬件电路处于空闲（Idle Hardware）</strong>。</p>
+<hr>
+<h2 id="四指令流水线与三大冒险slides-3765">四、指令流水线与三大冒险（Slides 37–65）</h2>
+<h3 id="41-流水线并行利用-ilp-填满硬件slides-3745">4.1 流水线并行：利用 ILP 填满硬件（Slides 37–45）</h3>
+<p><strong>流水线（Pipelining）</strong>的核心思想是：不必等待前一条指令全部完成，而在每个周期立即开始处理下一条指令。以 <code>poly()</code> 循环体为例：</p>
+<ul>
+<li>第 1 周期：<code>ldr</code> 进入 Fetch；</li>
+<li>第 2 周期：<code>ldr</code> 进入 Decode，<code>cmp</code> 进入 Fetch；</li>
+<li>第 3 周期：<code>ldr</code> 进入 Execute，<code>cmp</code> 进入 Decode，<code>mla</code> 进入 Fetch；</li>
+<li>第 4 周期：<code>ldr</code> 进入 Commit，<code>cmp</code> 进入 Execute，<code>mla</code> 进入 Decode，<code>mul</code> 进入 Fetch；</li>
+<li>第 5 周期：<code>cmp</code> 进入 Commit，<code>mla</code> 进入 Execute，<code>mul</code> 进入 Decode，<code>bne</code> 进入 Fetch；</li>
+<li>第 6 周期：<code>mla</code> 进入 Commit，<code>mul</code> 进入 Execute，<code>bne</code> 进入 Decode，下一轮 <code>ldr</code> 进入 Fetch。</li>
+</ul>
+<p>在理想无冒险情况下，假设每级耗时仍为 $1\text{ ns}$：</p>
+<ul>
+<li><strong>单条指令延迟（Latency）</strong>：仍为 $4\text{ ns/instr}$；</li>
+<li><strong>处理器吞吐（Throughput）</strong>：提升至 $1\text{ instr/ns}$，实现 <strong>$4\times$ 加速（Speedup）</strong>；</li>
+<li>这一加速源于<strong>流水线并行（Pipeline Parallelism）</strong>——处理器在同一时刻并行推进 <strong>4 条指令</strong>的不同阶段。</li>
+</ul>
+<h3 id="42-数据冒险流水线停顿与数据前递slides-4656">4.2 数据冒险、流水线停顿与数据前递（Slides 46–56）</h3>
+<p>并行执行的前提是任务彼此独立。但在真实指令流中，指令之间并不总是独立的，各种<strong>冒险（Hazards）</strong>会限制流水线并行度。</p>
+<h4>（1）数据冒险与真数据依赖（Slides 47–53）</h4>
+<p>考虑两条相邻指令：</p>
+<pre><code class="hljs language-arm"><span class="hljs-keyword">ldr</span> ra, [rb], <span class="hljs-number">#4</span>    <span class="hljs-comment">; ra &lt;- Memory[rb]; rb &lt;- rb + 4</span>
+<span class="hljs-keyword">cmp</span> rc, rd          <span class="hljs-comment">; 比较寄存器（读取 rd 等操作数）</span>
+</code></pre>
+<p><strong>问题</strong>：CPU 何时可以将 <code>cmp</code> 紧随 <code>ldr</code> 之后无停顿地流水化？
+<strong>回答</strong>：当两条指令使用的寄存器不冲突时——具体而言，当 <code>cmp</code> 不读取任何由 <code>ldr</code> 写入的数据时（例如 <code>rb != rd</code> 且 <code>ra != rd</code>）。</p>
+<p>而在我们的多项式循环中，<code>ldr r5, [r3], #4</code> 写入 <code>r3</code>（与 <code>r5</code>），紧接着的 <code>cmp r1, r3</code> 立即读取 <code>r3</code>，这就构成了<strong>写后读（RAW, Read-After-Write）真数据依赖（Data Hazard）</strong>。</p>
+<ul>
+<li><strong>朴素解法——停顿流水线（Stalling）</strong>：在没有前递路径的流水线中，当 <code>cmp</code> 处于 Decode 阶段试图读取 <code>r3</code> 时，<code>ldr</code> 才刚刚进入 Execute，新的 <code>r3</code> 尚未写回寄存器堆。处理器只能向流水线中插入<strong>气泡（Bubble / NOP）</strong>，将 <code>cmp</code>（及其后的 <code>mla</code>）冻结，直到 <code>ldr</code> 完成 Commit 阶段将 <code>r3</code> 写回后，<code>cmp</code> 才能继续推进。</li>
+<li><strong>停顿的性能代价</strong>：插入气泡导致硬件利用率下降（在图示场景下处理器同时处理的指令数从 4 条退化为 3 条）。尽管有些停顿在顺序流水线中无法完全避免（例如除法等长延迟指令或缓存缺失 Cache Miss），但对于普通算术/地址结果，完全可以做得更好。</li>
+</ul>
+<h4>（2）数据前递 / 旁路（Forwarding / Bypassing）（Slides 54–56）</h4>
+<p><strong>关键洞察</strong>：<code>ldr</code> 计算出的 <code>r3 + 4</code> 实际上在 <strong>Execute 阶段结束时就已经生成</strong>，根本无需等到 Commit 写回寄存器堆！</p>
+<ul>
+<li>通过在微架构中添加<strong>前递（Forwarding / Bypassing）</strong>连线，将 Execute 阶段的输出直接旁路送到后续指令（<code>cmp</code>）的 Execute 输入端，即可消除大量（尽管并非全部，例如 Load-Use 访存加载延迟）流水线停顿，使处理器重新恢复到同时处理 4 条指令的满载状态。</li>
+<li><strong>前递的扩展代价</strong>：流水线并非免费！随着流水线加深和复杂化（例如拆分为 Fetch $\to$ Decode $\to$ Execute $\to$ Execute $\to$ Mem $\to$ Commit 等多级），不同阶段之间所需的前递旁路路径与多路选择器数量会急剧膨胀，导致<strong>前递网络在深且复杂的流水线中难以扩展</strong>。</li>
+</ul>
+<h3 id="43-控制冒险流水线冲刷与分支投机slides-5763">4.3 控制冒险、流水线冲刷与分支投机（Slides 57–63）</h3>
+<h4>（1）控制冒险与冲刷代价（Slides 57–62）</h4>
+<p>程序必须表现为按顺序执行，这意味着从控制流语义上看，所有后续指令都隐式依赖于先前指令。虽然大多数指令默认顺序流向下一条地址（$\text{PC} + 4$），但<strong>分支指令（Branches）</strong>会将执行重定向到新的目标地址。</p>
+<p>若处理器采用最简单的静态策略——在 <code>bne .L3</code> 尚未执行完毕前，始终沿着内存中静态布局顺序取下一条指令：</p>
+<pre><code class="hljs language-arm"><span class="hljs-symbol">.L3:</span>
+  <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r5</span>, [<span class="hljs-built_in">r3</span>], <span class="hljs-number">#4</span>
+  <span class="hljs-keyword">cmp</span>     <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>
+  <span class="hljs-keyword">mla</span>     <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>, <span class="hljs-built_in">r0</span>
+  <span class="hljs-keyword">mul</span>     <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r4</span>
+  <span class="hljs-keyword">bne</span>     .L3
+  <span class="hljs-keyword">pop</span>     {<span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>}        <span class="hljs-comment">; 静态布局中的下一条指令</span>
+  <span class="hljs-keyword">bx</span>      <span class="hljs-built_in">lr</span>              <span class="hljs-comment">; 静态布局中的再下一条指令</span>
+</code></pre>
+<p>当 <code>bne</code> 进入 Execute 阶段才发现循环尚未结束（条件成立，需跳回 <code>.L3</code>）时，流水线中已经取指并译码了错误的后续指令 <code>pop</code> 和 <code>bx</code>！处理器被迫执行<strong>流水线冲刷（Pipeline Flush）</strong>——作废错误路径上的所有在途指令，并从正确目标 <code>.L3</code> 重新取指 <code>ldr</code>。</p>
+<ul>
+<li><strong>冲刷严重破坏性能</strong>：在上述 4 级流水线中，冲刷导致处理器平均仅能并行处理 2 到 3 条指令；更严峻的是，<strong>分支误取的冲刷惩罚随流水线深度的增加而线性放大</strong>。</li>
+</ul>
+<h4>（2）分支投机与分支预测（Speculation &amp; Branch Prediction）（Slide 63）</h4>
+<p>现代处理器绝不会干等分支指令执行完毕再取指，而是采用<strong>投机（Speculation）</strong>策略——猜测程序接下来将跳转至何处，并立即沿猜测路径开始取指与执行：</p>
+<ul>
+<li>现代 CPU 采用了极其精密的分支预测机制（如分支目标缓冲 BTB、局部/全局历史预测器、TAGE 预测器等），甚至在 <strong>Fetch 阶段——在处理器还不知道这条指令究竟是不是分支指令之前</strong>——就开始进行地址投机。</li>
+<li>现代分支预测准确率已普遍 <strong>$>95\%$</strong>（许多规则循环可达 $99\%$ 以上）。</li>
+<li>然而，一旦发生<strong>分支误预测（Branch Mis-speculation）</strong>，在深且宽的流水线中依然会造成惨重的性能损失，至今仍是处理器微架构的核心瓶颈之一。</li>
+</ul>
+<h3 id="44-流水线小结与软件启示slides-6465">4.4 流水线小结与软件启示（Slides 64–65）</h3>
+<ul>
+<li><strong>流水线总结</strong>：
+<ul>
+<li>流水线是提升吞吐率最简洁有效的技术，$N$ 级流水线理论上可提供高达 $N\times$ 的加速比；</li>
+<li>流水线存在明确上限：各类冒险使其难以保持满载，深流水线中前递网络昂贵，且分支冲刷惩罚巨大；</li>
+<li>结论：<strong>流水线在现代处理器中无处不在，但深度通常在 $N \approx 15$ 级左右达到上限</strong>。</li>
+</ul>
+</li>
+<li><strong>软件启示</strong>：
+<ul>
+<li>简单的“顺序执行（In-Order）”流水线处理器对“好代码（指令排布）”极为敏感，往往需要编译器针对特定型号 CPU 做精细的指令调度，甚至需要底层手写汇编调优；</li>
+<li>但如今纯顺序 CPU 已非常罕见（仅存于部分嵌入式或超低功耗场景）；</li>
+<li><strong>几乎所有现代 CPU（包括智能手机等经典低功耗移动平台）都已全面采用“乱序执行（Out-of-Order）”架构</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="五数据流模型与乱序执行out-of-order-executionslides-66103">五、数据流模型与乱序执行（Out-of-Order Execution）（Slides 66–103）</h2>
+<h3 id="51-通过数据流突破虚假依赖slides-6667">5.1 通过数据流突破虚假依赖（Slides 66–67）</h3>
+<p>顺序流水线的并行度受限于大量<strong>虚假依赖（False Dependencies）</strong>——尤其是人为施加的静态顺序程序次序以及有限架构寄存器复用来带来的命名冲突：</p>
+<ul>
+<li><strong>真数据依赖（True Dependence / RAW, Read-After-Write）</strong>：后序指令读取前序指令产生的值，这是算法固有的因果关系，不可违背。</li>
+<li><strong>虚假依赖（False Dependencies）</strong>（微架构机制补充）：
+<ul>
+<li><strong>反依赖（WAR, Write-After-Read）</strong>：后序指令写入某架构寄存器，而前序指令尚未读完该寄存器的旧值；</li>
+<li><strong>输出依赖（WAW, Write-After-Write）</strong>：前后两条指令先后写入同一架构寄存器，若乱序写回会覆盖最终状态。</li>
+</ul>
+</li>
+<li><strong>数据流（Dataflow）</strong>直接追踪指令之间<strong>真正的数据生产—消费关系（RAW）</strong>。通过消除一切非必要的虚假依赖，数据流执行能够大幅释放潜藏在串行代码中的并行性。</li>
+</ul>
+<h3 id="52-案例多项式求值的数据流图与理想执行slides-6880">5.2 案例：多项式求值的数据流图与理想执行（Slides 68–80）</h3>
+<p>观察 <code>poly()</code> 循环体中跨迭代的真实数据流（RAW 依赖边）：</p>
+<ul>
+<li><code>ldr r5, [r3], #4</code>：更新 <code>r3</code>（供给同轮 <code>cmp</code> 以及<strong>下一轮</strong> <code>ldr</code>），并加载 <code>r5</code>（供给同轮 <code>mla</code>）；</li>
+<li><code>cmp r1, r3</code>：依赖同轮 <code>ldr</code> 产出的 <code>r3</code>，产出条件标志位供给同轮 <code>bne</code>；</li>
+<li><code>bne .L3</code>：依赖同轮 <code>cmp</code> 的条件标志位；</li>
+<li><code>mul r4, r2, r4</code>：仅依赖<strong>上一轮</strong> <code>mul</code> 产出的 <code>r4</code>（以及只读常量 <code>r2</code>），产出新 <code>r4</code> 供给下一轮 <code>mla</code> 与下一轮 <code>mul</code>；它与同轮的 <code>ldr</code>、<code>cmp</code>、<code>mla</code> 没有任何 RAW 依赖！</li>
+<li><code>mla r0, r4, r5, r0</code>：依赖同轮 <code>ldr</code> 产出的 <code>r5</code>、上一轮 <code>mul</code> 产出的 <code>r4</code>，以及<strong>上一轮</strong> <code>mla</code> 产出的 <code>r0</code>。</li>
+</ul>
+<p>为了评估纯数据流执行的理论极限，假设只考虑执行阶段，且拥有<strong>完美调度</strong>与<strong>无限执行单元</strong>，各指令的执行延迟设定如下（Slide 70）：</p>
+<ul>
+<li><code>ldr</code>、<code>mul</code>：执行耗时 <strong>2 周期</strong>；</li>
+<li><code>cmp</code>、<code>bne</code>：执行耗时 <strong>1 周期</strong>；</li>
+<li><code>mla</code>：执行耗时 <strong>3 周期</strong>。</li>
+</ul>
+<p>按数据流依序展开多轮循环（Slides 71–78）：</p>
+<ul>
+<li>第 1–2 周期：第 0 轮的 <code>ldr</code> 与 <code>mul</code> 可以<strong>同时启动</strong>（因为第 0 轮 <code>mul</code> 更新下一轮的 <code>r4</code>，与第 0 轮 <code>ldr</code> 完全无关；同时第 0 轮 <code>mla</code> 使用的是初始 <code>r4</code>，只要硬件消除 WAR 冲突，第 0 轮 <code>mul</code> 即可立即与 <code>ldr</code> 并行！）；</li>
+<li>第 3 周期：第 0 轮 <code>ldr</code> 产出 <code>r3</code> 和 <code>r5</code> 后，第 0 轮 <code>cmp</code>（第 3 周期）、第 0 轮 <code>mla</code>（第 3–5 周期）以及<strong>第 1 轮 <code>ldr</code></strong>（第 3–4 周期）同时启动；与此同时，第 0 轮 <code>mul</code> 产出新 <code>r4</code>，<strong>第 1 轮 <code>mul</code></strong>（第 3–4 周期）立即启动；</li>
+<li>第 4 周期：第 0 轮 <code>bne</code> 执行（第 4 周期）；</li>
+<li>第 5 周期：第 1 轮 <code>cmp</code> 与第 2 轮 <code>ldr</code>/<code>mul</code> 启动；</li>
+<li>第 6 周期：第 0 轮 <code>mla</code> 产出新 <code>r0</code>，<strong>第 1 轮 <code>mla</code></strong>（第 6–8 周期）才得以启动！随后第 2 轮 <code>mla</code> 在第 9–11 周期、第 3 轮 <code>mla</code> 在第 12–14 周期依次首尾相接。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/02_ilp_s78.png" alt="Slide 78：多项式求值循环的理想数据流执行时序图（第 1–16 周期）——在无限执行单元与完美调度下，跨迭代的 ldr（2 周期）、mul（2 周期）、cmp（1 周期）、bne（1 周期）并行展开，唯一串行瓶颈为每次迭代 3 周期的 mla 累加依赖链" loading="lazy" /><figcaption>Slide 78：多项式求值循环的理想数据流执行时序图（第 1–16 周期）——在无限执行单元与完美调度下，跨迭代的 ldr（2 周期）、mul（2 周期）、cmp（1 周期）、bne（1 周期）并行展开，唯一串行瓶颈为每次迭代 3 周期的 mla 累加依赖链</figcaption></figure>
+<p>由此得出关键量化结论（Slides 79–80）：</p>
+<ul>
+<li><strong>数据流是否加速了执行？加速多少？</strong>
+<ul>
+<li><strong>是的！</strong> 稳态下达到 <strong>每 3 周期完成 1 次循环迭代</strong>（5 条指令 / 3 周期）；</li>
+<li>每周期执行指令数 $\text{IPC} = 5/3 \approx 1.67$（对比完美顺序流水线的上限 $\text{IPC} = 1.0$）。</li>
+</ul>
+</li>
+<li><strong>性能瓶颈是什么？</strong>
+<ul>
+<li><strong><code>mla</code> 依赖链</strong>：每轮 <code>mla</code> 都必须等待上一轮 <code>mla</code> 写回 <code>r0</code>，而每次 <code>mla</code> 耗时 3 周期。</li>
+<li>因此，该程序受限于<strong>延迟下界（Latency-Bound）</strong>。</li>
+</ul>
+</li>
+<li><strong>延迟下界（Latency Bound）的通用定义</strong>：
+<ul>
+<li>即数据流图中跨越循环迭代的<strong>关键路径（Critical Path）</strong>——最长串行依赖链的延迟（本例中由单一 <code>mla</code> 指令构成，但一般程序中可能由多条指令串接而成）。</li>
+<li>关键路径决定了程序所能达到的最高理论性能；虽然真实 CPU 未必总能完全触及该下界，但它是极佳的性能心智模型与分析工具。</li>
+</ul>
+</li>
+</ul>
+<h3 id="53-乱序执行ooo微架构与核心硬件机制slides-8183">5.3 乱序执行（OoO）微架构与核心硬件机制（Slides 81–83）</h3>
+<p><strong>乱序执行（Out-of-Order Execution, OoO）</strong>的目标正是：<strong>在芯片内部按数据流顺序动态执行指令以最大化并行度，同时在芯片外部完美维持顺序执行的假象</strong>。</p>
+<p>其高层微架构呈现“<strong>顺序进、乱序做、顺序出</strong>”的三段式结构：</p>
+<ul>
+<li><strong>顺序前端（In-Order Front-End）</strong>：Fetch 与 Decode 按程序顺序取指、译码，并将指令依次送入<strong>指令缓冲区（Instruction Buffer）</strong>；</li>
+<li><strong>乱序核心（Out-of-Order Execution Engine）</strong>：一旦指令进入指令缓冲区，“一切顺序约束均被打破（all bets are off in between!）”——只要操作数就绪且有空闲执行单元，指令即可乱序发射执行；</li>
+<li><strong>顺序提交（In-Order Commit / Retire）</strong>：指令执行完毕后，必须严格按照进入指令缓冲区时的原始程序顺序离开并提交状态至架构寄存器与内存。</li>
+</ul>
+<blockquote>
+<p><strong>微架构实现机制补充（Tomasulo 动态调度、寄存器重命名与 ROB）</strong>：现代超标量 OoO 处理器具体通过三项经典硬件机制将上述“指令缓冲区 + 乱序执行 + 顺序提交”落地为硅片电路：</p>
+<ol>
+<li><strong>寄存器重命名（Register Renaming, RAT + PRF）</strong>：在 Decode 之后引入重命名阶段，维护<strong>寄存器别名表（Register Alias Table, RAT）</strong>与容量远大于架构寄存器数的<strong>物理寄存器堆（Physical Register File, PRF）</strong>。每当指令写入一个架构寄存器（如 <code>r4</code> 或 <code>r5</code>），硬件即从空闲列表分配一个全新物理寄存器，从而在根源上彻底消除 <strong>WAR</strong> 与 <strong>WAW</strong> 虚假依赖，仅保留 <strong>RAW</strong> 真数据依赖。</li>
+<li><strong>Tomasulo 动态调度（保留站 / 发射队列 + 公共数据总线 CDB）</strong>：指令被派发（Dispatch）到<strong>保留站（Reservation Stations / Issue Queue）</strong>中等待源物理寄存器标签就绪；当任意执行单元完成计算，通过<strong>公共数据总线（Common Data Bus, CDB）</strong>或唤醒网络广播目标标签与数据，唤醒所有依赖该结果的指令，实现真正的数据流驱动乱序发射。</li>
+<li><strong>重排序缓冲区（Reorder Buffer, ROB）与精确异常（Precise Exceptions）</strong>：指令按程序顺序在环形队列 ROB 尾部入队，乱序完成计算后仅将结果暂存于 ROB/PRF，只有当指令到达 ROB 头部且无异常时才按程序顺序提交（Commit/Retire）。若某条指令触发异常或发生分支误预测，硬件只需清空该指令之后的所有 ROB 项并恢复 RAT 映射即可瞬间精确回滚，确保架构状态呈现严格的顺序<strong>精确异常</strong>语义。</li>
+</ol>
+</blockquote>
+<h3 id="54-从窄乱序的失败到超标量乱序执行slides-84103">5.4 从窄乱序的失败到超标量乱序执行（Slides 84–103）</h3>
+<h4>（1）单发射乱序（Narrow OoO）为何无法提速？（Slides 84–91）</h4>
+<p>假设我们首先在仅具 <strong>1 条执行通道（1-wide）</strong> 的 OoO 处理器上运行 <code>poly()</code>（假设完美前递与分支预测）。跟踪 Fetch &amp; Decode、Execute 与 Commit 三个阶段的时序可以发现：指令流几乎完全退化为顺序执行，<strong>根本没有比普通流水线更快！</strong></p>
+<ul>
+<li><strong>哪里出了问题？</strong></li>
+<li><strong>答案</strong>：受限于<strong>吞吐量瓶颈（Throughput-Limited）</strong>——每周期最多只能执行 1 条指令，因此无论如何乱序，IPC 永远不可能超过 1！</li>
+</ul>
+<h4>（2）超标量乱序执行（Superscalar OoO）（Slides 92–93）</h4>
+<p>要让 $\text{IPC} > 1$，必须<strong>拓宽流水线宽度（Superscalar）</strong>——同时具备多条 Fetch、Decode、Execute 与 Commit 通道。</p>
+<ul>
+<li><strong>设计原则——聚焦执行（Focus on Execution, not Fetch &amp; Commit）</strong>：OoO 设计的核心目标是使性能仅受限于数据流执行本身。因此，Fetch 与 Commit 宽度通常会<strong>超额配置（over-provisioned）</strong>，使其在绝大多数情况下不成为瓶颈，程序员通常可以忽略 Fetch/Commit 的细节。</li>
+<li><strong>重大例外（Big Caveat）</strong>：如果程序包含<strong>本质上不可预测的控制流</strong>（例如基于随机数据的条件分支），处理器将频繁遭遇<strong>分支误预测导致的取指停顿（Fetch Stalls）</strong>，此时前端会成为决定性瓶颈。</li>
+</ul>
+<h4>（3）案例：超标量 OoO 执行多项式求值（Slides 94–103）</h4>
+<p>考虑一台 <strong>2-wide Fetch &amp; Decode、3-wide Execute、2-wide Commit</strong> 的超标量 OoO 处理器执行两轮及多轮 <code>poly()</code> 循环（指令延迟同前：<code>ldr=2, mul=2, cmp=1, bne=1, mla=3</code>）：</p>
+<ul>
+<li><strong>前端顺序取指译码（2 条/周期）</strong>：第 1 周期取入 <code>(ldr_0, cmp_0)</code>，第 2 周期取入 <code>(mla_0, mul_0)</code>，第 3 周期取入 <code>(bne_0, ldr_1)</code>，第 4 周期取入 <code>(cmp_1, mla_1)</code>，第 5 周期取入 <code>(mul_1, bne_1)</code>，严格按程序顺序推进；</li>
+<li><strong>执行阶段动态乱序发射（最多 3 条/周期）</strong>：
+<ul>
+<li>第 2–3 周期：执行 <code>ldr_0</code>；</li>
+<li>第 3–4 周期：<code>mul_0</code> 不依赖 <code>ldr_0</code> 或 <code>cmp_0</code>，因此<strong>越过 <code>cmp_0</code> 和 <code>mla_0</code> 提前乱序执行</strong>；</li>
+<li>第 4 周期：<code>ldr_0</code> 写回 <code>r3</code> 和 <code>r5</code> 后，<code>cmp_0</code>（第 4 周期）与 <code>mla_0</code>（第 4–6 周期）同步启动；</li>
+<li>第 5 周期：<code>bne_0</code>（第 5 周期）与下一轮的 <code>ldr_1</code>（第 5–6 周期）并行执行；</li>
+<li>第 6–7 周期：下一轮 <code>mul_1</code> 启动（依赖 <code>mul_0</code> 产出的 <code>r4</code>）；</li>
+<li>第 7–9 周期：第 0 轮 <code>mla_0</code> 结束，第 1 轮 <code>mla_1</code> 无缝衔接启动；第 7 周期并行执行 <code>cmp_1</code>，第 8 周期并行执行 <code>bne_1</code> 与 <code>ldr_2</code>；</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/02_ilp_s100.png" alt="Slide 100：超标量乱序执行多项式求值两轮迭代（红/黄）的流水线与真数据依赖（RAW）映射图——前端 2-wide 顺序取指译码，后端在 3 条执行通道上依据 r3/r4/r5/r0 依赖边动态乱序发射执行" loading="lazy" /><figcaption>Slide 100：超标量乱序执行多项式求值两轮迭代（红/黄）的流水线与真数据依赖（RAW）映射图——前端 2-wide 顺序取指译码，后端在 3 条执行通道上依据 r3/r4/r5/r0 依赖边动态乱序发射执行</figcaption></figure>
+<ul>
+<li><strong>后端顺序提交（2 条/周期）</strong>：
+<ul>
+<li>第 4 周期提交 <code>ldr_0</code>，第 5 周期提交 <code>cmp_0</code>；</li>
+<li>尽管 <code>mul_0</code> 在第 4 周期末、<code>bne_0</code> 在第 5 周期末就已完成执行，但它们必须等待更早的 <code>mla_0</code>（第 6 周期末完成）；</li>
+<li>第 7 周期合并提交 <code>(mla_0, mul_0)</code>，第 8 周期合并提交 <code>(bne_0, ldr_1)</code>，第 9 周期提交 <code>cmp_1</code>，第 10 周期提交 <code>(mla_1, mul_1)</code>，第 11 周期提交 <code>(bne_1, ldr_2)</code>。</li>
+</ul>
+</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/02_ilp_s103.png" alt="Slide 103：超标量乱序执行多项式求值的稳态执行全貌——2-wide 顺序前端与 2-wide 顺序提交将乱序执行引擎封装其中，稳态吞吐达到每 3 周期完成 1 次循环迭代（IPC = 5/3），追平 mla 延迟下界" loading="lazy" /><figcaption>Slide 103：超标量乱序执行多项式求值的稳态执行全貌——2-wide 顺序前端与 2-wide 顺序提交将乱序执行引擎封装其中，稳态吞吐达到每 3 周期完成 1 次循环迭代（IPC = 5/3），追平 mla 延迟下界</figcaption></figure>
+<ul>
+<li><strong>核心观察</strong>：
+<ul>
+<li><strong>前端（Fetch &amp; Decode）与提交（Commit）严格保持程序顺序（从左到右）</strong>；</li>
+<li><strong>执行（Execute）高度乱序</strong>；</li>
+<li>最终稳态吞吐成功达到 <strong>每 3 周期完成 1 次循环迭代</strong>，精准追平理论数据流延迟下界！</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="六结构冒险与吞吐下界slides-104107">六、结构冒险与吞吐下界（Slides 104–107）</h2>
+<h3 id="61-专用执行单元与结构冒险slides-104105">6.1 专用执行单元与结构冒险（Slides 104–105）</h3>
+<p>真实处理器中的执行通道并非完全同构的通用单元，而是<strong>专用化（Specialized）</strong>的：</p>
+<ul>
+<li><strong>浮点单元（Floating-Point）</strong>：浮点加法 / 浮点乘法；</li>
+<li><strong>整数单元（Integer）</strong>：整数加减 / 乘法 / 比较；</li>
+<li><strong>访存单元（Memory）</strong>：加载（Load）/ 存储（Store）。</li>
+</ul>
+<p>处理器架构师必须权衡在有限硅片面积与功耗预算内配置哪些执行单元、各自配备几个。当一条指令的所有源操作数均已就绪，但<strong>没有空闲的对应功能硬件单元可供发射</strong>时，即发生<strong>结构冒险（Structural Hazard）</strong>。</p>
+<h4>案例：结构冒险严重拖累多项式求值性能（Slide 105）</h4>
+<p>假设我们的超标量 OoO 处理器同样拥有 3 个执行单元，但它们被专用化为：</p>
+<ul>
+<li>1 个 <strong>访存单元（Mem Execute）</strong>：负责 <code>ldr</code>（2 周期）；</li>
+<li>1 个 <strong>整数单元（Int Execute）</strong>：负责 <code>cmp</code>（1 周期）、<code>bne</code>（1 周期）；</li>
+<li>1 个 <strong>乘法单元（Mult Execute）</strong>：同时负责 <code>mla</code>（3 周期）与 <code>mul</code>（2 周期），且同一时间只能占用处理一条乘法类指令。</li>
+</ul>
+<p>此时，尽管 <code>mul</code> 的操作数早已就绪，它却必须与 <code>mla</code> 争抢唯一的乘法执行单元（<code>mla</code> 占 3 周期 + <code>mul</code> 占 2 周期 = 5 周期）：</p>
+<ul>
+<li>结果，原本每 3 周期 1 次迭代的执行速率暴跌至 <strong>每 5 周期仅完成 1 次循环迭代</strong>！性能瓶颈从 <code>mla</code> 延迟链转移到了乘法单元的结构冒险上。</li>
+</ul>
+<h3 id="62-吞吐下界与-ooo-软件启示slides-106107">6.2 吞吐下界与 OoO 软件启示（Slides 106–107）</h3>
+<h4>（1）吞吐下界（Throughput Bound）（Slide 106）</h4>
+<p>计算程序吞吐下界需要两个要素：</p>
+<ol>
+<li>每种类型运算需要执行的操作总数（Number of operations of each type）；</li>
+<li>处理器中对应类型“执行端口（Execution Ports）/ 功能单元（Functional Units）”的数量与发射速率（Issue Rate）。</li>
+</ol>
+<p>\[\text{Throughput Bound} = \frac{\text{某类操作数}}{\text{该类功能单元的发射速率}}\]</p>
+<p>例如在 Slide 105 的配置中，每轮循环包含 $1$ 条 <code>mla</code>（占 3 周期）与 $1$ 条 <code>mul</code>（占 2 周期）共用单个非流水化乘法端口，因此乘法端口给出的吞吐下界为 $3 + 2 = 5\text{ 周期/迭代}$。（同样地，真实 CPU 受到前端、缓存等因素影响，可能略逊于该理论上界。）</p>
+<h4>（2）乱序执行带来的软件启示（Slide 107）</h4>
+<ul>
+<li><strong>对“手工精排指令”的敏感度大幅降低</strong>：相比顺序处理器，OoO 架构赋予软件更好的<strong>性能可移植性（Performance Portability）</strong>。编译器优化固然仍然重要，但微调指令顺序的紧迫性显著降低。</li>
+<li><strong>极大简化了程序性能分析的心智模型</strong>：在分析现代 OoO CPU 上的紧凑循环性能时，只需分别估算两个边界：
+<ol>
+<li><strong>吞吐下界（Throughput Bound）</strong>：由各类执行端口的可用带宽决定；</li>
+<li><strong>延迟下界（Latency Bound）</strong>：由数据流图中“关键路径”的延迟决定；</li>
+</ol>
+<ul>
+<li><strong>二者中较慢（耗时更长）的那个边界，通常就能给出真实程序性能的极佳近似</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="七扩展-ilp-的硬件瓶颈与转向多核slides-108112">七、扩展 ILP 的硬件瓶颈与转向多核（Slides 108–112）</h2>
+<h3 id="71-超标量调度的-ow2-复杂度墙slides-108110">7.1 超标量调度的 $O(W^2)$ 复杂度墙（Slides 108–110）</h3>
+<p>回到开篇的灵魂之问：<strong>既然流水线和乱序执行如此强大，为何 ILP 最终耗尽了增长潜力？</strong></p>
+<p>核心障碍之一在于<strong>超标量动态调度极其复杂且极难扩展</strong>：</p>
+<ul>
+<li><strong>核心问题</strong>：处理器何时才能安全地并行发射两条指令？</li>
+<li><strong>回答</strong>：当且仅当它们彼此独立（无未解决的数据依赖）。</li>
+<li>为了在每个周期检测发射窗口内指令间的依赖关系，硬件必须<strong>对所有候选指令的输入与输出寄存器进行两两比对</strong>。</li>
+<li>若处理器的发射宽度（Issue Width）为 $W$，所需的比较电路规模按 <strong>$O(W^2)$</strong> 二次方增长！这种平方级复杂度使得无限加宽超标量宽度在面积、时序与功耗上完全不可行。</li>
+</ul>
+<h3 id="72-ilp-的三重根本极限slide-111">7.2 ILP 的三重根本极限（Slide 111）</h3>
+<p>综合微架构与程序特征，ILP 面临三道难以逾越的硬墙：</p>
+<ol>
+<li><strong>程序本身的固有 ILP 有限</strong>：即便假设存在理想无代价的完美调度器，<strong>超过 8-wide 的发射宽度对大多数通用串行程序也几乎不再带来加速</strong>。一个 4-wide 超标量搭配 20 级流水线的处理器同时在途指令数已达 $4 \times 20 = 80$ 条，现代高性能 OoO 核心甚至需要在缓冲区（ROB/IQ）中维持数百条在途指令，才能勉强榨取有限的并行度。</li>
+<li><strong>流水线深度存在硬上限</strong>：流水线越深，分支误预测导致的冲刷惩罚越大；同时，处理器主频（GHz）已受到功耗墙的严格锁死，单纯切细流水线换取高主频已无利可图。</li>
+<li><strong>动态调度开销极其高昂</strong>：乱序调度所需的重命名、唤醒、选择、旁路与重排序硬件消耗了不成比例的芯片面积与动态功耗。</li>
+</ol>
+<h3 id="73-从-ilp-极限迈向多核时代slide-112">7.3 从 ILP 极限迈向多核时代（Slide 112）</h3>
+<ul>
+<li>ILP 技术本身极为成功，但它过于复杂且无法继续扩展。</li>
+<li><strong>从纯硬件能效视角来看，多核（Multicore）远比继续堆砌更宽更深的单核高效得多</strong>；但代价是——<strong>编写高效的并行软件非常困难</strong>！</li>
+<li>正因如此，整个计算产业曾尽最大可能推迟向多核的转型；当单核 ILP 与主频缩放彻底撞墙、多核转型最终不可避免地到来时，CPU 微架构一度得到简化，以在同样面积与功耗下容纳更多核心。</li>
+<li>直到今天，大量应用程序与开发者仍然在努力学习如何高效地驾驭多核并行硬件——这正是 CMU 15-418 后续全部课程的核心主题。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../01_whyparallelism/"><span class="pager-dir">← 上一节 (Lec 01)</span><span class="pager-title">L01 为什么需要并行计算</span></a>
+        <a class="pager-card next" href="../03_basicarch/"><span class="pager-dir">下一节 (Lec 03) →</span><span class="pager-title">L03 现代多核与 SIMD/SMT</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一处理器形态分化与硬件并行哲学slides-114">一、处理器形态分化与硬件并行哲学（Slides 1–14）</a></li><li class="toc-h3"><a href="#11-为何存在如此多类型的处理器slides-24">1.1 为何存在如此多类型的处理器？（Slides 2–4）</a></li><li class="toc-h3"><a href="#12-并行贯穿体系结构并行在哪里由谁寻找slides-57">1.2 并行贯穿体系结构：并行在哪里？由谁寻找？（Slides 5–7）</a></li><li class="toc-h3"><a href="#13-芯片面积可视化对比控制调度-vs-纯粹计算slides-811">1.3 芯片面积可视化对比：控制调度 vs. 纯粹计算（Slides 8–11）</a></li><li class="toc-h3"><a href="#14-本讲核心路线图slides-1214">1.4 本讲核心路线图（Slides 12–14）</a></li><li class="toc-h2"><a href="#二贯穿案例多项式求值的-arm-汇编与动态指令流slides-1522">二、贯穿案例：多项式求值的 ARM 汇编与动态指令流（Slides 15–22）</a></li><li class="toc-h3"><a href="#21-c-语言实现与-arm-编译结果slides-1518">2.1 C 语言实现与 ARM 编译结果（Slides 15–18）</a></li><li class="toc-h3"><a href="#22-动态指令执行轨迹polya-3-xslides-1922">2.2 动态指令执行轨迹：poly(A, 3, x)（Slides 19–22）</a></li><li class="toc-h2"><a href="#三软硬件契约与简单顺序-cpu-模型slides-2336">三、软硬件契约与简单顺序 CPU 模型（Slides 23–36）</a></li><li class="toc-h3"><a href="#31-体系结构与微架构的边界slide-23">3.1 体系结构与微架构的边界（Slide 23）</a></li><li class="toc-h3"><a href="#32-四阶段简单顺序-cpu-模型slides-2436">3.2 四阶段简单顺序 CPU 模型（Slides 24–36）</a></li><li class="toc-h2"><a href="#四指令流水线与三大冒险slides-3765">四、指令流水线与三大冒险（Slides 37–65）</a></li><li class="toc-h3"><a href="#41-流水线并行利用-ilp-填满硬件slides-3745">4.1 流水线并行：利用 ILP 填满硬件（Slides 37–45）</a></li><li class="toc-h3"><a href="#42-数据冒险流水线停顿与数据前递slides-4656">4.2 数据冒险、流水线停顿与数据前递（Slides 46–56）</a></li><li class="toc-h3"><a href="#43-控制冒险流水线冲刷与分支投机slides-5763">4.3 控制冒险、流水线冲刷与分支投机（Slides 57–63）</a></li><li class="toc-h3"><a href="#44-流水线小结与软件启示slides-6465">4.4 流水线小结与软件启示（Slides 64–65）</a></li><li class="toc-h2"><a href="#五数据流模型与乱序执行out-of-order-executionslides-66103">五、数据流模型与乱序执行（Out-of-Order Execution）（Slides 66–103）</a></li><li class="toc-h3"><a href="#51-通过数据流突破虚假依赖slides-6667">5.1 通过数据流突破虚假依赖（Slides 66–67）</a></li><li class="toc-h3"><a href="#52-案例多项式求值的数据流图与理想执行slides-6880">5.2 案例：多项式求值的数据流图与理想执行（Slides 68–80）</a></li><li class="toc-h3"><a href="#53-乱序执行ooo微架构与核心硬件机制slides-8183">5.3 乱序执行（OoO）微架构与核心硬件机制（Slides 81–83）</a></li><li class="toc-h3"><a href="#54-从窄乱序的失败到超标量乱序执行slides-84103">5.4 从窄乱序的失败到超标量乱序执行（Slides 84–103）</a></li><li class="toc-h2"><a href="#六结构冒险与吞吐下界slides-104107">六、结构冒险与吞吐下界（Slides 104–107）</a></li><li class="toc-h3"><a href="#61-专用执行单元与结构冒险slides-104105">6.1 专用执行单元与结构冒险（Slides 104–105）</a></li><li class="toc-h3"><a href="#62-吞吐下界与-ooo-软件启示slides-106107">6.2 吞吐下界与 OoO 软件启示（Slides 106–107）</a></li><li class="toc-h2"><a href="#七扩展-ilp-的硬件瓶颈与转向多核slides-108112">七、扩展 ILP 的硬件瓶颈与转向多核（Slides 108–112）</a></li><li class="toc-h3"><a href="#71-超标量调度的-ow2-复杂度墙slides-108110">7.1 超标量调度的 $O(W^2)$ 复杂度墙（Slides 108–110）</a></li><li class="toc-h3"><a href="#72-ilp-的三重根本极限slide-111">7.2 ILP 的三重根本极限（Slide 111）</a></li><li class="toc-h3"><a href="#73-从-ilp-极限迈向多核时代slide-112">7.3 从 ILP 极限迈向多核时代（Slide 112）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

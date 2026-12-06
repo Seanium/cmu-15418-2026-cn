@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 08：并行程序性能优化 II——通信开销、局部性与伪共享 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="Cache Blocking、通信-计算比、False Sharing 冲突与带宽饱和剖析" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/08_progperf2/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link active" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 08 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 08：并行程序性能优化 II——通信开销、局部性与伪共享</h1>
+        <p class="chapter-subtitle">Cache Blocking、通信-计算比、False Sharing 冲突与带宽饱和剖析</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/08_progperf2/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲对应 <strong>CMU 15-418 / 15-618（Fall 2026）</strong> 课件 <code>08_progperf2.pdf</code>（原课件封面标注为 Lecture 7：<em>Performance Optimization Part II: Locality, Communication, and Contention</em>，共 63 页）。继上一讲探讨任务分配（静态与动态调度、负载均衡与调度开销的权衡，以及“先简单实现、再剖析调优”的工程原则）之后，本讲将聚焦并行程序性能优化的另一核心维度：<strong>最小化通信代价（Communication Cost）、挖掘数据局部性（Locality）以及消除资源争用（Contention）</strong>。</p>
+<hr>
+<h2 id="一显式通信回顾消息传递网格求解器slides-19">一、显式通信回顾：消息传递网格求解器（Slides 1–9）</h2>
+<p>为了清晰剖析并行程序中的通信行为，我们首先回顾<strong>消息传递模型（Message Passing Model）</strong>下的 2D 网格求解器（Grid Solver），因为该模型会将所有跨线程通信以 <code>send</code> / <code>recv</code> 调用的形式显式暴露出来。</p>
+<h3 id="11-私有地址空间与幽灵单元ghost-cells">1.1 私有地址空间与幽灵单元（Ghost Cells）</h3>
+<p>在消息传递编程模型中，每个线程运行在各自独立的地址空间中。假设有 4 个线程协作计算一个 $N \times N$ 网格，网格数据被划分为 4 块独立分配的内存区域（即 4 个每线程私有的局部数组 <code>local_data</code>）。</p>
+<p>由于网格模板更新（Stencil Update）需要读取上下左右相邻格点的值，跨越线程分区的边界元素必须在本地地址空间中进行<strong>数据复制（Data Replication）</strong>，程序才能正确执行：</p>
+<ul>
+<li><strong>幽灵单元（Ghost Cells）</strong>：从远程线程地址空间复制而来的边界网格单元。通常称幽灵单元中的数据“归属于（owned by）”其他线程。</li>
+<li>例如在红黑（Red-Black）网格求解中，当所有红色单元更新完成后，Thread 1 与 Thread 3 分别向 Thread 2 发送相邻边界行；Thread 2 接收到这两行最新的红格数据后，才能在下一阶段正确更新其本地的黑色单元。</li>
+</ul>
+<p>Thread 2 的局部内存分配与接收幽灵行逻辑如下（Slide 5）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">float</span>* local_data = allocate(N+<span class="hljs-number">2</span>, rows_per_thread+<span class="hljs-number">2</span>);
+<span class="hljs-type">int</span> tid = get_thread_id();
+<span class="hljs-type">int</span> bytes = <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * (N+<span class="hljs-number">2</span>);
+<span class="hljs-comment">// receive ghost row cells (white dots)</span>
+recv(&amp;local_data[<span class="hljs-number">0</span>,<span class="hljs-number">0</span>], bytes, tid<span class="hljs-number">-1</span>);
+recv(&amp;local_data[rows_per_thread+<span class="hljs-number">1</span>,<span class="hljs-number">0</span>], bytes, tid+<span class="hljs-number">1</span>);
+<span class="hljs-comment">// Thread 2 now has data necessary to perform</span>
+<span class="hljs-comment">// future computation</span>
+</code></pre>
+<h3 id="12-消息传递网格求解器完整伪代码slide-6">1.2 消息传递网格求解器完整伪代码（Slide 6）</h3>
+<p>下面给出完整的消息传递网格求解器伪代码（源自 Culler, Singh, and Gupta）。其整体结构与共享地址空间版本相似，但所有数据交换与全局规约都显式体现在消息收发中：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> N;
+<span class="hljs-type">int</span> tid = get_thread_id();
+<span class="hljs-type">int</span> rows_per_thread = N / get_num_threads();
+<span class="hljs-type">float</span>* localA = allocate(rows_per_thread+<span class="hljs-number">2</span>, N+<span class="hljs-number">2</span>);
+<span class="hljs-comment">// assume localA is initialized with starting values</span>
+<span class="hljs-comment">// assume MSG_ID_ROW, MSG_ID_DONE, MSG_ID_DIFF are constants used as msg ids</span>
+<span class="hljs-comment">//////////////////////////////////////</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">()</span> {
+    <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
+    <span class="hljs-keyword">while</span> (!done) {
+        <span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
+        <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>)
+            send(&amp;localA[<span class="hljs-number">1</span>,<span class="hljs-number">0</span>], <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>)*(N+<span class="hljs-number">2</span>), tid<span class="hljs-number">-1</span>, MSG_ID_ROW);
+        <span class="hljs-keyword">if</span> (tid != get_num_threads()<span class="hljs-number">-1</span>)
+            send(&amp;localA[rows_per_thread,<span class="hljs-number">0</span>], <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>)*(N+<span class="hljs-number">2</span>), tid+<span class="hljs-number">1</span>, MSG_ID_ROW);
+        <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>)
+            recv(&amp;localA[<span class="hljs-number">0</span>,<span class="hljs-number">0</span>], <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>)*(N+<span class="hljs-number">2</span>), tid<span class="hljs-number">-1</span>, MSG_ID_ROW);
+        <span class="hljs-keyword">if</span> (tid != get_num_threads()<span class="hljs-number">-1</span>)
+            recv(&amp;localA[rows_per_thread+<span class="hljs-number">1</span>,<span class="hljs-number">0</span>], <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>)*(N+<span class="hljs-number">2</span>), tid+<span class="hljs-number">1</span>, MSG_ID_ROW);
+
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;rows_per_thread+<span class="hljs-number">1</span>; i++) {
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;n+<span class="hljs-number">1</span>; j++) {
+                <span class="hljs-type">float</span> prev = localA[i,j];
+                localA[i,j] = <span class="hljs-number">0.2</span> * (localA[i<span class="hljs-number">-1</span>,j] + localA[i,j] + localA[i+<span class="hljs-number">1</span>,j] +
+                                     localA[i,j<span class="hljs-number">-1</span>] + localA[i,j+<span class="hljs-number">1</span>]);
+                my_diff += <span class="hljs-built_in">fabs</span>(localA[i,j] - prev);
+            }
+        }
+
+        <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>) {
+            send(&amp;mydiff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), <span class="hljs-number">0</span>, MSG_ID_DIFF);
+            recv(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), <span class="hljs-number">0</span>, MSG_ID_DONE);
+        } <span class="hljs-keyword">else</span> {
+            <span class="hljs-type">float</span> remote_diff;
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;get_num_threads()<span class="hljs-number">-1</span>; i++) {
+                recv(&amp;remote_diff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), i, MSG_ID_DIFF);
+                my_diff += remote_diff;
+            }
+            <span class="hljs-keyword">if</span> (my_diff/(N*N) &lt; TOLERANCE)
+                done = <span class="hljs-literal">true</span>;
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;get_num_threads()<span class="hljs-number">-1</span>; i++)
+                send(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
+        }
+    }
+}
+</code></pre>
+<blockquote>
+<p><strong>代码流程说明</strong>（注：原课件伪代码中保留了 <code>n+1</code>、<code>mydiff</code>、<code>MSD_ID_DONE</code> 及规约循环上界等手写简记形式）：</p>
+<ol>
+<li><strong>边界交换</strong>：向相邻线程发送本地首行/末行，并接收对方的边界行存入本地幽灵行。</li>
+<li><strong>本地计算</strong>：与共享地址空间版求解器完全一致，在本地数组上执行五点模板迭代并累加误差 <code>my_diff</code>。</li>
+<li><strong>收敛规约</strong>：所有非零线程将 <code>my_diff</code> 发给 Thread 0；Thread 0 汇总全局误差、判定是否满足 <code>&lt; TOLERANCE</code>，再将布尔标志 <code>done</code> 广播回其余线程。</li>
+</ol>
+</blockquote>
+<h3 id="13-同步阻塞收发语义与死锁消除slides-78">1.3 同步（阻塞）收发语义与死锁消除（Slides 7–8）</h3>
+<p>在<strong>同步阻塞式（Synchronous / Blocking）</strong>消息传递语义下：</p>
+<ul>
+<li><code>send(foo)</code>：发送方将缓冲区 <code>foo</code> 中的数据拷入网络缓冲区并发出消息，直到<strong>收到接收方已将数据完整放入其地址空间的确认（ACK）</strong>后，<code>send()</code> 才会返回。</li>
+<li><code>recv(bar)</code>：接收方收到消息后将数据拷入地址空间的缓冲区 <code>bar</code>，并向发送方回发确认（ACK），随后 <code>recv()</code> 返回。</li>
+</ul>
+<pre><code class="hljs language-text">Sender:   Call SEND(foo) ─▶ 拷贝 foo 至网络缓冲区 ─▶ 发送消息 ─────────────────▶ 收到 ACK ─▶ SEND() 返回
+                                                      │                             ▲
+Receiver:                        Call RECV(bar) ─────▶ 接收消息 ─▶ 拷贝数据至 bar ─▶ 发送 ACK ─▶ RECV() 返回
+</code></pre>
+<p>在上述阻塞语义下，Slide 6 的代码会发生<strong>死锁（Deadlock）</strong>：所有线程先齐刷刷调用 <code>send()</code>，都在等待邻居调用 <code>recv()</code> 返回 ACK，导致没有任何线程能推进到 <code>recv()</code> 语句。</p>
+<p>修复方案是采用<strong>奇偶错峰配对（Even-Odd Staggering）</strong>：偶数号线程先发后收，奇数号线程先收后发（Slide 8）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> N;
+<span class="hljs-type">int</span> tid = get_thread_id();
+<span class="hljs-type">int</span> rows_per_thread = N / get_num_threads();
+<span class="hljs-type">float</span>* localA = allocate(rows_per_thread+<span class="hljs-number">2</span>, N+<span class="hljs-number">2</span>);
+<span class="hljs-comment">// assume localA is initialized with starting values</span>
+<span class="hljs-comment">// assume MSG_ID_ROW, MSG_ID_DONE, MSG_ID_DIFF are constants used as msg ids</span>
+<span class="hljs-comment">//////////////////////////////////////</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">()</span> {
+    <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
+    <span class="hljs-keyword">while</span> (!done) {
+        <span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
+        <span class="hljs-keyword">if</span> (tid % <span class="hljs-number">2</span> == <span class="hljs-number">0</span>) {
+            sendDown(); recvDown();
+            sendUp();   recvUp();
+        } <span class="hljs-keyword">else</span> {
+            recvUp();   sendUp();
+            recvDown(); sendDown();
+        }
+        ...
+    }
+}
+</code></pre>
+<p>在时间轴上，所有相邻线程对（如 <code>T0↔T1</code>、<code>T2↔T3</code>、<code>T4↔T5</code>）首先完成第一轮无环配对收发，再依次完成跨奇偶边界（如 <code>T1↔T2</code>、<code>T3↔T4</code>）的配对收发，彻底消除了循环等待死锁。</p>
+<h3 id="14-非阻塞异步收发与计算-通信重叠slide-9">1.4 非阻塞（异步）收发与计算-通信重叠（Slide 9）</h3>
+<p>为了避免处理器在等待网络传输期间空转，消息传递库通常提供<strong>非阻塞异步（Non-blocking Asynchronous）</strong>接口：</p>
+<ul>
+<li><code>h1 = send(foo)</code>：立即返回句柄 <code>h1</code>。由于底层消息库会与应用程序线程<strong>并发地</strong>把 <code>foo</code> 拷入网络缓冲区并发送，在调用 <code>checksend(h1)</code> 确认发送完成前，应用线程<strong>不得修改</strong>缓冲区 <code>foo</code>；但线程可以在此期间执行其他无关计算。</li>
+<li><code>h2 = recv(bar)</code>：立即登记接收意图并返回句柄 <code>h2</code>。应用线程可以继续执行其他工作，在需要读取 <code>bar</code> 之前调用 <code>checkrecv(h2)</code> 确认数据已由消息库拷贝到位。</li>
+</ul>
+<pre><code class="hljs language-text">Sender:   h1 = SEND(foo) ─▶ [应用继续做其他计算 ‖ 后台拷贝 foo 并发送消息] ─▶ CHECKSEND(h1) (此后可安全修改 foo)
+                                                            │
+Receiver: h2 = RECV(bar) ─▶ [应用继续做其他计算 ‖ 后台接收并拷贝至 bar   ] ─▶ CHECKRECV(h2) (此后可安全读取 bar)
+</code></pre>
+<hr>
+<h2 id="二延迟带宽与流水线通信模型slides-1028">二、延迟、带宽与流水线通信模型（Slides 10–28）</h2>
+<h3 id="21-延迟latency与吞吐量带宽throughput-bandwidth回顾slides-1017">2.1 延迟（Latency）与吞吐量/带宽（Throughput / Bandwidth）回顾（Slides 10–17）</h3>
+<p>课件以“从旧金山驾车前往匹兹堡（距离约 $4{,}000\text{ km}$）”的经典直观示例来区分<strong>延迟</strong>与<strong>吞吐量</strong>：</p>
+<ul>
+<li>若单车时速为 $100\text{ km/hr}$，单人从旧金山抵达匹兹堡的<strong>延迟（Latency）</strong>为 $40\text{ 小时}$。</li>
+<li>若公路上每隔 $1\text{ km}$ 有一辆车连续行驶，则每 $\frac{1}{100}\text{ 小时}$ 就有一辆车抵达匹兹堡，<strong>吞吐量（Throughput）</strong>为 $100\text{ 人/小时}$。</li>
+</ul>
+<p>提升吞吐量有两条基本路径（Slide 15）：</p>
+<ol>
+<li><strong>方法一：提升单路速度（降低单次操作延迟）</strong>——将车速提升至 $150\text{ km/hr}$（保持车距 $1\text{ km}$），吞吐量升至 $150\text{ 人/小时}$。</li>
+<li><strong>方法二：增加并行通道（空间并行）</strong>——保持车速 $100\text{ km/hr}$，将公路扩建为 3 条车道，吞吐量直接翻三倍至 $300\text{ 人/小时}$。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/08_progperf2_s15.png" alt="Slide 15：提升吞吐量的两种路径对比。上方方法一通过提高单车行驶速度（150 km/hr）将吞吐量提升至 150 人/小时；下方方法二保持车速 100 km/hr 不变，通过扩建至 3 条并行车道将吞吐量提升至 300 人/小时。" loading="lazy" /><figcaption>Slide 15：提升吞吐量的两种路径对比。上方方法一通过提高单车行驶速度（150 km/hr）将吞吐量提升至 150 人/小时；下方方法二保持车速 100 km/hr 不变，通过扩建至 3 条并行车道将吞吐量提升至 300 人/小时。</figcaption></figure>
+<p>将上述概念严格映射回计算机系统与网络领域（Slide 16）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">性能指标</th>
+<th style="text-align:left">定义</th>
+<th style="text-align:left">计算机系统典型实例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>延迟（Latency）</strong></td>
+<td style="text-align:left">完成<strong>单个</strong>操作所需的全部时间</td>
+<td style="text-align:left">一次缓存未命中（Cache Miss）访存耗时 $200\text{ cycles}$；一个网络包从本机发往 Google 耗时 $20\text{ ms}$；在 Piazza 上提问后 $10\text{ 分钟}$ 得到回复</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>带宽 / 吞吐量（Bandwidth / Throughput）</strong></td>
+<td style="text-align:left">单位时间内能够完成的<strong>操作速率</strong></td>
+<td style="text-align:left">内存子系统向处理器供数速率为 $25\text{ GB/s}$；通信链路每秒可发送 $1{,}000\text{ 万}$ 条消息；助教每天在 Piazza 上回答 $50$ 个问题</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>非流水线瓶颈（Slide 17）</strong>：如果系统规定同一时刻公路上<strong>只能有一辆车</strong>（必须等前一辆车到达匹兹堡后，下一辆车才能从旧金山出发），那么吞吐量会急剧退化为延迟的倒数：
+\[\text{Throughput} = \frac{1}{\text{Latency}} = \frac{1}{40}\text{ 人/小时}\]</p>
+<h3 id="22-流水线化pipeliningslides-1823">2.2 流水线化（Pipelining）（Slides 18–23）</h3>
+<p><strong>流水线（Pipelining）</strong>是将单个长操作拆分为多个串行子阶段，使不同任务重叠占用不同硬件部件，从而<strong>在不成倍复制执行资源的前提下大幅提升吞吐量</strong>：</p>
+<ul>
+<li><strong>洗衣流程示例（Slides 19–21）</strong>：单批衣物需经过洗衣（45 分钟）、烘干（60 分钟）、叠衣（15 分钟），单批总延迟为 $2\text{ 小时}$。若通过复制硬件（两台洗衣机 + 两台烘干机）来提升吞吐，资源开销翻倍（2× 资源换取 $1\text{ 批/小时}$）；而采用流水线重叠执行，仅需<strong>单台洗衣机 + 单台烘干机</strong>即可达到 $1\text{ 批/小时}$ 的稳态吞吐量（单批延迟仍为 $2\text{ 小时}$）。</li>
+<li><strong>四级指令流水线（Slide 22）</strong>：将每条指令拆分为取指（<code>IF</code>）、译码与读寄存器（<code>D</code>）、执行（<code>EX</code>）、写回（<code>WB</code>）四个子阶段。单条指令延迟为 $4\text{ cycles}$，但稳态吞吐量可达 $1\text{ instruction/cycle}$（注：相邻指令存在数据依赖时必须处理冒险以保证正确性）。将指令拆分为更短、更简单的步骤还能大幅提高主频（例如 Intel Core i7 的可变深度流水线约为 15–20 级）。</li>
+<li><strong>细化流水线级数的等效效应（Slide 23）</strong>：回到高速公路类比，将行驶任务划分为更小的子区间——车速仍为 $100\text{ km/hr}$，但将车间距离从 $1\text{ km}$ 压缩至 $500\text{ m}$，吞吐量便从 $100\text{ 人/小时}$ 翻倍至 $200\text{ 人/小时}$，其吞吐效果等同于保持 $1\text{ km}$ 车距但将车速提高一倍至 $200\text{ km/hr}$。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/08_progperf2_s23.png" alt="Slide 23：流水线粒度细化与吞吐量提升的直观类比。上方将任务划分为每段 1 km，车速 100 km/hr 时吞吐量为 100 人/小时；下方将子阶段细化为每段 500 m，车速不变但并发在途车辆翻倍，吞吐量达到 200 人/小时（等效于 1 km 间距下车速翻倍）。" loading="lazy" /><figcaption>Slide 23：流水线粒度细化与吞吐量提升的直观类比。上方将任务划分为每段 1 km，车速 100 km/hr 时吞吐量为 100 人/小时；下方将子阶段细化为每段 500 m，车速不变但并发在途车辆翻倍，吞吐量达到 200 人/小时（等效于 1 km 间距下车速翻倍）。</figcaption></figure>
+<h3 id="23-通信时间与通信代价的分析模型slides-2427">2.3 通信时间与通信代价的分析模型（Slides 24–27）</h3>
+<h4>（1）简单非流水线通信模型（Slide 24）</h4>
+<p>设发送一条大小为 $n$ 字节的消息，链路的启动延迟（Start-up Latency，即首个比特到达目的地所需时间）为 $T_0$，链路传输带宽为 $B$，则总传输延迟为：
+\[T(n) = T_0 + \frac{n}{B}\]</p>
+<p>如果处理器必须等上一条消息完全发送完毕后才能发出下一条消息，则该链路的<strong>有效带宽（Effective Bandwidth）</strong>为：
+\[B_{\text{eff}}(n) = \frac{n}{T(n)} = \frac{n}{T_0 + n/B}\]</p>
+<p>由此可见，有效带宽强依赖于单次传输的数据量 $n$：<strong>大消息能够摊销（Amortize）固定的启动延迟 $T_0$</strong>，使 $B_{\text{eff}}$ 趋近于峰值带宽 $B$；而频繁发送小消息会导致绝大部分时间浪费在 $T_0$ 上。</p>
+<h4>（2）通用三段式通信模型与流水线通信（Slides 25–26）</h4>
+<p>在更真实的系统（如包含多跳异构带宽链路的网络，源自 Culler, Singh, and Gupta）中，发送一条 $n$-bit 消息的完整时间可分解为三个部分：</p>
+<p>\[\text{Total Communication Time} = \text{Overhead} + \text{Occupancy} + \text{Network Delay}\]</p>
+<ol>
+<li><strong>开销（Overhead）</strong>：处理器自身参与通信所消耗的时间（如调用发送/接收 API、将消息拷贝进/出网络缓冲区）。</li>
+<li><strong>占用时间（Occupancy）</strong>：数据通过系统中<strong>最慢瓶颈部件</strong>所占用的时间（例如通过慢速链路 Link 1 耗时 $n / B_{\text{small}}$）。</li>
+<li><strong>网络延迟（Network Delay）</strong>：其余所有传输时间（包括传播启动延迟 $T_0$ 以及通过其余较快链路的时间）。</li>
+</ol>
+<p>当通信采用<strong>流水线化（Pipelined Communication）</strong>连续发送多条消息时（Slide 26）：</p>
+<ul>
+<li><strong>稳态通信速率完全由瓶颈部件的占用时间决定</strong>：$\text{Message Rate} = \frac{1}{\text{Occupancy}}$。</li>
+<li>当发送端突发（Burst）发送消息的速率高于 $1/\text{Occupancy}$ 时，来不及发出的消息会暂存在网络缓冲区中（假设缓冲区最多容纳 2 条消息）；一旦缓冲区满，背压机制将<strong>阻塞（Block）</strong>发送端，直至瓶颈链路腾出空位。</li>
+</ul>
+<h4>（3）“代价（Cost）”与重叠隐藏（Overlap）（Slide 27）</h4>
+<p>在性能优化语境下，<strong>代价（Cost）</strong>特指操作对程序最终执行时间（或能耗等目标指标）产生的<strong>实际净影响</strong>。例如，“内存带宽受限的 <code>saxpy</code> 导致 ALU 利用率极低”本质上是在支付等待内存数据的代价。</p>
+<p>因此，真正拖慢程序运行的<strong>总通信代价</strong>应当扣除能够与其他工作并行重叠的部分：
+\[\text{Total Communication Cost} = \text{Communication Time} - \text{Overlap}\]</p>
+<p>其中 <strong>Overlap（重叠部分）</strong> 既可以是通信与<strong>计算</strong>的重叠（例如使用异步 <code>send</code>/<code>recv</code>），也可以是<strong>多条通信彼此之间</strong>的重叠（例如流水线发送）。</p>
+<h3 id="24-将并行系统视为扩展的存储层次结构slide-28">2.4 将并行系统视为扩展的存储层次结构（Slide 28）</h3>
+<p>本课程要求以极为广义的视角来理解“<strong>通信</strong>”：处理器与本地缓存之间、处理器与本地主存之间、处理器与其他核心私有缓存之间、乃至处理器与集群远程节点内存之间的数据移动，本质上都是通信。从单个处理器的视角出发，整个并行系统构成一个<strong>扩展存储层次结构（Extended Memory Hierarchy）</strong>：</p>
+<pre><code class="hljs language-text">自顶向下：延迟越来越高 ↑ ｜ 带宽越来越低 ↓ ｜ 容量越来越大 ↑
+────────────────────────────────────────────────────────
+  Processor Registers (寄存器)
+     ▼
+  Local L1 Cache (本地一级缓存)
+     ▼
+  Local L2 Cache (本地二级缓存)
+     ▼
+  L2 Cache of Another Core (其他核的二级缓存) / Shared L3 Cache (共享三级缓存)
+     ▼
+  Local Memory (本地主存 DRAM)
+     ▼
+  Remote Memory — 1 Network Hop (单跳远程节点内存)
+     ▼
+  Remote Memory — N Network Hops (多跳远程节点内存)
+</code></pre>
+<p>任何无法在当前本地层级命中的访存请求，都会触发与下一层级的“通信”。因此，<strong>局部性管理（Managing Locality）在存储层次的每一个层级上都至关重要</strong>。</p>
+<hr>
+<h2 id="三固有通信人为通信与缓存缺失-4c-模型slides-2938">三、固有通信、人为通信与缓存缺失 4C 模型（Slides 29–38）</h2>
+<p>从成因来看，并行程序中的一切通信都可以严格划分为两类：<strong>固有通信（Inherent Communication）</strong>与<strong>人为通信（Artifactual Communication）</strong>。</p>
+<h3 id="31-固有通信与算术强度slides-3033">3.1 固有通信与算术强度（Slides 30–33）</h3>
+<p><strong>固有通信（Inherent Communication）</strong>是指在给定并行算法与任务分配方案下，为了保证算法正确性而<strong>从根本上必须发生</strong>的数据交换（假设拥有无限大容量的缓存、最小粒度的精确传输等理想硬件条件）。例如，在消息传递网格求解器中，向邻居交换幽灵行就是固有通信。</p>
+<p>为量化通信相对计算的比重，我们定义<strong>通信计算比（Communication-to-Computation Ratio）</strong>：
+\[\text{Communication-to-Computation Ratio} = \frac{\text{通信量（例如字节数 Bytes）}}{\text{计算量（例如指令数或浮点操作数）}}\]</p>
+<p>若分母替换为计算耗时，该比值直接给出了代码所需的<strong>平均带宽需求</strong>。将通信计算比取倒数，即得到更直观且越大越好的<strong>算术强度（Arithmetic Intensity, AI）</strong>：
+\[\text{Arithmetic Intensity} = \frac{1}{\text{Communication-to-Computation Ratio}} = \frac{\text{计算量}}{\text{通信量}}\]</p>
+<p>由于现代并行处理器的计算吞吐与访存带宽之比极高（回想第 2 讲中的逐元素向量乘法），程序必须具备<strong>高算术强度（低通信计算比）</strong>才能充分喂饱算力单元。</p>
+<h4>通过优化任务分配降低固有通信（Slides 32–33）</h4>
+<p>以 $P$ 个处理器求解 $N \times N$ 网格的五点模板问题为例，不同的任务分配方式会带来截然不同的固有通信缩放规律：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">分配策略</th>
+<th style="text-align:center">每处理器计算元素数</th>
+<th style="text-align:center">每处理器通信元素数（幽灵边界）</th>
+<th style="text-align:center">算术强度（$\text{计算}/\text{通信}$）</th>
+<th style="text-align:left">扩展性特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1D 交错分配（1D Interleaved）</strong></td>
+<td style="text-align:center">$\approx \dfrac{N^2}{P}$</td>
+<td style="text-align:center">$\approx 2 \cdot \dfrac{N^2}{P}$</td>
+<td style="text-align:center">$= \dfrac{1}{2}$</td>
+<td style="text-align:left">常数级极低算术强度；每行上下邻居均归属其他处理器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>1D 分块分配（1D Blocked）</strong></td>
+<td style="text-align:center">$\approx \dfrac{N^2}{P}$</td>
+<td style="text-align:center">$\approx 2N$</td>
+<td style="text-align:center">$\propto \dfrac{N}{P}$</td>
+<td style="text-align:left">通信量与网格边长 $N$ 成正比，但算术强度随 $P$ 线性下降</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2D 分块分配（2D Blocked）</strong></td>
+<td style="text-align:center">$\approx \dfrac{N^2}{P}$</td>
+<td style="text-align:center">$\approx 4 \cdot \dfrac{N}{\sqrt{P}}$</td>
+<td style="text-align:center">$\propto \dfrac{N}{\sqrt{P}}$</td>
+<td style="text-align:left"><strong>渐近最优的二维局部性</strong>：单核通信量随 $P$ 亚线性缩放（$\propto 1/\sqrt{P}$），总通信量 $\propto N\sqrt{P}$ 优于 1D 的 $NP$</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="32-人为通信及其典型来源slides-3435">3.2 人为通信及其典型来源（Slides 34–35）</h3>
+<p><strong>人为通信（Artifactual Communication）</strong>是指除固有通信之外的<strong>所有其他通信</strong>，它完全源于实际机器体系结构的工程实现细节：</p>
+<ol>
+<li><strong>最小传输粒度限制（Minimum Transfer Granularity）</strong>：程序可能只需要读取单个 4 字节 <code>float</code>，但硬件必须以整条 64 字节缓存行（Cache Line）为单位从主存搬运——造成高达 <strong>16× 的冗余通信</strong>。</li>
+<li><strong>硬件运行规则导致的额外流量（System Rules of Operation）</strong>：例如写分配（Write-Allocate）缓存策略下，程序即使连续写入覆盖整整 16 个 4 字节 <code>float</code>（正好一整条 64 字节缓存行），硬件仍可能先将该缓存行从主存读入缓存，修改后再写回主存，产生 <strong>2× 带宽开销</strong>。</li>
+<li><strong>分布式内存数据放置不当（Poor Data Placement）</strong>：数据未存放在访问最频繁的处理器本地节点内存（NUMA 远端访问）。</li>
+<li><strong>有限的缓存复制容量（Finite Replication Capacity）</strong>：缓存容量不足以在两次访问之间留存同一份数据，导致相同数据被反复驱逐并重新从下级存储拉取。</li>
+</ol>
+<h3 id="33-缓存缺失的-4c-分类与工作集视角slides-3638">3.3 缓存缺失的 4C 分类与工作集视角（Slides 36–38）</h3>
+<p>在串行计算机系统（CMU 15-213）经典的 <strong>3C 模型</strong>基础上，并行体系结构新增了第四个 C——<strong>通信缺失（Communication Miss）</strong>，构成 <strong>4C 模型</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">缺失类型</th>
+<th style="text-align:left">英文名称</th>
+<th style="text-align:left">产生原因与缓解手段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>冷缺失 / 强制缺失</strong></td>
+<td style="text-align:left"><strong>Cold Miss</strong></td>
+<td style="text-align:left">首次访问某数据时必然触发，在串行程序中不可避免。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>容量缺失</strong></td>
+<td style="text-align:left"><strong>Capacity Miss</strong></td>
+<td style="text-align:left">程序活跃工作集（Working Set）大于缓存容量；可通过增大缓存容量或缩小算法工作集（如分块）来缓解。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>冲突缺失</strong></td>
+<td style="text-align:left"><strong>Conflict Miss</strong></td>
+<td style="text-align:left">由缓存映射与替换策略（如有限组相联度）引发；可通过提高相联度或调整应用访存步长/布局（如数组填充）来缓解。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>通信缺失（新增）</strong></td>
+<td style="text-align:left"><strong>Communication Miss</strong></td>
+<td style="text-align:left">并行系统中由<strong>固有通信</strong>或<strong>人为通信</strong>（如缓存一致性失效、跨核数据迁移）引发的缺失。</td>
+</tr>
+</tbody>
+</table></div>
+<p>从<strong>工作集视角（Working Set Perspective，Slides 37–38）</strong>观察任意存储层级的数据流量随缓存容量变化的曲线：</p>
+<ul>
+<li>曲线底部的水平基线由 <strong>冷缺失（Cold Misses） + 固有通信（Inherent Communication）</strong> 决定，无论缓存多大都无法消除。</li>
+<li>随着缓存容量增大，当容量分别跨越程序的<strong>第一工作集（First Working Set）</strong>与<strong>第二工作集（Second Working Set）</strong>拐点时，由容量不足与冲突引发的数据流量（Cache Capacity-Generated Traffic）会出现断崖式下跌。</li>
+<li>这条阶梯状拐点曲线与 CMU 15-213 中的经典“存储山（Memory Mountain）”/工作集容量曲线如出一辙，直接回答了体系结构设计师的关键问题：“<strong>针对目标工作负载，各级缓存应当配置多大容量才最具性价比？</strong>”</li>
+</ul>
+<hr>
+<h2 id="四降低通信开销的核心优化技术slides-3949">四、降低通信开销的核心优化技术（Slides 39–49）</h2>
+<h3 id="41-通过改变遍历顺序提升时间局部性缓存分块cache-blocking-loop-tilingslides-4043">4.1 通过改变遍历顺序提升时间局部性：缓存分块（Cache Blocking / Loop Tiling）（Slides 40–43）</h3>
+<p>考虑一个在<strong>行主序（Row-Major）</strong>布局的 $N \times N$ 网格上执行的五点模板求解器。假设每条缓存行容纳 <strong>4 个网格元素</strong>，缓存总容量为 <strong>24 个网格元素（即 6 条缓存行）</strong>。</p>
+<ol>
+<li><strong>常规行主序遍历的问题（Slides 40–42）</strong>：
+<ul>
+<li>更新第 1 行的红色内部元素时，必须加载第 0 行、第 1 行与第 2 行的对应缓存行。</li>
+<li>当扫完第 1 行末尾时，缓存中仅能留存该行右侧末尾的 6 条缓存行（如图中蓝色阴影所示），而行首左侧曾经加载过的元素如 $(0,2)$ 和 $(1,1)$ 已被全部逐出缓存！</li>
+<li>当循环折返开始处理第 2 行时，不得不重新从主存加载第 1 行与第 2 行行首的数据——这是典型的<strong>容量缺失（Capacity Miss）</strong>，根源在于<strong>对同一数据的两次访问时间间隔过长</strong>。</li>
+<li>在此遍历顺序下，<strong>每更新 4 个元素就需要从主存加载 3 条缓存行</strong>。</li>
+</ul>
+</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/08_progperf2_s41.png" alt="Slide 41：2D 网格求解器行主序遍历的缓存驻留状态图。网格按行主序存储，缓存行宽 4 个元素，缓存总容量 24 个元素（6 条缓存行）。处理完第一行全部红色节点后，蓝色区域显示缓存中仅保留了最右侧的 6 条缓存行，左侧较早访问的数据已被驱逐。" loading="lazy" /><figcaption>Slide 41：2D 网格求解器行主序遍历的缓存驻留状态图。网格按行主序存储，缓存行宽 4 个元素，缓存总容量 24 个元素（6 条缓存行）。处理完第一行全部红色节点后，蓝色区域显示缓存中仅保留了最右侧的 6 条缓存行，左侧较早访问的数据已被驱逐。</figcaption></figure>
+<ol start="2">
+<li><strong>分块遍历顺序（Blocked Iteration Order / Loop Tiling，Slide 43）</strong>：
+<ul>
+<li>借鉴 15-213 Cache Lab 的思想，将遍历顺序改为按窄列条带/子块推进：在缓存行被逐出之前，趁热打铁继续向下更新下一行对应的元素。</li>
+<li>借助这种时间局部性复用，加载同样的缓存行可以支撑更多行的更新，上述示例中访存开销立即减半至<strong>每更新 8 个元素仅加载 3 条缓存行</strong>（缓存命中率大幅提升）。</li>
+</ul>
+</li>
+</ol>
+<h3 id="42-通过循环融合loop-fusion提升时间局部性slide-44">4.2 通过循环融合（Loop Fusion）提升时间局部性（Slide 44）</h3>
+<p>当多个逐元素数组算子串联执行时，将它们<strong>融合（Fuse）</strong>进同一个循环可以消除中间数组的读写流量，直接提升算术强度。考虑计算 $E = D + (A + B) \times C$：</p>
+<p><strong>版本 A：模块化分步调用（如 Python 的 <code>numarray</code> / NumPy 风格）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">add</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C)</span> {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n; i++)
+        C[i] = A[i] + B[i];
+}
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">mul</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C)</span> {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n; i++)
+        C[i] = A[i] * B[i];
+}
+
+<span class="hljs-type">float</span>* A, *B, *C, *D, *E, *tmp1, *tmp2;
+<span class="hljs-comment">// assume arrays are allocated here</span>
+<span class="hljs-comment">// compute E = D + ((A + B) * C)</span>
+add(n, A, B, tmp1);
+mul(n, tmp1, C, tmp2);
+add(n, tmp2, D, E);
+</code></pre>
+<ul>
+<li>每个子函数每次算术操作都需要 <strong>2 次读 + 1 次写</strong>，单步算术强度仅为 $\frac{1}{3}$，三步合计共 $6$ 次读 $+ 3$ 次写 $= 9$ 次访存完成 $3$ 次算术运算，整体算术强度仍为 $\frac{3}{9} = \frac{1}{3}$（如果数组超过缓存容量，中间结果 <code>tmp1</code> 和 <code>tmp2</code> 必须完整落盘到主存后再被读回）。</li>
+</ul>
+<p><strong>版本 B：循环融合（Fused Loop）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">fused</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C, <span class="hljs-type">float</span>* D, <span class="hljs-type">float</span>* E)</span> {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n; i++)
+        E[i] = D[i] + (A[i] + B[i]) * C[i];
+}
+
+<span class="hljs-comment">// compute E = D + (A + B) * C</span>
+fused(n, A, B, C, D, E);
+</code></pre>
+<ul>
+<li>中间值 <code>A[i] + B[i]</code> 与 <code>(A[i] + B[i]) * C[i]</code> 完全驻留在寄存器中消费，无需写入或重读内存。</li>
+<li>总共仅需 <strong>4 次读 + 1 次写 = 5 次访存</strong>完成 <strong>3 次算术操作</strong>，算术强度从 $\frac{1}{3}$ 跃升至 $\frac{3}{5}$（在内存带宽受限时可带来最高约 $1.8\times$ 的加速！）。这也揭示了高性能编程中<strong>模块化抽象与内存局部性之间的典型权衡</strong>。</li>
+</ul>
+<h3 id="43-通过共享数据提升算术强度slide-45">4.3 通过共享数据提升算术强度（Slide 45）</h3>
+<p>除了单线程循环重排，在多线程调度层面也可以<strong>利用数据共享（Exploit Sharing）</strong>来降低固有通信：</p>
+<ul>
+<li><strong>协同调度（Co-location）</strong>：将同时操作同一数据结构的多个线程调度到<strong>同一处理器核心</strong>（或共享同一低级缓存的核组）上并发执行，直接把跨核通信转化为片上共享缓存复用。</li>
+<li><strong>典型实例：CUDA Thread Block（线程块）</strong>：CUDA 通过线程块这一抽象将彼此协作的计算局部化；同一线程块内的线程经常通过极高速的片上 <strong>CUDA Shared Memory</strong> 交换数据与同步，因此 GPU 硬件调度器始终保证<strong>同一个 Thread Block 内的所有线程被调度在同一个 GPU 核心（SM）上执行</strong>。</li>
+</ul>
+<h3 id="44-空间局部性缓存行粒度引发的人为通信与伪共享slides-4649">4.4 空间局部性、缓存行粒度引发的人为通信与伪共享（Slides 46–49）</h3>
+<p>通信粒度（传输粒度与缓存一致性粒度）若与数据布局不匹配，会诱发严重的人为通信：</p>
+<ol>
+<li><strong>2D 分块在行主序布局下的边界效应（Slide 47）</strong>：
+<ul>
+<li>假设采用 2D 分块分配，且网格按行主序存储，每条缓存行含 4 个元素。</li>
+<li>访问<strong>上下幽灵行</strong>时具有良好的空间局部性（读入的一条缓存行内 4 个元素全都是所需要的）。</li>
+<li>但访问<strong>左右幽灵列</strong>时空间局部性极差：算法本质上只需要左右邻居各 1 个元素，但硬件不得不搬运整条包含 4 个元素的缓存行！</li>
+<li>推论：<strong>在此类访问模式下，缓存行越大，人为通信量反而越高</strong>。</li>
+</ul>
+</li>
+<li><strong>伪共享（False Sharing）（Slide 48）</strong>：
+<ul>
+<li>假设数据按列对半切分给运行在核心 <code>P1</code> 和 <code>P2</code> 上的两个线程，两线程只读写各自分配的元素，<strong>算法上不存在任何固有通信</strong>。</li>
+<li>然而在行主序布局下，跨越列切分边界的那条缓存行同时包含了归属 <code>P1</code> 和归属 <code>P2</code> 的元素。</li>
+<li>当 <code>P1</code> 和 <code>P2</code> 并发写入各自元素时，真实硬件由于以<strong>缓存行粒度</strong>维护缓存一致性（详见后续缓存一致性讲义），会不断在两核之间夺取该缓存行的独占所有权，引发剧烈的<strong>人为一致性通信</strong>。</li>
+</ul>
+</li>
+<li><strong>消除跨界人为通信：分块数据布局（4D Block-Major Layout）（Slide 49）</strong>：
+<ul>
+<li>对比左侧的 <strong>2D 行主序数组布局</strong>（连续内存地址横向跨越多个线程分区的边界）与右侧的 <strong>4D 分块主序数组布局（Block-Major Layout）</strong>（连续内存地址严格收束在单个线程分区内部）。</li>
+<li><strong>关键区分</strong>：切勿混淆<strong>工作的分块分配（Blocked Assignment of Work）</strong>（左右两种方案均为分块分配）与<strong>地址空间中的分块数据布局（Blocked Data Layout）</strong>（仅右侧满足）。采用 4D 分块布局后，每个线程负责的子块在物理地址上连续，彻底消除了跨分区边界的伪共享，并显著提升了空间局部性与预取效率。</li>
+</ul>
+</li>
+</ol>
+<blockquote>
+<p><strong>延伸工程注记（AoS vs. SoA 布局与缓存行利用率）</strong>：上述“消除缓存行内无用载荷以减少人为通信”的思想同样直接指导着结构化数据的 <strong>结构体数组（AoS, Array of Structures）</strong> 与 <strong>数组结构体（SoA, Structure of Arrays）</strong> 选型。当并行核函数仅需遍历粒子数组中某 1–2 个字段（如 <code>pos_x</code>, <code>pos_y</code>）而结构体包含 64 字节的冗余属性（速度、颜色、质量等）时，AoS 布局会导致每条 64 字节缓存行大部分被冷字段占据（人为流量放大，并迫使 SIMD 执行昂贵的 Gather 指令）；转换为 SoA 布局后，热字段在内存中紧密连续排列，单条缓存行 100% 为有效载荷，直接最大化有效内存带宽与 SIMD 向量吞吐。</p>
+</blockquote>
+<hr>
+<h2 id="五资源争用与-gpu-粒子网格构建案例研究slides-5061">五、资源争用与 GPU 粒子网格构建案例研究（Slides 50–61）</h2>
+<h3 id="51-争用contention的本质与缓解架构slides-5054">5.1 争用（Contention）的本质与缓解架构（Slides 50–54）</h3>
+<p>任何硬件或软件资源（内存通道、互连链路、共享锁、服务器、乃至答疑时间的教授）在单位时间内能处理的事务吞吐量都是有限的。当大量请求在极短时间窗口内集中涌向同一资源时，该资源便成为<strong>热点（Hot Spot）</strong>，引发<strong>争用（Contention）</strong>，导致排队等待时间剧增、单次操作总耗时大幅拉长。</p>
+<p>课件以教授答疑时间（Office Hours）作定量对比（Slides 51–52）：</p>
+<ul>
+<li><strong>错峰预约（无争用，Slide 51）</strong>：两名学生分别预约 3:00pm 与 4:30pm，步行 5 分钟 + 答疑 5 分钟，排队 0 分钟，每人总时间代价均为 $10\text{ 分钟}$。</li>
+<li><strong>集中无预约答疑（高争用，Slide 52）</strong>：5 名学生在 3:00–3:20pm 集中抵达，虽然 Student 1 仍仅耗时 $10\text{ 分钟}$，但后续学生陷入长队列，Student 4 的总时间代价飙升至 $23\text{ 分钟}$（超过一半时间耗费在排队等待中）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/08_progperf2_s52.png" alt="Slide 52：共享资源争用导致的排队延迟放大示意图。5 名学生在 3:00–3:20pm 无预约窗口集中访问单一答疑资源（黄色为 5 分钟步行，灰色为排队等待，红色为 5 分钟实际处理），Student 1 耗时 10 分钟，而 Student 4 因排队阻塞总耗时暴增至 23 分钟。" loading="lazy" /><figcaption>Slide 52：共享资源争用导致的排队延迟放大示意图。5 名学生在 3:00–3:20pm 无预约窗口集中访问单一答疑资源（黄色为 5 分钟步行，灰色为排队等待，红色为 5 分钟实际处理），Student 1 耗时 10 分钟，而 Student 4 因排队阻塞总耗时暴增至 23 分钟。</figcaption></figure>
+<p>并行系统中缓解争用的两大经典结构模式（Slides 53–54）：</p>
+<ol>
+<li><strong>扁平通信 vs. 树形通信（Flat vs. Tree-Structured Communication，Slide 53）</strong>：以多线程更新共享变量为例，所有线程直接读写同一地址的<strong>扁平通信</strong>在无争用时延迟最低，但在高并发下争用极高；而<strong>树形归约通信</strong>虽在无争用时多跳延迟更高，却能将热点扇入度分散到 $O(\log P)$ 层级，大幅消除争用。</li>
+<li><strong>分布式工作队列与工作窃取（Distributed Work Queues，Slide 54）</strong>：为了消除单全局共享任务队列的锁争用，为每个工作线程配备专属本地队列（从自己的队列取任务、把新任务推入自己的队列）；仅当本地队列为空时，才向其他线程的队列发起<strong>窃取（Steal）</strong>。</li>
+</ol>
+<h3 id="52-实战案例在-gpu-上构建-2d-粒子均匀网格slides-5561">5.2 实战案例：在 GPU 上构建 2D 粒子均匀网格（Slides 55–61）</h3>
+<p><strong>问题定义（Slides 55–56）</strong>：在一台大型并行机器（例如 <strong>NVIDIA GTX 980 GPU</strong>：16 个 SMM 核心，每个 SMM 最多支持 2048 个并发 CUDA 线程，总计可活跃高达 32,768 个线程）上，将 <strong>100 万（1M）个 2D 点粒子</strong>按空间位置分配到 <strong>$4 \times 4 = 16$ 个单元格</strong>的均匀网格中，构造一个“链表/列表的 2D 数组”。</p>
+<p>该数据结构是 <strong>N-body 物理仿真</strong>的核心基础设施：为了快速查找距离某粒子半径 $R$ 内的所有邻居，只需建立边长为 $R$ 的均匀网格，随后仅检查当前格与周边邻格内的粒子即可。</p>
+<p>以下对比 <strong>5 种并行化设计方案</strong>在并行度、工作量效率、争用程度与内存带宽上的权衡：</p>
+<h4>方案 1：按网格单元并行（Parallelize over Cells，Slide 57）</h4>
+<p>每个线程负责一个单元格，独立遍历全部 100 万个粒子并收集落入该格的粒子：</p>
+<pre><code class="hljs language-c"><span class="hljs-built_in">list</span> cell_lists[<span class="hljs-number">16</span>];      <span class="hljs-comment">// 2D array of lists</span>
+<span class="hljs-keyword">for</span> each cell c           <span class="hljs-comment">// in parallel</span>
+    <span class="hljs-keyword">for</span> each particle p   <span class="hljs-comment">// sequentially</span>
+        <span class="hljs-keyword">if</span> (p is within c)
+            append p to cell_lists[c]
+</code></pre>
+<ul>
+<li><strong>优点</strong>：完全不需要同步，<strong>零争用</strong>。</li>
+<li><strong>致命缺陷</strong>：
+<ol>
+<li><strong>并行度严重不足</strong>：只有 16 个并行任务，远不足以喂饱需要数万线程隐藏延迟的 GPU。</li>
+<li><strong>工作量低效（Work Inefficient）</strong>：每个粒子被重复判定了 16 次，总计算量是串行算法的 <strong>16 倍</strong>。</li>
+</ol>
+</li>
+</ul>
+<h4>方案 2：按粒子并行 + 单全局锁（Parallelize over Particles，Slide 58）</h4>
+<p>为每个粒子分配一个 CUDA 线程，计算其所属格号后，通过全局互斥锁原子追加到共享网格：</p>
+<pre><code class="hljs language-c"><span class="hljs-built_in">list</span> cell_list[<span class="hljs-number">16</span>];       <span class="hljs-comment">// 2D array of lists</span>
+lock cell_list_lock;
+<span class="hljs-keyword">for</span> each particle p       <span class="hljs-comment">// in parallel</span>
+    c = compute cell containing p
+    lock(cell_list_lock)
+    append p to cell_list[c]
+    unlock(cell_list_lock)
+</code></pre>
+<ul>
+<li><strong>优点</strong>：拥有 100 万级超高并行度，且计算工作量最优（每个粒子仅算一次所属格号）。</li>
+<li><strong>致命缺陷</strong>：<strong>灾难性争用</strong>——数万个并发线程全部挤在唯一一把全局锁 <code>cell_list_lock</code> 上完全串行化执行。</li>
+</ul>
+<h4>方案 3：细粒度每格独立锁（Finer-Granularity Locks，Slide 59）</h4>
+<p>将全局单锁拆分为 16 把按单元格隔离的细粒度锁：</p>
+<pre><code class="hljs language-c"><span class="hljs-built_in">list</span> cell_list[<span class="hljs-number">16</span>];       <span class="hljs-comment">// 2D array of lists</span>
+lock cell_list_lock[<span class="hljs-number">16</span>];
+<span class="hljs-keyword">for</span> each particle p       <span class="hljs-comment">// in parallel</span>
+    c = compute cell containing p
+    lock(cell_list_lock[c])
+    append p to cell_list[c]
+    unlock(cell_list_lock[c])
+</code></pre>
+<ul>
+<li><strong>分析</strong>：假设粒子在 2D 空间均匀分布，争用程度较方案 2 降低约 <strong>16×</strong>。但面对数万级 GPU 并发线程，单格仍有数千线程争抢同一把锁；且一旦粒子分布倾斜（全部聚集在少数格内），性能将退化回方案 2。</li>
+</ul>
+<h4>方案 4：局部计算 + 归并（Compute Partial Results + Merge，Slide 60）</h4>
+<p>将冲突热点通过<strong>资源复制</strong>进一步分散：启动 $N$ 个线程块（至少不少于 GPU 的 SM 核心数），每个线程块维护一份独立的“局部网格”（Partial Grid）：</p>
+<ul>
+<li>同一线程块内的线程共同更新该块的局部网格——不仅总体争用再降 $N\times$，而且同步操作完全发生在极低延迟的块内 <strong>CUDA Shared Memory</strong> 中，大幅降低单次同步开销。</li>
+<li><strong>代价</strong>：最后需要额外的<strong>归并（Merge）</strong>阶段把 $N$ 份局部网格合并为最终网格；同时需要 $N\times$ 的额外<strong>内存占用（Memory Footprint）</strong>来存放 $N$ 份局部列表。</li>
+</ul>
+<h4>方案 5：纯数据并行排序法（Data-Parallel Approach，Slide 61）</h4>
+<p>彻底抛弃锁与细粒度原子追加，将不规则数据结构构建转化为完全规则的数据并行原语组合：</p>
+<ol>
+<li><strong>Step 1（并行计算格号）</strong>：对所有输入粒子并行计算所属单元格编号，得到数组 <code>grid_index</code>（如 <code>[9, 6, 6, 4, 6, 4]</code>）以及对应的粒子编号 <code>particle_index</code>（<code>[0, 1, 2, 3, 4, 5]</code>）。</li>
+<li><strong>Step 2（按格号并行排序）</strong>：以 <code>grid_index</code> 为键执行并行排序（如基数排序 Radix Sort），同时按相同置换重排 <code>particle_index</code>。排序后，同一单元格的所有粒子自动在内存中紧凑相邻：
+<ul>
+<li><code>grid_index</code>：<code>[4, 4, 6, 6, 6, 9]</code></li>
+<li><code>particle_index</code>：<code>[3, 5, 1, 2, 4, 0]</code></li>
+</ul>
+</li>
+<li><strong>Step 3（并行边界扫描确定起止索引）</strong>：为 <code>particle_index</code> 的每个下标 <code>index</code> 分配一个线程，仅通过比较相邻元素 <code>grid_index[index]</code> 与 <code>grid_index[index-1]</code>，即可无锁写出每个单元格的起始位置 <code>cell_starts</code> 与结束位置 <code>cell_ends</code>（左闭右开，不含终点）：</li>
+</ol>
+<pre><code class="hljs language-c"><span class="hljs-comment">// This code is run for each element of particle_index array</span>
+<span class="hljs-comment">// (each invocation has a unique value of &#x27;index&#x27;)</span>
+cell = grid_index[index];
+<span class="hljs-keyword">if</span> (index == <span class="hljs-number">0</span>)
+    cell_starts[cell] = index;
+<span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (cell != grid_index[index<span class="hljs-number">-1</span>]) {
+    cell_starts[cell] = index;
+    cell_ends[grid_index[index<span class="hljs-number">-1</span>]] = index;
+}
+<span class="hljs-keyword">if</span> (index == numParticles<span class="hljs-number">-1</span>) <span class="hljs-comment">// special case for last cell</span>
+    cell_ends[cell] = index+<span class="hljs-number">1</span>;
+</code></pre>
+<p>对上述 6 粒子示例，执行完毕后得到：Cell 4 对应区间 <code>[0, 2)</code>，Cell 6 对应区间 <code>[2, 5)</code>，Cell 9 对应区间 <code>[5, 6)</code>。</p>
+<ul>
+<li><strong>权衡总结</strong>：方案 5 保持了极高的细粒度数据并行度，完全消除了锁同步争用，非常适合 GPU SIMT 架构；其付出的代价是一次并行排序以及对粒子数组的多次遍历（增加了额外的<strong>内存带宽消耗</strong>）。</li>
+</ul>
+<hr>
+<h2 id="六降低通信代价的系统化方法论总结slides-6263">六、降低通信代价的系统化方法论总结（Slides 62–63）</h2>
+<p>围绕公式 $\text{Cost} = (\text{Overhead} + \text{Occupancy} + \text{Delay}) - \text{Overlap}$，我们可以将所有并行通信与局部性优化手段归纳为四个正交方向：</p>
+<ol>
+<li><strong>降低收发开销（Reduce Overhead）</strong>：
+<ul>
+<li>发送更少、更大的消息以摊销固定启动与软件协议栈开销；</li>
+<li>将大量小消息<strong>合并（Coalesce）</strong>为大块连续传输。</li>
+</ul>
+</li>
+<li><strong>降低传输延迟（Reduce Delay）</strong>：
+<ul>
+<li><strong>应用程序员</strong>：重构代码与数据布局以挖掘时间与空间局部性（如 2D 分块分配、Loop Tiling、Loop Fusion、4D 分块布局、共享数据协同调度），减少通信量并提高算术强度；</li>
+<li><strong>硬件架构师</strong>：改进互连拓扑与存储层次通信架构。</li>
+</ul>
+</li>
+<li><strong>降低资源争用（Reduce Contention）</strong>：
+<ul>
+<li>复制争用热点资源（如每线程本地工作队列、块内局部网格副本、细粒度锁、树形归约）；</li>
+<li>错峰安排对共享资源的访问（Stagger Access）。</li>
+</ul>
+</li>
+<li><strong>提高通信与计算的重叠度（Increase Overlap）</strong>：
+<ul>
+<li><strong>应用程序员</strong>：采用异步通信接口（非阻塞 <code>send</code>/<code>recv</code>）将通信延迟隐藏在计算背后；</li>
+<li><strong>硬件架构师</strong>：采用流水线（Pipelining）、硬件多线程（Multithreading / SMT / GPU Warp 切换）、硬件预取（Pre-fetching）与乱序执行（Out-of-Order Execution）；</li>
+<li><strong>前提条件</strong>：隐藏延迟要求应用程序提供<strong>额外的并发度（Excess Concurrency）</strong>——即并发任务数必须显著大于物理执行单元数量。</li>
+</ul>
+</li>
+</ol>
+<h3 id="核心要点回溯slide-63">核心要点回溯（Slide 63）</h3>
+<ul>
+<li><strong>固有通信 vs. 人为通信</strong>：固有通信由问题分解与工作分配从根本上决定；人为通信取决于具体机器的硬件实现细节（缓存行粒度、写分配策略、有限容量、缓存一致性与内存布局），在实战中对性能的影响往往<strong>与固有通信同等重要甚至更大</strong>。</li>
+<li><strong>性能调优四原则</strong>：识别并挖掘局部性以减少通信（提升算术强度）、合并大消息降低开销、分散热点消除争用、利用额外并发最大化通信与计算重叠（将延迟隐藏至零净代价）。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../07_progperf1/"><span class="pager-dir">← 上一节 (Lec 07)</span><span class="pager-title">L07 性能优化 I：工作调度</span></a>
+        <a class="pager-card next" href="../09_p_analysis/"><span class="pager-dir">下一节 (Lec 09) →</span><span class="pager-title">L09 并行性能量化分析</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一显式通信回顾消息传递网格求解器slides-19">一、显式通信回顾：消息传递网格求解器（Slides 1–9）</a></li><li class="toc-h3"><a href="#11-私有地址空间与幽灵单元ghost-cells">1.1 私有地址空间与幽灵单元（Ghost Cells）</a></li><li class="toc-h3"><a href="#12-消息传递网格求解器完整伪代码slide-6">1.2 消息传递网格求解器完整伪代码（Slide 6）</a></li><li class="toc-h3"><a href="#13-同步阻塞收发语义与死锁消除slides-78">1.3 同步（阻塞）收发语义与死锁消除（Slides 7–8）</a></li><li class="toc-h3"><a href="#14-非阻塞异步收发与计算-通信重叠slide-9">1.4 非阻塞（异步）收发与计算-通信重叠（Slide 9）</a></li><li class="toc-h2"><a href="#二延迟带宽与流水线通信模型slides-1028">二、延迟、带宽与流水线通信模型（Slides 10–28）</a></li><li class="toc-h3"><a href="#21-延迟latency与吞吐量带宽throughput-bandwidth回顾slides-1017">2.1 延迟（Latency）与吞吐量/带宽（Throughput / Bandwidth）回顾（Slides 10–17）</a></li><li class="toc-h3"><a href="#22-流水线化pipeliningslides-1823">2.2 流水线化（Pipelining）（Slides 18–23）</a></li><li class="toc-h3"><a href="#23-通信时间与通信代价的分析模型slides-2427">2.3 通信时间与通信代价的分析模型（Slides 24–27）</a></li><li class="toc-h3"><a href="#24-将并行系统视为扩展的存储层次结构slide-28">2.4 将并行系统视为扩展的存储层次结构（Slide 28）</a></li><li class="toc-h2"><a href="#三固有通信人为通信与缓存缺失-4c-模型slides-2938">三、固有通信、人为通信与缓存缺失 4C 模型（Slides 29–38）</a></li><li class="toc-h3"><a href="#31-固有通信与算术强度slides-3033">3.1 固有通信与算术强度（Slides 30–33）</a></li><li class="toc-h3"><a href="#32-人为通信及其典型来源slides-3435">3.2 人为通信及其典型来源（Slides 34–35）</a></li><li class="toc-h3"><a href="#33-缓存缺失的-4c-分类与工作集视角slides-3638">3.3 缓存缺失的 4C 分类与工作集视角（Slides 36–38）</a></li><li class="toc-h2"><a href="#四降低通信开销的核心优化技术slides-3949">四、降低通信开销的核心优化技术（Slides 39–49）</a></li><li class="toc-h3"><a href="#41-通过改变遍历顺序提升时间局部性缓存分块cache-blocking-loop-tilingslides-4043">4.1 通过改变遍历顺序提升时间局部性：缓存分块（Cache Blocking / Loop Tiling）（Slides 40–43）</a></li><li class="toc-h3"><a href="#42-通过循环融合loop-fusion提升时间局部性slide-44">4.2 通过循环融合（Loop Fusion）提升时间局部性（Slide 44）</a></li><li class="toc-h3"><a href="#43-通过共享数据提升算术强度slide-45">4.3 通过共享数据提升算术强度（Slide 45）</a></li><li class="toc-h3"><a href="#44-空间局部性缓存行粒度引发的人为通信与伪共享slides-4649">4.4 空间局部性、缓存行粒度引发的人为通信与伪共享（Slides 46–49）</a></li><li class="toc-h2"><a href="#五资源争用与-gpu-粒子网格构建案例研究slides-5061">五、资源争用与 GPU 粒子网格构建案例研究（Slides 50–61）</a></li><li class="toc-h3"><a href="#51-争用contention的本质与缓解架构slides-5054">5.1 争用（Contention）的本质与缓解架构（Slides 50–54）</a></li><li class="toc-h3"><a href="#52-实战案例在-gpu-上构建-2d-粒子均匀网格slides-5561">5.2 实战案例：在 GPU 上构建 2D 粒子均匀网格（Slides 55–61）</a></li><li class="toc-h2"><a href="#六降低通信代价的系统化方法论总结slides-6263">六、降低通信代价的系统化方法论总结（Slides 62–63）</a></li><li class="toc-h3"><a href="#核心要点回溯slide-63">核心要点回溯（Slide 63）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

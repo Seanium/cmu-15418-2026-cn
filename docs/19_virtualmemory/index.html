@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 19：多核系统中的虚拟内存、TLB 一致性与 Shootdown 优化 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="硬件页表遍历、TLB Shootdown IPI 核间中断风暴、Huge Pages 与 GPU 统一内存" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/19_virtualmemory/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link active" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 19 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 19：多核系统中的虚拟内存、TLB 一致性与 Shootdown 优化</h1>
+        <p class="chapter-subtitle">硬件页表遍历、TLB Shootdown IPI 核间中断风暴、Huge Pages 与 GPU 统一内存</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/19_virtualmemory/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲全面剖析现代多核处理器、虚拟化平台与异构加速器中的<strong>虚拟内存（Virtual Memory）</strong>子系统，系统覆盖四大核心主题：虚拟内存的基本抽象、硬件对地址翻译的支持（TLB、页表遍历与缓存交互）、缓解地址翻译延迟的微架构技术（多级 TLB、页表遍历缓存、数据缓存复用于大页 Huge Pages），以及多核环境下的<strong>地址翻译一致性（Translation Coherence / TLB Shootdown）</strong>与<strong>系统虚拟机（Virtual Machines）</strong>带来的二维嵌套页表开销。</p>
+<hr>
+<h2 id="1-虚拟内存基础与地址翻译墙">1. 虚拟内存基础与“地址翻译墙”</h2>
+<h3 id="11-现代数据中心的地址翻译墙slides-14">1.1 现代数据中心的地址翻译墙（Slides 1–4）</h3>
+<p>随着现代服务器单机内存容量向数百 GB 乃至数 TB 扩展，数据中心负载（图计算、内存数据库、大规模机器学习推理与训练等）的工作集远远超出传统转译后备缓冲器（TLB）的覆盖范围，地址翻译本身已成为关键性能瓶颈——即所谓的<strong>地址翻译墙（The Address Translation Wall）</strong>（参见 Zhao 等人，<em>Contiguitas: The Pursuit of Physical Memory Contiguity in Datacenters</em>, ISCA '23）。在真实生产环境中，若缺乏有效的虚拟内存与物理内存连续性优化，处理器可能将相当可观的执行周期消耗在 TLB 缺失引发的页表遍历上。</p>
+<h3 id="12-物理寻址与虚拟寻址slides-57">1.2 物理寻址与虚拟寻址（Slides 5–7）</h3>
+<p>考虑一段最简单的程序声明 <code>int array[10]</code>：数组元素实际存放在物理内存的什么位置？处理器又如何定位该数据？硬件与应用之间存在两种截然不同的寻址方式：</p>
+<ol>
+<li><strong>物理寻址（Physical Addressing）</strong>：
+<ul>
+<li>处理器核心（Core）直接向主存（Main Memory，地址范围 $0 \sim M-1$）发出物理地址（Physical Address, PA，例如 <code>PA 16</code>）。</li>
+<li>常见于嵌入式微控制器等“简单”系统，可编程性受限（程序需自行感知物理内存布局，难以安全隔离多个并发进程）。</li>
+</ul>
+</li>
+<li><strong>虚拟寻址（Virtual Addressing）</strong>：
+<ul>
+<li>应用于所有现代计算系统——服务器、笔记本电脑、智能手机与平板电脑，被誉为计算机科学中最伟大的思想之一。</li>
+<li>处理器核心发出<strong>虚拟地址（Virtual Address, VA，例如 <code>VA 1300</code>）</strong>，经由<strong>内存管理单元（MMU）</strong>翻译为对应的<strong>物理地址（PA，例如 <code>PA 16</code>）</strong>后再访问主存。</li>
+<li>两大核心价值：
+<ul>
+<li><strong>高效的内存利用</strong>：主存（DRAM）实质上作为庞大虚拟地址空间的高速缓存，仅驻留当前活跃页面；</li>
+<li><strong>极佳的可编程性</strong>：每个进程均获得一个独立、连续的线性虚拟地址空间，无需关心底层物理页帧的碎片化分布与其他进程的存在。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+<h3 id="13-虚拟内存抽象页表项与缺页异常slides-814">1.3 虚拟内存抽象、页表项与缺页异常（Slides 8–14）</h3>
+<p>在系统分层架构中，<strong>应用程序（Application）</strong>面向虚拟地址（VA）编程，<strong>硬件（Hardware）</strong>在物理地址（PA）上执行访存，<strong>操作系统（Operating System）</strong>通过维护存放在主存中的<strong>页表（Page Tables）</strong>将两者衔接起来：</p>
+<ul>
+<li><strong>按页划分与映射</strong>：将物理地址空间划分为固定大小的<strong>页（Page）</strong>，页表以页粒度记录“虚拟页 $\to$ 物理页”的映射关系（例如 <code>VA 1</code> $\to$ <code>PA 4</code>，<code>VA 8</code> $\to$ <code>PA 1</code>）。</li>
+<li><strong>页表项（Page Table Entry, PTE）</strong>：页表中的每一项由<strong>物理页号（Physical Page Number, PPN）</strong>及若干<strong>控制/状态标志位（Bits）</strong>组成，典型状态位包括有效/存在位（Present bit）、读写/执行权限位、脏位（Dirty bit）与访问位（Accessed bit）等。</li>
+<li><strong>缺页异常（Page Fault）</strong>：
+<ul>
+<li>当页表项中的 <strong>Present 位被清零</strong> 时，硬件触发缺页异常并陷入操作系统内核。</li>
+<li><strong>主缺页（Major Page Fault）</strong>：目标页面当前不在主存（DRAM）中，而是位于外部存储设备（Storage，如 SSD/磁盘）；操作系统负责从外存将该页调入空闲物理页帧（如将 <code>VA 8</code> 调入 <code>PA 1</code>），更新对应页表项并重新执行访存指令。</li>
+<li><strong>次缺页（Minor Page Fault）</strong>：目标页面实际上已经驻留在物理内存中，但尚未建立到当前进程虚拟地址空间的页表映射（例如按需分配零页、写时复制 CoW 或共享库映射）。</li>
+<li>主缺页与次缺页均由操作系统负责处理。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="2-硬件对虚拟内存的支持tlb页表遍历与缓存交互">2. 硬件对虚拟内存的支持：TLB、页表遍历与缓存交互</h2>
+<p>本节从微架构视角解析硬件如何支撑虚拟内存机制（Slides 15–24）：包括转译后备缓冲器（TLB）、硬件页表遍历（Page Walk）以及 TLB 与处理器多级缓存的耦合关系。</p>
+<h3 id="21-为什么需要-tlb-与页表遍历slides-1620">2.1 为什么需要 TLB 与页表遍历？（Slides 16–20）</h3>
+<p>当处理器核心发出一条加载指令（如 <code>Issue LD VA 1</code>）时，如果每次访存都必须先去主存中的页表读取映射关系，访存延迟将至少翻倍，开销极其高昂。</p>
+<p>破解这一瓶颈的关键在于<strong>局部性（Locality）</strong>：</p>
+<ul>
+<li>数据缓存以<strong>缓存行（Cache Line，通常 64 字节）</strong>为访问粒度，而地址翻译以<strong>页（通常 4 KB）</strong>为粒度；</li>
+<li>一条 4 KB 页的地址翻译结果足以覆盖 $\frac{4096}{64} = 64$ 个连续缓存行，在页粒度上同时具备显著的<strong>空间局部性（Spatial Locality）</strong>与<strong>时间局部性（Temporal Locality）</strong>。</li>
+</ul>
+<p>因此，现代处理器在核心内部集成专用的地址翻译高速缓存——<strong>转译后备缓冲器（Translation Lookaside Buffer, TLB）</strong>：</p>
+<ul>
+<li><strong>TLB 命中（TLB Hit）</strong>：若 <code>VA 1</code> $\to$ <code>PA 4</code> 的映射已缓存于 TLB 中，核心可直接取得物理地址并访问数据缓存，无需触发主存页表查询。</li>
+<li><strong>TLB 缺失（TLB Miss）与页表遍历（Page Walk）</strong>：若 TLB 中未找到目标映射，硬件（或部分架构下的软件陷阱）执行<strong>页表遍历（Page Walk）</strong>，从内存中的页表读取对应的 PTE（<code>VA 1</code> $\to$ <code>PA 4</code>），将其填入 TLB，随后继续完成原始数据加载。</li>
+</ul>
+<h3 id="22-tlb-与处理器缓存的交互slides-2124">2.2 TLB 与处理器缓存的交互（Slides 21–24）</h3>
+<p>在具备 L1/L2/L3 多级缓存与 TLB 的核心中，一个关键的微架构设计抉择是：<strong>缓存究竟应当使用虚拟地址还是物理地址进行索引（Index）与标签比对（Tag）？</strong></p>
+<figure class="book-figure"><img src="../assets/images/19_virtualmemory_s23.png" alt="TLB 与 L1 缓存的交互架构：展示 48 位虚拟地址拆分为 VPN（47..12）与 Page Offset（11..0），经 TLB 翻译出 PPN 后如何与物理地址的 Tag、Cache Index、Block Offset、Byte Offset 对齐，并对比 VIPT、PIPT 与 VIVT 三种缓存组织方式" loading="lazy" /><figcaption>TLB 与 L1 缓存的交互架构：展示 48 位虚拟地址拆分为 VPN（47..12）与 Page Offset（11..0），经 TLB 翻译出 PPN 后如何与物理地址的 Tag、Cache Index、Block Offset、Byte Offset 对齐，并对比 VIPT、PIPT 与 VIVT 三种缓存组织方式</figcaption></figure>
+<p>如上图（Slide 23）所示，48 位虚拟地址由高 36 位<strong>虚拟页号（VPN，bits <code>47...12</code>）</strong>与低 12 位<strong>页内偏移（Page Offset，bits <code>11...0</code>）</strong>构成。TLB 依据 VPN 检索对应表项（含 Valid、Dirty、Tag、PPN 字段），命中后输出<strong>物理页号（PPN）</strong>并与保持不变的 <strong>Page Offset</strong> 拼接形成完整的物理地址。物理地址进一步划分为 <code>Physical Address Tag</code>、<code>Cache Index</code>、<code>Block Offset</code> 与 <code>Byte Offset</code>。</p>
+<p>由此衍生出三种经典缓存寻址组织方式：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">缓存组织方式</th>
+<th style="text-align:left">索引来源</th>
+<th style="text-align:left">标签来源</th>
+<th style="text-align:left">核心优势</th>
+<th style="text-align:left">核心缺陷与硬件约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>PIPT</strong>（物理索引、物理标签）</td>
+<td style="text-align:left">物理地址</td>
+<td style="text-align:left">物理地址</td>
+<td style="text-align:left">无别名（Aliasing）问题，天然适配物理地址缓存一致性协议</td>
+<td style="text-align:left"><strong>必须等待 TLB 翻译完成后才能访问缓存</strong>，将 TLB 延迟直接串联进 L1 关键路径</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>VIVT</strong>（虚拟索引、虚拟标签）</td>
+<td style="text-align:left">虚拟地址</td>
+<td style="text-align:left">虚拟地址</td>
+<td style="text-align:left">L1 命中时完全绕过 TLB，访问延迟最低</td>
+<td style="text-align:left">存在<strong>同义词/别名问题（Synonyms / Aliasing）</strong>（不同 VA 映射到同一 PA 导致数据副本不一致），上下文切换或别名冲突时需追踪并刷新缓存</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>VIPT</strong>（虚拟索引、物理标签）</td>
+<td style="text-align:left">虚拟地址（页内偏移）</td>
+<td style="text-align:left">物理地址</td>
+<td style="text-align:left"><strong>TLB 查询与 L1 缓存组索引完全并行</strong>，无需等待地址翻译即可读取目标组的数据与 Tag，最后与 TLB 输出的 PPN 比对</td>
+<td style="text-align:left">若要求完全消除别名冲突，<strong>Cache Index 位必须全部落在 Page Offset 范围内</strong>（如图中红圈所示），从而对 L1 缓存的单路容量构成上限约束（单路容量 $\le$ 页大小）</td>
+</tr>
+</tbody>
+</table></div>
+<p>现代高性能处理器的 <strong>L1 缓存普遍采用 VIPT</strong>（例如 4 KB 页搭配 8 路组相联 32 KB L1 缓存，每路恰好 4 KB），从而在不引入别名复杂度的前提下隐藏 TLB 查找延迟；而容量更大的 <strong>L2/L3 缓存通常采用 PIPT</strong>，因为访问 L2/L3 时物理地址已由 TLB 翻译就绪。</p>
+<hr>
+<h2 id="3-多级基数页表与降低地址翻译延迟的微架构技术">3. 多级基数页表与降低地址翻译延迟的微架构技术</h2>
+<p>若采用扁平线性页表为 48 位虚拟地址空间建立 4 KB 页映射，单个进程就需要 $2^{36}$ 个表项（每项 8 字节，总计高达 512 GB 页表空间），这显然不切实际。本节对应 Slides 25–39，详述现代处理器的多级基数页表结构及四大降低翻译延迟的硬件技术。</p>
+<h3 id="31-x86-64-四级基数页表multi-level-radix-page-tables-slides-2633">3.1 x86-64 四级基数页表（Multi-Level Radix Page Tables, Slides 26–33）</h3>
+<p>为高效支持高度稀疏的虚拟地址空间（$\text{VA Space} \gg \text{PA Space}$），现代 x86-64 处理器采用<strong>四级树状基数页表（4-Level Radix Page Table）</strong>：</p>
+<ul>
+<li><strong>页表参数</strong>：
+<ul>
+<li>基础页大小为 <strong>4 KB</strong> $\implies$ 页内偏移（Page Offset）占 <strong>12 位</strong>（<code>bits 11...0</code>）；</li>
+<li>每一级页表本身恰好占据一个 4 KB 物理页，每个页表项占 <strong>8 字节</strong> $\implies$ 每张页表包含 $\frac{4096}{8} = 512 = 2^9$ 个表项；</li>
+<li>因此，每一级索引需要 <strong>9 位</strong>虚拟地址。</li>
+</ul>
+</li>
+<li><strong>四级寻址路径（CR3 $\to$ PGD $\to$ PUD $\to$ PMD $\to$ PTE）</strong>：
+<ul>
+<li><code>CR3</code> 寄存器保存当前进程顶级页表（PGD）的物理基地址；</li>
+<li><strong>PGD（Page Global Directory，第 4 级 / PML4）</strong>：由 <code>VA[47:39]</code>（9 位）索引，单表项覆盖 <strong>512 GB</strong> 虚拟空间；</li>
+<li><strong>PUD（Page Upper Directory，第 3 级 / PDPT）</strong>：由 <code>VA[38:30]</code>（9 位）索引，单表项覆盖 <strong>1 GB</strong> 虚拟空间；</li>
+<li><strong>PMD（Page Middle Directory，第 2 级 / PD）</strong>：由 <code>VA[29:21]</code>（9 位）索引，单表项覆盖 <strong>2 MB</strong> 虚拟空间；</li>
+<li><strong>PTE（Page Table Entry，第 1 级 / PT）</strong>：由 <code>VA[20:12]</code>（9 位）索引，单表项覆盖 <strong>4 KB</strong> 基础物理页。</li>
+</ul>
+</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">层级名称（Linux / x86-64 术语）</th>
+<th style="text-align:center">虚拟地址索引位</th>
+<th style="text-align:center">索引位宽</th>
+<th style="text-align:center">单表项映射覆盖范围</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>PGD</strong>（Page Global Directory / PML4）</td>
+<td style="text-align:center"><code>VA[47:39]</code></td>
+<td style="text-align:center">9 bits</td>
+<td style="text-align:center"><strong>512 GB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PUD</strong>（Page Upper Directory / PDPT）</td>
+<td style="text-align:center"><code>VA[38:30]</code></td>
+<td style="text-align:center">9 bits</td>
+<td style="text-align:center"><strong>1 GB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PMD</strong>（Page Middle Directory / PD）</td>
+<td style="text-align:center"><code>VA[29:21]</code></td>
+<td style="text-align:center">9 bits</td>
+<td style="text-align:center"><strong>2 MB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PTE</strong>（Page Table Entry / PT）</td>
+<td style="text-align:center"><code>VA[20:12]</code></td>
+<td style="text-align:center">9 bits</td>
+<td style="text-align:center"><strong>4 KB</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Page Offset</strong>（页内偏移）</td>
+<td style="text-align:center"><code>VA[11:0]</code></td>
+<td style="text-align:center">12 bits</td>
+<td style="text-align:center">4 KB 页内字节定位</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>核心收益</strong>：仅需为进程实际已分配的虚拟地址区间创建下级子树页表，极大节省稀疏地址空间的内存占用。</li>
+<li><strong>核心代价</strong>：TLB 缺失时的页表遍历退化为<strong>串行指针追逐（Pointer Chasing）</strong>过程——硬件必须先读取 <code>PGD</code> 表项才能获得 <code>PUD</code> 的物理基址，再读 <code>PUD</code> 获得 <code>PMD</code> 基址，再读 <code>PMD</code> 获得 <code>PTE</code> 基址，最终读 <code>PTE</code> 获得数据页物理地址。四次访存存在严格数据依赖，无法并行，若全部命中主存 DRAM，仅地址翻译就会引入数百周期延迟。</li>
+</ul>
+<h3 id="32-降低地址翻译开销的四大关键技术slides-3439">3.2 降低地址翻译开销的四大关键技术（Slides 34–39）</h3>
+<p>为缓解四级指针追逐带来的高额延迟，现代微架构（如 Intel Core i7 及后续服务器架构）在 MMU 中协同部署了四项优化技术：</p>
+<ol>
+<li><strong>多级 TLB（Multi-level TLBs, Slide 35）</strong>：
+<ul>
+<li>将 L1 TLB 拆分为独立的<strong>指令 TLB（L1 I-TLB）</strong>与<strong>数据 TLB（L1 D-TLB）</strong>，提供低延迟、高带宽的一级查找；</li>
+<li>在其后设置容量大得多的统一 <strong>L2 TLB（混合指令 + 数据）</strong>，以捕捉中等工作集的访问局部性；</li>
+<li><strong>收益</strong>：充分利用地址翻译局部性，避免绝大多数页表遍历；<strong>代价</strong>：额外的片上面积与功耗开销，对具备良好局部性的负载最为有效。</li>
+</ul>
+</li>
+<li><strong>页表遍历缓存（Page Walk Cache, PWC / MMU Cache, Slide 36）</strong>：
+<ul>
+<li>观察到基数树的上层表项（PGD 覆盖 512 GB、PUD 覆盖 1 GB、PMD 覆盖 2 MB）映射空间极大、复用率极高；</li>
+<li>在 MMU 中增设专用 <strong>PWC</strong>，缓存近期访问过的上层页表项（PGD/PUD/PMD 映射）；</li>
+<li><strong>收益</strong>：大幅<strong>缩短页表遍历深度</strong>（例如直接命中 PMD 缓存，可将 4 次串行访存缩减为仅需访问最后一级 PTE 的 1 次访存）。</li>
+</ul>
+</li>
+<li><strong>在数据缓存中缓存页表项（Caching Translations in Data Caches, Slide 37）</strong>：
+<ul>
+<li>页表本身也是存放在主存中的数据，硬件页表遍历器（Page Table Walker）发出的是常规物理访存请求，可自然经过 <strong>L1 / L2 / L3 数据缓存</strong>；</li>
+<li><strong>收益</strong>：当页表项具备一定重用性时，即便 TLB 与 PWC 均缺失，页表遍历也能在大容量 L2/L3 缓存中命中，从而<strong>避免昂贵的 DRAM 主存访问</strong>。</li>
+</ul>
+</li>
+<li><strong>更大粒度的翻译：大页（Larger Translations / Huge Pages, Slides 38–39）</strong>：
+<ul>
+<li>允许在基数树的中间层级直接终止遍历，将更大的连续物理地址区间映射到一段连续虚拟地址：
+<ul>
+<li>在 <strong>PMD 层</strong> 终止遍历 $\implies$ <strong>2 MB 大页</strong>（省去第 4 级 PTE 遍历，页内偏移扩展为低 21 位）；</li>
+<li>在 <strong>PUD 层</strong> 终止遍历 $\implies$ <strong>1 GB 巨页</strong>（省去 PMD 与 PTE 两级遍历，页内偏移扩展为低 30 位）。</li>
+</ul>
+</li>
+<li><strong>收益</strong>：在相同 TLB 硬件表项数量下，每条表项的<strong>覆盖范围（TLB Reach）</strong>成倍扩大（2 MB 页提升 $512\times$，1 GB 页提升 $262,144\times$），显著降低 TLB 容量压力、提升 TLB 命中率，并同时缩短页表遍历层数。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="4-多核地址翻译一致性与-tlb-shootdown">4. 多核地址翻译一致性与 TLB Shootdown</h2>
+<p>在多核共享内存处理器中，当某个线程修改了进程页表（例如回收内存、改变页面权限为只读、执行页面迁移或换出）时，如何确保所有核心的 TLB 中不再残留陈旧（Stale）的地址映射？本节对应 Slides 40–55，深入剖析软硬件职责边界与经典的 <strong>TLB Shootdown</strong> 协议。</p>
+<h3 id="41-硬件与操作系统的职责划分slides-4042">4.1 硬件与操作系统的职责划分（Slides 40–42）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">职责主体</th>
+<th style="text-align:left">核心职责</th>
+<th style="text-align:left">关键边界与隐含后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>硬件（Hardware）</strong></td>
+<td style="text-align:left">1. 执行硬件页表遍历以查找地址翻译；<br>2. 遇到非法访问或 Present 位为 0 时触发异常（如 Page Fault）；<br>3. 自动加载新翻译到 TLB，并在冲突时替换旧表项。</td>
+<td style="text-align:left"><strong>关键事实：TLB 与数据缓存之间没有硬件缓存一致性协议！</strong> 当内存中的页表项被修改时，其他核心私有 TLB 中的副本不会自动失效。若页面权限已降级为只读，另一核心仍可能凭借陈旧 TLB 表项非法写入该页。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>操作系统（OS）</strong></td>
+<td style="text-align:left">1. 创建页表项（将物理内存映射到进程虚拟地址空间）；<br>2. 更新页表项（修改访问权限、页面迁移、写时复制更新、换页 Paging 等）；<br>3. <strong>跨核维护 TLB 地址翻译一致性</strong>。</td>
+<td style="text-align:left">操作系统必须显式介入，协调所有可能缓存了目标页表项的处理器核心清除本地 TLB 中的陈旧条目。</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="42-为什么不能取消-tlb以及-tlb-shootdown-六步协议slides-4351">4.2 为什么不能取消 TLB，以及 TLB Shootdown 六步协议（Slides 43–51）</h3>
+<p>若系统完全不配备缓存与 TLB，一个核心将主存页表中的权限修改为只读后，其他核心随后读取共享主存中的页表便天然可见（Slide 43）。然而，无缓存、无 TLB 的架构会让每一次指令与数据访问都沦为多次串行主存访问，性能将慢至完全不可接受。</p>
+<p>因此，在保留各核私有 <code>TLB 0 ... TLB N</code> 与 <code>L1/L2</code> 缓存及共享 <code>L3</code> 缓存的现代多核系统中，操作系统必须通过 <strong>TLB Shootdown（TLB 击落/失效广播）</strong> 协议由软件显式刷新相关核心的 TLB（Slides 44–51）：</p>
+<ol>
+<li><strong>锁定页表项（Lock PTE）</strong>：发起修改的核心（如 Core 0）上的操作系统获取对应页表项（或页表区间）的锁，并完成内存中 PTE 的修改（如将权限改为只读）。</li>
+<li><strong>生成受影响核心列表（Generate Victim Set）</strong>：操作系统检查进程活跃核位图，生成可能正在使用该 PTE 的目标核心集合 <code>{1, 2, ..., N}</code>。</li>
+<li><strong>向其他核心发送核间中断（Send IPIs）</strong>：发起核向目标集合中的每一个核心发送<strong>核间中断（Inter-Processor Interrupt, IPI）</strong>，请求它们使对应的 TLB 表项失效。</li>
+<li><strong>失效本地 TLB 并等待确认（Invalidate Local TLB &amp; Wait）</strong>：发起核执行本地 TLB 失效指令（如 x86 的 <code>INVLPG</code>）清除 <code>TLB 0</code> 中的陈旧表项，随后进入等待状态，收集所有目标核的确认（Ack）。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/19_virtualmemory_s49.png" alt="TLB Shootdown 第 4 步示意图：Core 0 上的 OS 已锁定主存基数页表中的目标 PTE、计算出受影响核集合 {1, 2, ..., N} 并向 Core 1..N 发出红线所示的 IPI，同时清除本地 TLB 0 中的陈旧表项" loading="lazy" /><figcaption>TLB Shootdown 第 4 步示意图：Core 0 上的 OS 已锁定主存基数页表中的目标 PTE、计算出受影响核集合 {1, 2, ..., N} 并向 Core 1..N 发出红线所示的 IPI，同时清除本地 TLB 0 中的陈旧表项</figcaption></figure>
+<ol start="5">
+<li><strong>目标核响应中断并刷新 TLB（Interrupt Handler Invalidates TLBs）</strong>：Core 1、Core 2 ... Core N 接收到 IPI 后，打断当前用户态执行流，进入内核中断处理程序，执行本地 TLB 失效操作，并向发起核写回确认信号（Ack）。</li>
+<li><strong>收齐所有确认并释放 PTE 锁（Receive All Acks &amp; Unlock PTE）</strong>：发起核确认所有目标核均已返回 Ack 后，方能保证系统中不再存在陈旧翻译，随即释放 PTE 锁并恢复执行。</li>
+</ol>
+<h3 id="43-tlb-shootdown-的时间线与多核性能开销slides-5255">4.3 TLB Shootdown 的时间线与多核性能开销（Slides 52–55）</h3>
+<figure class="book-figure"><img src="../assets/images/19_virtualmemory_s52.png" alt="多核 TLB Shootdown 完整执行时间线：展示发起核（Process A）与两个远程核（Thread B、Thread C）在触发 PTE 修改后的流水线刷新、上下文保存、受害核集合计算、IPI 广播、TLB 失效、等待 Ack、上下文恢复与二次流水线刷新全过程" loading="lazy" /><figcaption>多核 TLB Shootdown 完整执行时间线：展示发起核（Process A）与两个远程核（Thread B、Thread C）在触发 PTE 修改后的流水线刷新、上下文保存、受害核集合计算、IPI 广播、TLB 失效、等待 Ack、上下文恢复与二次流水线刷新全过程</figcaption></figure>
+<p>从上图（Slide 52）可以清晰看到一次 TLB Shootdown 对多线程程序造成的全核中断与流水线惩罚：</p>
+<ul>
+<li><strong>发起核（Core 0）</strong>：触发 PTE 修改 $\to$ 刷新流水线（Flush Pipeline） $\to$ 保存上下文（Save Context） $\to$ 更新页表 $\to$ 计算受影响核集合（Calculate Victim Set） $\to$ 发送 IPI $\to$ 本地 TLB 失效 $\to$ <strong>漫长的同步等待（Wait）</strong> $\to$ 恢复上下文 $\to$ 再次刷新流水线 $\to$ 恢复用户态进程 A。</li>
+<li><strong>每一个远程目标核（Thread B / Thread C）</strong>：被异步 IPI 强制抢占 $\to$ 刷新流水线 $\to$ 保存上下文 $\to$ 执行 TLB 失效并发送 Ack $\to$ 恢复上下文 $\to$ 再次刷新流水线 $\to$ 恢复原线程。</li>
+</ul>
+<p><strong>量化开销与扩展性瓶颈（Slide 53）</strong>：</p>
+<ul>
+<li>如 Baumann 等人在 SOSP '09 论文 <em>The Multikernel: a New OS Architecture for Scalable Multicore Systems</em> 中的实测结果所示，TLB Shootdown 是一项极其昂贵的操作——在 <strong>8 核及以上处理器上，单次 Shootdown 延迟即可超过 10,000 个时钟周期</strong>。</li>
+<li>随着处理器核心数不断增加，IPI 发送、中断响应与屏障式等待的开销进一步恶化，成为大规模多线程应用与高并发内存管理（频繁 <code>munmap</code> / <code>mprotect</code> / 内存回收）的严重扩展性瓶颈。</li>
+</ul>
+<p><strong>延伸阅读（Slides 54–55）</strong>：</p>
+<ul>
+<li>本讲课堂小测口令记录为 <code>babelfish</code>（Slide 54）。</li>
+<li>经典开创性文献：Black et al., <em>Translation Lookaside Buffer Consistency: A Software Approach</em>, ASPLOS II (1987)（<code>https://dl.acm.org/doi/pdf/10.1145/36206.36181</code>），系统奠定了软件协调 TLB Shootdown 机制的理论与实现基础。</li>
+</ul>
+<hr>
+<h2 id="5-从虚拟内存到系统虚拟机与二维嵌套页表">5. 从虚拟内存到系统虚拟机与二维嵌套页表</h2>
+<p>云数据中心广泛依赖硬件虚拟化在多租户之间安全共享同一台物理服务器。本节对应 Slides 56–60，分析系统虚拟机对地址翻译子系统的深远影响。</p>
+<h3 id="51-系统虚拟机与-vmm-核心需求slides-5657">5.1 系统虚拟机与 VMM 核心需求（Slides 56–57）</h3>
+<ul>
+<li><strong>系统虚拟机（System Virtual Machines, SVM）</strong>：通过<strong>虚拟机监视器（Virtual Machine Monitor, VMM / Hypervisor）</strong>在单一物理硬件上托管多个独立的<strong>客户机虚拟机（Guest VMs）</strong>，提供强隔离性与安全性，允许向用户程序暴露不同的 ISA 与操作系统；现代处理器原始性能的大幅提升使虚拟化开销变得可以接受。</li>
+<li><strong>VMM 与硬件的协同需求</strong>：
+<ul>
+<li>客户机软件的行为应当与运行在原生裸机硬件上完全一致，且绝不能越权更改真实系统物理资源的分配；</li>
+<li>VMM 必须能够在不同客户机之间执行“上下文切换（Context Switch）”；</li>
+<li>硬件必须提供至少两种特权级模式（系统态与用户态 / Root 与 Non-Root 模式），并将资源分配相关的指令划归特权指令子集。</li>
+</ul>
+</li>
+</ul>
+<h3 id="52-影子页表-vs-硬件嵌套页表2d-page-table-walk-slides-5860">5.2 影子页表 vs 硬件嵌套页表（2D Page Table Walk, Slides 58–60）</h3>
+<p>在虚拟化环境中，每个客户机操作系统（Guest OS）仍认为自己独占物理内存并维护着自己的页表，VMM 在虚拟内存与真实物理内存之间引入了一层抽象——<strong>客户机物理内存（Real Memory / Guest Physical Address, GPA）</strong>，形成两级映射：
+\[\text{gVA（客户机虚拟地址）} \xrightarrow{\text{Guest PT}} \text{gPA（客户机物理地址）} \xrightarrow{\text{Nested/EPT}} \text{sPA（宿主机系统物理地址）}\]</p>
+<ol>
+<li><strong>早期软件方案：影子页表（Shadow Page Tables, Slide 58）</strong>：
+<ul>
+<li>VMM 为客户机维护一张直接将 <code>gVA</code> 映射到真实 <code>sPA</code> 的影子页表供硬件 MMU 使用；</li>
+<li>缺点在于 VMM 必须截获客户机操作系统对其自身页表的每一次修改（利用对页表指针寄存器或只读页表页的访问陷入特权异常），导致频繁的 VM-Exit 与高昂的软件同步开销。</li>
+</ul>
+</li>
+<li><strong>现代硬件方案：嵌套页表与二维页表遍历（Nested / Extended Page Tables, Slide 59）</strong>：
+<ul>
+<li>硬件直接同时感知客户机页表（由 <code>gCR3</code> 指向）与宿主机嵌套页表（由 <code>EPTP</code> 指向），发生 TLB 缺失时由硬件自动完成<strong>二维页表遍历（2D Page Table Walk）</strong>。</li>
+</ul>
+</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/19_virtualmemory_s59.png" alt="虚拟机环境下的二维嵌套页表遍历（2D Page Walk）：展示四级客户机页表（gL4..gL1）与四级宿主机扩展页表（nL4..nL1）正交嵌套导致的最坏 24 次串行访存路径，以及 NTLB 缓存（虚线跨越）与 PWC 缓存（方框/圆圈）的加速位置" loading="lazy" /><figcaption>虚拟机环境下的二维嵌套页表遍历（2D Page Walk）：展示四级客户机页表（gL4..gL1）与四级宿主机扩展页表（nL4..nL1）正交嵌套导致的最坏 24 次串行访存路径，以及 NTLB 缓存（虚线跨越）与 PWC 缓存（方框/圆圈）的加速位置</figcaption></figure>
+<p>如上图（Slide 59）详细追踪的 <strong>24 步二维页表遍历</strong> 过程：</p>
+<ul>
+<li><code>gCR3</code> 与 <code>gVA[47:39]</code> 相加得到客户机 <code>gL4</code> 表项的客户机物理地址（GPA），硬件必须先走完 4 级宿主机嵌套页表（<code>nL4 (1)</code> $\to$ <code>nL3 (2)</code> $\to$ <code>nL2 (3)</code> $\to$ <code>nL1 (4)</code>）将其翻译为宿主机物理地址，才能执行第 <strong>5</strong> 次访存读取 <code>gL4</code>；</li>
+<li>同理，读取 <code>gL3</code> 需要 <code>nL4..nL1</code>（步骤 <code>6–9</code>）加读取 <code>gL3</code>（步骤 <code>10</code>）；</li>
+<li>读取 <code>gL2</code> 需要 <code>nL4..nL1</code>（步骤 <code>11–14</code>）加读取 <code>gL2</code>（步骤 <code>15</code>）；</li>
+<li>读取 <code>gL1</code> 需要 <code>nL4..nL1</code>（步骤 <code>16–19</code>）加读取 <code>gL1</code>（步骤 <code>20</code>）；</li>
+<li>最后，得到目标数据的客户机物理地址 <code>gPA</code>（由 <code>gL1</code> 基址拼接 <code>gVA[11:0]</code>）后，还需最后一次遍历 4 级嵌套页表（<code>nL4 (21)</code> $\to$ <code>nL3 (22)</code> $\to$ <code>nL2 (23)</code> $\to$ <code>nL1 (24)</code>）才能获得最终的宿主机物理地址 <code>sPA</code> 并填入 TLB！</li>
+<li>最坏情况下，一次 TLB 缺失引发的页表遍历从原生 4 次访存暴增至 <strong>$4 \times 5 + 4 = 24$ 次串行访存</strong>（再加上读取目标数据本身共 25 次）。图中虚线所示的 <strong>嵌套 TLB 缓存（NTLB Caching）</strong> 与方框/圆圈所示的 <strong>PWC 缓存（PWC Caching）</strong> 正是硬件用以截断二维遍历的关键加速结构。</li>
+</ul>
+<h3 id="53-硬件虚拟化扩展的综合目标slide-60">5.3 硬件虚拟化扩展的综合目标（Slide 60）</h3>
+<p>现代 CPU 的硬件虚拟化扩展（如 Intel VT-x/VT-d、AMD-V/AMD-Vi）围绕五大目标持续演进：</p>
+<ol>
+<li><strong>避免 VM 切换时清空 TLB</strong>：为 TLB 表项引入虚拟机标识符（VPID / ASID），允许多客户机与 Hypervisor 的翻译共存于 TLB；</li>
+<li><strong>以硬件嵌套页表取代软件影子页表</strong>：消除客户机更新页表时的大量 VM-Exit 陷阱开销；</li>
+<li><strong>支持设备直接内存访问（DMA）</strong>：通过 IOMMU（如 Intel VT-d）实现外设 DMA 地址的安全翻译与隔离；</li>
+<li><strong>允许客户机操作系统直接处理设备中断</strong>：减少虚拟中断注入引起的 Hypervisor 介入开销；</li>
+<li><strong>硬件安全增强</strong>：支持程序与虚拟机管理加密的代码段与数据段（如机密计算与内存加密技术）。</li>
+</ol>
+<hr>
+<h2 id="6-体系结构延伸大页部署与-gpu-统一虚拟内存uvm">6. 体系结构延伸：大页部署与 GPU 统一虚拟内存（UVM）</h2>
+<p>在现代多核 CPU 与 GPU 异构并行系统（对应本课程前半部分所讨论的 CUDA/GPU 微架构与大模型系统负载）中，上述虚拟内存原理进一步向两大前沿维度延展：</p>
+<ol>
+<li><strong>2 MB / 1 GB 大页（Huge Pages）在多核与虚拟化系统中的双重收益</strong>：
+<ul>
+<li>在原生 Linux 系统中，透明大页（THP, 2 MB）与静态巨页（<code>hugetlbfs</code>, 2 MB / 1 GB）通过缩短基数树深度并扩大单条 TLB 覆盖范围，有效缓解 TB 级工作集的“地址翻译墙”；</li>
+<li>在虚拟化场景中，结合宿主机大页与客户机大页可将 24 步的二维遍历大幅压缩（例如宿主机与客户机同时使用 2 MB 大页时，最坏遍历步数从 24 步降至 15 步，若使用 1 GB 巨页更可进一步压缩至 8 步），同时成比例减少需要维护一致性的 PTE 数量，间接缓解 TLB Shootdown 频率。</li>
+</ul>
+</li>
+<li><strong>GPU 统一虚拟内存（Unified Virtual Memory, UVM）与异构缺页处理</strong>：
+<ul>
+<li>传统离散 GPU 要求程序员显式调用 <code>cudaMemcpy</code> 在独立的主机内存（Host RAM）与设备显存（Device HBM/GDDR）之间搬运数据；现代 GPU（如 NVIDIA Pascal 及后续 Volta/Ampere/Hopper/Blackwell 架构）配备了完整的 <strong>GPU MMU、多级 GPU TLB 与硬件页表遍历引擎</strong>，使 CPU 与 GPU 共享同一套统一虚拟地址空间（UVM）。</li>
+<li><strong>GPU 缺页（GPU Page Faulting）与按需迁移</strong>：当 GPU SM 上的某个 Warp 访问尚未驻留在显存中的统一虚拟页时，GPU MMU 触发<strong>可重放缺页异常（Replayable Page Fault）</strong>，将缺页记录写入环形缓冲区并通知主机 CPU 驱动程序；主机 OS 锁定对应物理页、通过 PCIe/NVLink DMA 将数据页迁移至 GPU 显存、更新 GPU 页表并通知 GPU 重放挂起的访存指令。</li>
+<li><strong>异构 TLB 一致性挑战</strong>：当数据页在 CPU 内存与 GPU 显存之间迁移或解除映射时，不仅 CPU 多核之间需要执行 TLB Shootdown，还必须同步失效 GPU 侧的各级 TLB（以及 NVLink/PCIe 路径上的 ATS 设备端地址翻译缓存），这使得异构环境下的地址翻译一致性与页迁移粒度控制（如按 64 KB / 2 MB 块预取迁移而非 4 KB 单页迁移）成为决定异构吞吐率的关键系统设计要素。</li>
+</ul>
+</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../18_transactionalmem/"><span class="pager-dir">← 上一节 (Lec 18)</span><span class="pager-title">L18 事务内存（HTM/STM）</span></a>
+        <a class="pager-card next" href="../20_consistency/"><span class="pager-dir">下一节 (Lec 20) →</span><span class="pager-title">L20 内存一致性模型</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-虚拟内存基础与地址翻译墙">1. 虚拟内存基础与“地址翻译墙”</a></li><li class="toc-h3"><a href="#11-现代数据中心的地址翻译墙slides-14">1.1 现代数据中心的地址翻译墙（Slides 1–4）</a></li><li class="toc-h3"><a href="#12-物理寻址与虚拟寻址slides-57">1.2 物理寻址与虚拟寻址（Slides 5–7）</a></li><li class="toc-h3"><a href="#13-虚拟内存抽象页表项与缺页异常slides-814">1.3 虚拟内存抽象、页表项与缺页异常（Slides 8–14）</a></li><li class="toc-h2"><a href="#2-硬件对虚拟内存的支持tlb页表遍历与缓存交互">2. 硬件对虚拟内存的支持：TLB、页表遍历与缓存交互</a></li><li class="toc-h3"><a href="#21-为什么需要-tlb-与页表遍历slides-1620">2.1 为什么需要 TLB 与页表遍历？（Slides 16–20）</a></li><li class="toc-h3"><a href="#22-tlb-与处理器缓存的交互slides-2124">2.2 TLB 与处理器缓存的交互（Slides 21–24）</a></li><li class="toc-h2"><a href="#3-多级基数页表与降低地址翻译延迟的微架构技术">3. 多级基数页表与降低地址翻译延迟的微架构技术</a></li><li class="toc-h3"><a href="#31-x86-64-四级基数页表multi-level-radix-page-tables-slides-2633">3.1 x86-64 四级基数页表（Multi-Level Radix Page Tables, Slides 26–33）</a></li><li class="toc-h3"><a href="#32-降低地址翻译开销的四大关键技术slides-3439">3.2 降低地址翻译开销的四大关键技术（Slides 34–39）</a></li><li class="toc-h2"><a href="#4-多核地址翻译一致性与-tlb-shootdown">4. 多核地址翻译一致性与 TLB Shootdown</a></li><li class="toc-h3"><a href="#41-硬件与操作系统的职责划分slides-4042">4.1 硬件与操作系统的职责划分（Slides 40–42）</a></li><li class="toc-h3"><a href="#42-为什么不能取消-tlb以及-tlb-shootdown-六步协议slides-4351">4.2 为什么不能取消 TLB，以及 TLB Shootdown 六步协议（Slides 43–51）</a></li><li class="toc-h3"><a href="#43-tlb-shootdown-的时间线与多核性能开销slides-5255">4.3 TLB Shootdown 的时间线与多核性能开销（Slides 52–55）</a></li><li class="toc-h2"><a href="#5-从虚拟内存到系统虚拟机与二维嵌套页表">5. 从虚拟内存到系统虚拟机与二维嵌套页表</a></li><li class="toc-h3"><a href="#51-系统虚拟机与-vmm-核心需求slides-5657">5.1 系统虚拟机与 VMM 核心需求（Slides 56–57）</a></li><li class="toc-h3"><a href="#52-影子页表-vs-硬件嵌套页表2d-page-table-walk-slides-5860">5.2 影子页表 vs 硬件嵌套页表（2D Page Table Walk, Slides 58–60）</a></li><li class="toc-h3"><a href="#53-硬件虚拟化扩展的综合目标slide-60">5.3 硬件虚拟化扩展的综合目标（Slide 60）</a></li><li class="toc-h2"><a href="#6-体系结构延伸大页部署与-gpu-统一虚拟内存uvm">6. 体系结构延伸：大页部署与 GPU 统一虚拟内存（UVM）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

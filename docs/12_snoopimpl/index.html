@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 12：缓存一致性协议硬件实现——瞬态状态、拆分总线与死锁防患 · 讲义精译版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="非原子总线上的瞬态状态（IM/SM/MI）、Writeback 竞态与多级包容性缓存" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/12_snoopimpl/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link active" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 12 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 12：缓存一致性协议硬件实现——瞬态状态、拆分总线与死锁防患</h1>
+        <p class="chapter-subtitle">非原子总线上的瞬态状态（IM/SM/MI）、Writeback 竞态与多级包容性缓存</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/12_snoopimpl/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在前一讲中，我们在抽象层面上讨论了基于监听（Snooping）与目录（Directory）的缓存一致性协议，假设每一次状态转换与总线消息都是<strong>原子的（Atomic）</strong>。然而，在真实的多处理器硬件中，处理器的访存指令、多级缓存控制器、标签阵列（Tag Array）、写回缓冲区（Write-Back Buffer）以及互连总线都在高度并行地运转。本讲（原课件编号 Lecture 14，课程总纲第 12 讲）系统剖析如何在真实硬件中高效且正确地实现基于失效（Invalidation-Based）的监听一致性协议——从<strong>原子总线上的基础实现</strong>出发，揭示非原子状态转换、<strong>瞬态状态（Transient States）</strong>与竞态条件、死锁/活锁/饥饿防患，进而过渡到<strong>拆分事务总线（Split-Transaction Bus）</strong>的流水线化微架构，以及<strong>多级缓存层次的包容性（Inclusion）与队列死锁消除</strong>。</p>
+<blockquote>
+<p><strong>课程事务提醒（Slide 2）</strong>：Assignment 2 即将截止；Assignment 3 即将发布；Exam 1 将于周五（9/25）举行，允许携带 1 张双面笔记纸。</p>
+</blockquote>
+<hr>
+<h2 id="一从抽象协议到硬件现实一致性实现的核心矛盾">一、从抽象协议到硬件现实：一致性实现的核心矛盾</h2>
+<h3 id="11-为什么实现一致性远比定义协议复杂">1.1 为什么“实现”一致性远比“定义”协议复杂？</h3>
+<p>先前对缓存一致性协议的讨论高度抽象：我们只描述了需要发送哪些总线消息/事务，并隐含地假定消息传递与状态跃迁是瞬间完成的原子操作。但在真实机器中，为了追求高性能，硬件将单个访存操作拆解为多个并行流水阶段，从而使得<strong>高效且正确地保障一致性变得极其复杂</strong>。</p>
+<p>这一讲揭示的工程原则远不止适用于硬件微架构设计——<strong>简洁性与性能之间的权衡、并行系统中保障正确性的系统化挑战</strong>，同样直接适用于编写高性能并行软件。</p>
+<h3 id="12-回顾抽象-mesi-状态转换图">1.2 回顾：抽象 MESI 状态转换图</h3>
+<p>在理想原子模型下，每个缓存行仅处于四种稳定状态之一：<strong>M（Modified，已修改/独占脏）</strong>、<strong>E（Exclusive，独占干净）</strong>、<strong>S（Shared，共享干净）</strong>、<strong>I（Invalid，无效）</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/12_snoopimpl_s05.png" alt="MESI 缓存一致性协议状态转换图回顾：黑色实线为本地处理器事件（PrRd/PrWr）触发的状态转换及发出的总线事务（BusRd、BusRdX、BusUgr），蓝色虚线为监听到其他处理器总线事务后触发的状态转换与数据刷出（flush）动作" loading="lazy" /><figcaption>MESI 缓存一致性协议状态转换图回顾：黑色实线为本地处理器事件（PrRd/PrWr）触发的状态转换及发出的总线事务（BusRd、BusRdX、BusUgr），蓝色虚线为监听到其他处理器总线事务后触发的状态转换与数据刷出（flush）动作</figcaption></figure>
+<p>MESI 协议核心转换规则汇总如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">当前状态</th>
+<th style="text-align:left">触发事件</th>
+<th style="text-align:left">发出动作 / 响应</th>
+<th style="text-align:left">目标状态</th>
+<th style="text-align:left">关键说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>I (Invalid)</strong></td>
+<td style="text-align:left"><code>PrRd</code>（无其他缓存拉高 Shared 线）</td>
+<td style="text-align:left">发出 <code>BusRd</code></td>
+<td style="text-align:left"><strong>E</strong></td>
+<td style="text-align:left">独占读入，后续写入可静默升级</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I (Invalid)</strong></td>
+<td style="text-align:left"><code>PrRd</code>（有其他缓存拉高 Shared 线）</td>
+<td style="text-align:left">发出 <code>BusRd</code></td>
+<td style="text-align:left"><strong>S</strong></td>
+<td style="text-align:left">存在其他共享副本</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I (Invalid)</strong></td>
+<td style="text-align:left"><code>PrWr</code></td>
+<td style="text-align:left">发出 <code>BusRdX</code></td>
+<td style="text-align:left"><strong>M</strong></td>
+<td style="text-align:left">独占读并获取写权限</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left"><code>PrRd</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>S</strong></td>
+<td style="text-align:left">本地命中</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left"><code>PrWr</code></td>
+<td style="text-align:left">发出 <code>BusUgr</code>（或 <code>BusUpg</code>）</td>
+<td style="text-align:left"><strong>M</strong></td>
+<td style="text-align:left">升级为写独占，失效其他副本</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left"><code>BusRd</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>S</strong></td>
+<td style="text-align:left">拉高 Shared 线提示共享</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left"><code>BusUgr</code> 或 <code>BusRdX</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>I</strong></td>
+<td style="text-align:left">本地副本失效</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E (Exclusive)</strong></td>
+<td style="text-align:left"><code>PrRd</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>E</strong></td>
+<td style="text-align:left">本地命中</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E (Exclusive)</strong></td>
+<td style="text-align:left"><code>PrWr</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>M</strong></td>
+<td style="text-align:left">静默升级，无需总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E (Exclusive)</strong></td>
+<td style="text-align:left"><code>BusRd</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>S</strong></td>
+<td style="text-align:left">降级为共享（拉高 Shared 线）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E (Exclusive)</strong></td>
+<td style="text-align:left"><code>BusRdX</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>I</strong></td>
+<td style="text-align:left">本地副本失效</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M (Modified)</strong></td>
+<td style="text-align:left"><code>PrRd</code> / <code>PrWr</code></td>
+<td style="text-align:left">无（<code>--</code>）</td>
+<td style="text-align:left"><strong>M</strong></td>
+<td style="text-align:left">本地命中</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M (Modified)</strong></td>
+<td style="text-align:left"><code>BusRd</code></td>
+<td style="text-align:left"><code>flush</code>（提供最新数据）</td>
+<td style="text-align:left"><strong>S</strong></td>
+<td style="text-align:left">抑制主存响应，刷出脏数据并降级</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M (Modified)</strong></td>
+<td style="text-align:left"><code>BusRdX</code></td>
+<td style="text-align:left"><code>flush</code>（提供最新数据）</td>
+<td style="text-align:left"><strong>I</strong></td>
+<td style="text-align:left">抑制主存响应，刷出脏数据并失效</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="13-现实中的多级缓存层次以-intel-core-i7-为例">1.3 现实中的多级缓存层次（以 Intel Core i7 为例）</h3>
+<p>真实处理器并非单级缓存，而是包含多级缓存层次（例如 Intel Core i7 的每个核心拥有私有的 <strong>L1 Data Cache</strong> 与 <strong>L2 Cache</strong>，并通过片上 <strong>Ring Interconnect（环形互连）</strong> 连接到按核分体（One bank per core）的 <strong>Shared L3 Cache</strong>）。</p>
+<p>多级缓存给监听带来了直接挑战：<strong>发生在 L1 缓存中的数据修改与状态变更，可能对监听互连总线的 L2 缓存控制器不可见</strong>。在多级缓存层次中实现监听主要有两种思路：</p>
+<ol>
+<li><strong>所有层级缓存独立监听互连总线</strong>：效率极低，总线流量和标签查询带宽消耗过大，会严重干扰核心对 L1 的高频访问。</li>
+<li><strong>维持包容性（Inclusion Property）</strong>：保证 L1 中的所有缓存行必然存在于 L2 中（$\text{L1} \subseteq \text{L2}$），从而使 L2 可以作为外层监听的“过滤屏障”，仅在必要时向 L1 传播失效（Back-Invalidation）或探测脏数据。</li>
+</ol>
+<h3 id="14-一致性实现的三大目标与核心学习要点">1.4 一致性实现的三大目标与核心学习要点</h3>
+<p>设计缓存一致性硬件实现需同时权衡三个目标：</p>
+<ol>
+<li><strong>正确性（Correctness）</strong>：严格满足缓存一致性定义（写传播与写序列化）。</li>
+<li><strong>高性能（High Performance）</strong>：最大化有效带宽与吞吐，最小化访存延迟。</li>
+<li><strong>低硬件成本（Minimize Cost）</strong>：尽量减少实现一致性所需的额外芯片面积、布线与存储开销。</li>
+</ol>
+<p><strong>核心矛盾</strong>：几乎所有追求高性能的微架构优化（流水线化、缓冲区、拆分事务），都会大幅提升保障正确性的难度。</p>
+<p>本讲要求掌握以下核心素养：</p>
+<ul>
+<li>深刻理解 <strong>死锁（Deadlock）</strong>、<strong>活锁（Livelock）</strong> 与 <strong>饥饿（Starvation）</strong> 的成因与硬件规避手段；</li>
+<li>理解总线的底层工作机制（同时牢记现代大多数片上/系统互连已不再是简单共享总线，而是点对点交换网络/环形/网格互连）；</li>
+<li>理解即使在最简单的机器参数下，维持一致性依然充满挑战；</li>
+<li>建立正确的硬件心智模型：<strong>硬件中存在大量并行运转的独立组件，即便上层架构抽象（如单条 load/store 指令）看起来是串行原子的</strong>。</li>
+</ul>
+<hr>
+<h2 id="二第一部分基于原子总线的基础监听实现">二、第一部分：基于原子总线的基础监听实现</h2>
+<p>我们先从最简化的多处理器系统模型出发，逐步暴露即使在“原子共享总线”假设下也会涌现的微架构设计难题。</p>
+<h3 id="21-基础系统设计假设">2.1 基础系统设计假设</h3>
+<ul>
+<li><strong>单未决请求</strong>：每个处理器同一时刻最多只有 <strong>1 条未决（Outstanding）访存请求</strong>；</li>
+<li><strong>单级写回缓存</strong>：每个处理器配备单级、写回（Write-Back）缓存，包含 <code>Tags</code>、<code>State</code> 和 <code>Data</code> 三个阵列；</li>
+<li><strong>处理器可停顿</strong>：缓存在执行一致性操作期间可以暂停（Stall）处理器；</li>
+<li><strong>原子共享总线（Atomic Shared Bus）</strong>：互连为共享总线，任意时刻仅允许一个缓存完整地占用并完成一次总线事务。</li>
+</ul>
+<h3 id="22-原子总线上的事务流程与单核缺失逻辑">2.2 原子总线上的事务流程与单核缺失逻辑</h3>
+<p>在原子总线上，一次完整的总线事务包含四个串行步骤（Slide 11）：</p>
+<ol>
+<li><strong>总线仲裁授权</strong>：客户端（缓存控制器）经仲裁器获得总线使用权；</li>
+<li><strong>发出命令</strong>：客户端将命令与地址放到总线上（写回时也可能同时放置数据）；</li>
+<li><strong>接收响应</strong>：另一总线客户端（主存或其他缓存）将对该命令的响应放到总线上；</li>
+<li><strong>下一轮仲裁</strong>：事务彻底结束后，下一个客户端才可获得总线使用权。</li>
+</ol>
+<p>将其与单处理器缓存缺失（Cache Miss）的 7 步逻辑对照，可以明确“原子总线”在多处理器语境下的精确含义：</p>
+<figure class="book-figure"><img src="../assets/images/12_snoopimpl_s12.png" alt="单处理器缓存缺失 7 步处理逻辑及多处理器原子总线语义：BusRd/BusRdX 在发出地址到接收数据之间不允许任何其他总线事务插入；Flush 则同时发送地址与数据并等待主存接收完毕后才释放总线" loading="lazy" /><figcaption>单处理器缓存缺失 7 步处理逻辑及多处理器原子总线语义：BusRd/BusRdX 在发出地址到接收数据之间不允许任何其他总线事务插入；Flush 则同时发送地址与数据并等待主存接收完毕后才释放总线</figcaption></figure>
+<p>单核缓存缺失的 7 个微操作步骤：</p>
+<ol>
+<li>根据地址的索引位确定目标缓存组（Cache Set）；</li>
+<li>检查缓存标签（Tags）以判定目标行是否在缓存中（假设无匹配，必须从主存读取）；</li>
+<li>发出总线访问请求（Assert request for access to bus）；</li>
+<li>等待总线仲裁器授予总线使用权（Wait for bus grant）；</li>
+<li>在地址/命令总线上发送地址与命令；</li>
+<li>等待命令被接收确认；</li>
+<li>从数据总线接收返回的数据。</li>
+</ol>
+<p>在多处理器场景下，<strong>原子总线</strong>意味着：</p>
+<ul>
+<li><strong><code>BusRd</code> / <code>BusRdX</code></strong>：从发出地址到接收完响应数据之间，<strong>不允许任何其他总线事务介入</strong>；</li>
+<li><strong><code>Flush</code></strong>：地址和数据同时发送，且必须确保被主存完整接收后，才允许下一个总线事务开始。</li>
+</ul>
+<h3 id="23-多处理器缓存控制器的标签争用与缓解方案">2.3 多处理器缓存控制器的标签争用与缓解方案</h3>
+<p>在多处理器中，每个缓存内部实际上存在两个并发工作的控制器：</p>
+<ul>
+<li><strong>处理器侧控制器（Processor-side Controller）</strong>：服务本地 CPU 核心的读写请求；</li>
+<li><strong>监听控制器（Snoop Controller）</strong>：持续监视总线事务（<em>&quot;has its mind on the bus and the bus on its mind&quot;</em>）。</li>
+</ul>
+<p><strong>核心冲突（资源争用 Contention）</strong>：处理器请求和总线监听事务<strong>都需要查询缓存标签（Tag Lookup）</strong>。如果只有一份单端口标签阵列：</p>
+<ul>
+<li><strong>若赋予总线更高优先级</strong>：每当总线发生任何事务（即便与本核毫无数据共享），本地处理器都会被锁在自己的缓存之外；</li>
+<li><strong>若赋予处理器更高优先级</strong>：本地处理器访问缓存期间，缓存无法及时返回监听结果，进而拖慢整个总线上其他所有处理器的访存（即使彼此之间毫无共享）。</li>
+</ul>
+<p><strong>缓解争用的两种硬件方案（Slide 14）</strong>：</p>
+<ol>
+<li><strong>方案一：复制标签（Duplicate Tags）</strong>：为监听控制器单独维护一份 <code>Tags + State</code> 的完整副本；</li>
+<li><strong>方案二：多端口标签存储器（Multi-ported Tag Memory）</strong>：允许处理器侧与监听侧在同一周期并发读取标签。</li>
+</ol>
+<p><strong>一致性约束与代价</strong>：无论哪种方案，两套视图（或标签状态）在<strong>更新（修改）</strong>时必须保持严格同步，因此一方修改标签/状态时仍需短暂阻塞另一方（好在标签修改的频率远低于标签查询）。同时，性能提升的代价是额外的芯片面积与功耗资源。</p>
+<h3 id="24-mesi-协议中监听结果的上报机制how-amp-when">2.4 MESI 协议中监听结果的上报机制（How &amp; When）</h3>
+<p>假设某缓存发生读缺失并发出 <code>BusRd</code>，所有其他缓存的<strong>集体监听结果（Collective Response）</strong>必须汇集到总线上，以便：</p>
+<ul>
+<li><strong>主存决定是否响应</strong>：目标行是否处于脏（Dirty / M）状态？若是，则主存中的数据已过时，主存<strong>不得</strong>响应，改由持有脏行的缓存直接提供数据；</li>
+<li><strong>发起读请求的缓存决定目标状态</strong>：目标行是否被其他缓存共享（Shared）？若是，加载后应进入 <strong>S</strong> 状态；若否，则进入 <strong>E</strong> 状态。</li>
+</ul>
+<h4>（1）如何上报（How）：三条专用线或（Wired-OR）信号线</h4>
+<p>在地址总线和数据总线之外，需增加三条额外的总线控制信号线（均对所有处理器的输出做逻辑<strong>或（OR）</strong>运算）：</p>
+<ul>
+<li><strong><code>Shared</code> 线</strong>：任意其他缓存持有该行有效副本时拉高为 1；</li>
+<li><strong><code>Dirty</code> 线</strong>：若某个缓存持有该行的 <code>M</code> 态脏副本，拉高为 1（抑制主存响应）；</li>
+<li><strong><code>Snoop-pending</code> 线</strong>：各缓存监听尚未完成时拉高为 1；<strong>当且仅当该线降为 0 时，表示全部处理器已完成监听</strong>，<code>Shared</code> 与 <code>Dirty</code> 线上的值才有效。</li>
+</ul>
+<h4>（2）何时上报与主存响应策略（When）</h4>
+<p>针对 DRAM 访问延迟与监听延迟的配合，主存控制器有两种设计策略：</p>
+<ul>
+<li><strong>策略 A（投机启动 + 抑制响应）</strong>：一旦地址出现在总线上，主存控制器立即开始访问 DRAM；待 <code>Snoop-pending</code> 降为 0 后，若 <code>Dirty</code> 线为 1（表明其他缓存持有最新数据），主存直接<strong>抑制/丢弃（Squelch）</strong>其响应，由该缓存提供数据；</li>
+<li><strong>策略 B（等待监听结果）</strong>：主存先假定某缓存会服务该请求，等待监听结果有效后，仅在确认无缓存提供数据时才启动 DRAM 读取。</li>
+</ul>
+<h3 id="25-写回write-back处理与写回缓冲区write-back-buffer">2.5 写回（Write-Back）处理与写回缓冲区（Write-Back Buffer）</h3>
+<p>当缓存缺失且被替换的牺牲行（Victim Line）处于 <code>M</code> 态（脏行）时，完整处理涉及<strong>两次总线事务</strong>：</p>
+<ol>
+<li><strong>读入事务（Incoming Line）</strong>：获取处理器当前请求的缺失行；</li>
+<li><strong>写回事务（Outgoing Line）</strong>：将被驱逐的脏缓存行刷回主存（Flush）。</li>
+</ol>
+<p>为了避免处理器停顿等待冗长的写回完成，硬件引入了<strong>写回缓冲区（Write-Back Buffer, WBB）</strong>：</p>
+<ul>
+<li>将被驱逐的脏行暂存进写回缓冲区；</li>
+<li>立即发起对缺失行的总线读取，让处理器尽快恢复执行；</li>
+<li>在稍后总线空闲时，再将写回缓冲区中的脏行刷回主存。</li>
+</ul>
+<p><strong>关键一致性陷阱（Slide 19）</strong>：如果某脏行正滞留在写回缓冲区中等待写回主存，此时总线上恰好出现了针对该地址的外部请求（<code>BusRd</code> 或 <code>BusRdX</code>），该如何处理？</p>
+<p><strong>正确硬件规则</strong>：监听控制器在检查主缓存标签的同时，<strong>必须同步监听写回缓冲区中的地址条目</strong>。一旦命中写回缓冲区：</p>
+<ol>
+<li><strong>直接从写回缓冲区提供最新数据</strong>（而非从缓存阵列，也不让过时的主存响应）；</li>
+<li><strong>取消该条目待执行的写回总线请求</strong>（对于 <code>BusRdX</code>，新写入者已接管独占所有权，旧写回不仅多余且若继续执行会覆盖新数据；对于 <code>BusRd</code>，数据刷出至总线时主存可一并捕获更新或交由新共享者）。</li>
+</ol>
+<hr>
+<h3 id="26-非原子状态转换瞬态状态与竞态条件">2.6 非原子状态转换、瞬态状态与竞态条件</h3>
+<p>即便总线事务本身被强制为原子的，<strong>由一次访存操作触发的全部硬件动作序列在时间上依然不是原子的</strong>（包括：标签查询、写回缓冲区检查、总线仲裁排队、等待其他控制器响应、更新标签与数据等）。因此，硬件状态机实际上必须维护一系列<strong>瞬态状态（Transient States）</strong>——如等待总线授权或响应期间的 <strong><code>IS</code></strong>（<code>I -&gt; S</code>）、<strong><code>IM</code></strong>（<code>I -&gt; M</code>）、<strong><code>SM</code></strong>（<code>S -&gt; M</code>）、<strong><code>MI</code></strong>（<code>M -&gt; I</code>，写回等待中）以及 <strong><code>II</code></strong>（失效等待中）——并严密处理各类竞态条件（Race Conditions）。</p>
+<h4>竞态案例 1：同时升级竞争（Simultaneous Upgrade Race，Slide 21）</h4>
+<p>场景：处理器 <code>P1</code> 和 <code>P2</code> 同时持有缓存行 <code>A</code> 的 <code>S</code>（共享）副本，且几乎同时对 <code>A</code> 执行写操作（都需要发出 <code>BusUpg</code> 将状态从 <code>S</code> 升级为 <code>M</code>，此时两者都处于等待总线授权的 <code>SM</code> 瞬态）：</p>
+<ol>
+<li>仲裁器裁定 <code>P1</code> 赢得总线，<code>P1</code> 在总线上广播 <code>BusUpg(A)</code>；</li>
+<li><code>P2</code> 正在排队等待总线（准备发出自己的 <code>BusUpg(A)</code>），无法前进；</li>
+<li><code>P2</code> 的监听控制器截获了 <code>P1</code> 的 <code>BusUpg(A)</code>。依据 MESI 协议，<code>P2</code> <strong>必须立即失效本地行 <code>A</code></strong>（本地副本已过时）；</li>
+<li>更为关键的是：<code>P2</code> <strong>还必须将其挂起的待发请求从 <code>BusUpg</code> 修改为 <code>BusRdX</code></strong>（对应瞬态从 <code>SM</code> 转为 <code>IM</code>）！否则，若 <code>P2</code> 之后仍发送 <code>BusUpg</code>，它将直接基于已失效的旧缓存行做局部写入，丢失 <code>P1</code> 写入的新值！</li>
+</ol>
+<blockquote>
+<p><strong>设计铁律</strong>：缓存控制器在<strong>等待获取总线期间必须能够持续响应外部监听请求</strong>，并且<strong>必须具备动态修改自身未决请求类型与瞬态状态的能力</strong>。</p>
+</blockquote>
+<h4>竞态案例 2：取指/获取死锁（Fetch Deadlock，Slide 22）</h4>
+<p>场景：<code>P1</code> 持有缓存行 <code>B</code> 的 <code>M</code> 态（修改）副本；此时 <code>P1</code> 因写缺失缓存行 <code>A</code>，正在等待获取总线以发出 <code>BusRdX(A)</code>。在 <code>P1</code> 等待总线期间，另一处理器已经赢得总线并在总线上发出了针对 <code>B</code> 的 <code>BusRd(B)</code>：</p>
+<ul>
+<li>由于总线是原子的，该处理器正在等待 <code>P1</code> 将 <code>B</code> 的脏数据刷出到总线上，之后才会释放总线；</li>
+<li>若 <code>P1</code> 因等待总线而拒绝服务外部监听，则 <code>P1</code> 等对方放总线、对方等 <code>P1</code> 刷出 <code>B</code>，形成典型的<strong>循环等待死锁</strong>。</li>
+</ul>
+<blockquote>
+<p><strong>解决方案</strong>：为避免 Fetch Deadlock，任何处理器在等待发出自身请求期间，<strong>必须能够及时响应并服务外部传入的总线监听事务</strong>。</p>
+</blockquote>
+<h4>竞态案例 3：活锁（Livelock，Slide 23）</h4>
+<p>场景：<code>P1</code> 与 <code>P2</code> 同时向缓存行 <code>B</code> 执行写操作：</p>
+<ol>
+<li><code>P1</code> 获取总线，发出 <code>BusRdX(B)</code>，<code>P2</code> 失效其副本；</li>
+<li>但在 <code>P1</code> 的处理器核心真正将新数据写入缓存行 <code>B</code> 之前，<code>P2</code> 立即抢占总线发出 <code>BusRdX(B)</code>，导致 <code>P1</code> 刚拿到的副本又被失效；</li>
+<li>随后 <code>P1</code> 重试 <code>BusRdX(B)</code> 再次失效 <code>P2</code>……如此反复，双方都在忙碌发消息却没有任何一条写指令取得实质进展（即<strong>活锁</strong>）。</li>
+</ol>
+<blockquote>
+<p><strong>解决方案</strong>：一旦某条写操作获得了缓存行的独占所有权，系统<strong>必须保证该写操作至少完成（Complete）一次本地更新后，才允许放弃独占所有权</strong>（即在此短暂窗口内推迟/暂挂对该行的外部失效请求，即 Deferred Snoop）。</p>
+</blockquote>
+<h4>自测：一次写操作究竟何时“提交（Commit）”？（Slide 24）</h4>
+<ul>
+<li><strong>提交点（Commit）</strong>：当读独占事务（<code>BusRdX</code> 或 <code>BusUpg</code>）<strong>出现在总线上并被所有其他缓存确认（Acknowledge）</strong>的那一刻，该写操作即告“提交”。
+<ul>
+<li>从此刻起，系统内所有后续读操作在逻辑上都必须看到此次写入的值（即便新值尚未写入 <code>P</code> 的本地脏缓存行，更未写回主存）。</li>
+<li><strong>核心思想</strong>：事务出现在总线上的先后顺序，严格定义了并行程序全局的<strong>写序列化（Write Serialization）</strong>顺序。</li>
+</ul>
+</li>
+<li><strong>提交 $\neq$ 完成（Complete）</strong>：写操作的“完成”是指更新后的值真正写入目标缓存行。</li>
+<li><strong>思考：为什么写回缓冲区（Write-Back Buffer）不影响写操作的提交时刻？</strong>
+<ul>
+<li>因为写操作早在获得独占所有权（<code>BusRdX</code>/<code>BusUpg</code> 上总线并被确认）时就已经全局提交；写回缓冲区仅仅是延迟了脏行写回主存（内存归档）的物理时机，且监听控制器会全程监听写回缓冲区，保证其他核心随时能读取到已提交的最新值，因此完全不改变写提交顺序。</li>
+</ul>
+</li>
+</ul>
+<h4>竞态案例 4：饥饿（Starvation，Slide 25）</h4>
+<p>多个处理器竞争总线访问权时，若仲裁策略设计不当（例如简单地让编号最小的处理器 ID 永远获胜），高编号处理器可能无限期无法获得总线而发生<strong>饥饿</strong>。改善公平性的常见硬件仲裁策略包括：</p>
+<ul>
+<li><strong>FIFO（先到先得）仲裁</strong>；</li>
+<li><strong>动态优先级衰减启发式算法</strong>（频繁占用总线的处理器优先级自动下降）。</li>
+</ul>
+<h3 id="27-第一部分小结并发是复杂性的根源">2.7 第一部分小结：并发是复杂性的根源</h3>
+<p>回顾上述设计问题——（1）缓存控制器与标签阵列的并发访问；（2）监听结果的上报方式与时机；（3）写回与写回缓冲区的监听一致性；（4）非原子状态转换带来的瞬态状态与竞态；（5）死锁、活锁与饥饿的规避——即便我们仅在一个极简的单级缓存、单未决请求、原子总线系统上做了寥寥几项优化，复杂性就已骤然攀升。</p>
+<p>其本质原因在于：</p>
+<ol>
+<li>处理器、缓存与总线是<strong>高度并行运转</strong>的独立硬件资源，彼此持续争用共享资源（处理器与总线争用缓存标签，多缓存争用总线）；</li>
+<li>架构层面抽象为“原子”的访存指令（Load/Store），在硬件底层被拆分为跨越所有这些组件的多步子事务；</li>
+<li><strong>性能优化的本质往往是将粗粒度操作拆分为更小、可流水线重叠的子事务</strong>——这释放了更多并行度，但代价是更多的硬件逻辑与维持上层抽象正确性的巨大工程挑战。</li>
+</ol>
+<hr>
+<h2 id="三第二部分围绕非原子总线构建系统拆分事务总线">三、第二部分：围绕非原子总线构建系统——拆分事务总线</h2>
+<h3 id="31-原子总线的性能瓶颈">3.1 原子总线的性能瓶颈</h3>
+<p>回顾原子总线的四个步骤：仲裁授权 $\to$ 发出命令 $\to$ 等待并传输响应 $\to$ 下一轮仲裁。其致命缺陷在于：<strong>在等待主存（或远程缓存）准备响应数据的漫长周期内，整条总线处于完全空闲（Idle）状态</strong>！这大幅降低了有效总线带宽。在多处理器系统中，互连总线是最稀缺的共享资源，必须尽可能榨干其利用率。</p>
+<h3 id="32-拆分事务总线split-transaction-bus核心思想">3.2 拆分事务总线（Split-Transaction Bus）核心思想</h3>
+<p><strong>拆分事务总线</strong>将原本绑定在一起的单个总线事务，拆分为<strong>两个独立的总线事务</strong>：</p>
+<ol>
+<li><strong>请求事务（Request Transaction）</strong>：占用请求总线发送命令与地址后立即释放总线；</li>
+<li><strong>响应事务（Response Transaction）</strong>：当主存或缓存准备好数据后，重新仲裁数据总线并发送响应数据。</li>
+</ol>
+<p><strong>典型交错时间线示例（Slide 31）</strong>：
+设 <code>P1</code> 对缓存行 <code>A</code> 发生读缺失，同时 <code>P2</code> 需要对缓存行 <code>B</code> 发起写升级：</p>
+<ol>
+<li><code>P1</code> 获取总线，发送 <code>BusRd(A)</code> 命令并释放总线；</li>
+<li><em>\[此时主存开始在后台读取 @@HOLD_129@@ 的数据……\]</em></li>
+<li><code>P2</code> 获取总线，发送 <code>BusUpg(B)</code> 命令并释放总线（无需干等 <code>A</code> 的数据返回！）；</li>
+<li>主存准备好 <code>A</code> 后获取总线，将 <code>A</code> 的数据放到总线上供 <code>P1</code> 接收。</li>
+</ol>
+<p>由此可见：<strong>其他事务可以在某个事务的请求与响应之间自由穿插执行</strong>，大幅提升了总线带宽利用率。</p>
+<h3 id="33-拆分事务引入的四大新难题">3.3 拆分事务引入的四大新难题</h3>
+<p>打破总线原子性后，系统必须解决四个全新的工程问题（Slide 32）：</p>
+<ol>
+<li><strong>请求与响应的匹配（Request-Response Matching）</strong>：总线上同时存在多个未决事务，返回的响应数据究竟属于哪一个请求？</li>
+<li><strong>冲突请求的处理（Conflicting Requests）</strong>：<code>P1</code> 对行 <code>A</code> 的请求尚未收到响应前，<code>P2</code> 也针对同一行 <code>A</code> 发起请求，该如何仲裁与排序？</li>
+<li><strong>流控机制（Flow Control）</strong>：系统最多允许多少个未决请求同时在途？接收缓冲区写满时如何处理？</li>
+<li><strong>监听结果的上报时机（Snoop Result Timing）</strong>：各缓存的监听结果是在<strong>请求阶段</strong>上报，还是延迟到<strong>响应阶段</strong>上报？</li>
+</ol>
+<h3 id="34-一种基础拆分事务总线微架构设计">3.4 一种基础拆分事务总线微架构设计</h3>
+<p>本讲以经典的 8-条目（3-bit Tag）拆分事务总线作为教学范例（Slides 33–34）：</p>
+<ul>
+<li><strong>全局并发度</strong>：系统范围内最多允许 <strong>8 个未决请求（Up to 8 outstanding requests）</strong>；</li>
+<li><strong>乱序响应、顺序定序</strong>：响应<strong>不必</strong>按请求的发出顺序返回，但<strong>请求出现在请求总线上的顺序唯一确立了系统的全局总序（Total Order）</strong>；</li>
+<li><strong>基于 NACK 的流控</strong>：当客户端缓冲区满时，可向总线发送否定确认（<strong>NACK，Negative Acknowledgement</strong>），迫使发送方稍后重试；</li>
+<li><strong>物理/逻辑双总线分离</strong>：可将拆分事务总线视为两条独立流水化运行的总线——<strong>请求总线（Request Bus，传输 <code>cmd + address</code>）</strong>与<strong>响应总线（Response Bus，传输 256-bit <code>data</code> + 3-bit <code>response tag</code>）</strong>；</li>
+<li><strong>复制式请求表（Replicated Request Table）</strong>：每个总线客户端（缓存与主存控制器）本地均维护一份完全同步的 <strong>Request Table</strong>（包含 <code>Requestor</code>、<code>Addr</code>、<code>State</code> 等字段），共 8 项。每当总线仲裁器批准一个请求，就为其分配一个 <strong>3-bit 事务标签（Transaction Tag）</strong>——该标签本质上就是 Request Table 的数组索引！</li>
+</ul>
+<h3 id="35-读缺失的逐周期cycle-by-cycle流水线时序">3.5 读缺失的逐周期（Cycle-by-Cycle）流水线时序</h3>
+<p>以 128 字节（128 B）缓存行、256 位（32 B/cycle）数据总线为例，一次完整的读缺失（Read Miss）被划分为三个流水阶段（Slides 35–39）：</p>
+<h4>阶段 1：请求总线阶段（Request Bus，5 个周期）</h4>
+<ul>
+<li><strong>周期 1 — <code>ARB</code>（Request Arbitration）</strong>：各缓存控制器在地址请求线上发出 <code>Addr req</code>（同一周期可能有多个缓存同时请求）；</li>
+<li><strong>周期 2 — <code>RSLV</code>（Request Resolution）</strong>：地址总线仲裁器裁定唯一胜出者（<code>Grant</code>），在所有客户端的 Request Table 中为其分配一个表项，并通过专用仲裁线广播分配给该请求的 3-bit 事务标签；</li>
+<li><strong>周期 3 — <code>ADDR</code></strong>：总线胜出者将命令与地址驱动到请求总线上；</li>
+<li><strong>周期 4 — <code>DCD</code>（Decode / Snoop，无总线传输）</strong>：所有缓存并行执行监听（查标签、更新缓存状态与瞬态状态等）。<strong>关键节点：该访存操作在此周期全局提交（Commits here）！</strong></li>
+<li><strong>周期 5 — <code>ACK</code>（Address Acknowledge）</strong>：所有缓存发出 <code>Addr Ack</code>，确认监听结果已就绪；若某缓存未能在限定周期内完成监听或缓冲区满，则在此周期拉高抑制线（Inhibit Wire / NACK）。</li>
+</ul>
+<h4>阶段 2：响应总线数据仲裁阶段（Response Bus Data Arbitration，3 个周期）</h4>
+<ul>
+<li><strong>周期 1 — <code>Data req</code></strong>：响应者（持有脏行的缓存或主存控制器）发出数据总线请求，声明准备响应标签为 <code>T</code> 的请求（同一周期可能有多个响应者竞争）；</li>
+<li><strong>周期 2 — <code>Grant</code></strong>：数据总线仲裁器批准其中一个响应者获得数据总线使用权；</li>
+<li><strong>周期 3 — <code>Tag check</code></strong>：原请求发起者根据标签 <code>T</code> 发出信号，确认自己当前是否已准备好接收数据（若正忙则拒绝/推迟）。</li>
+</ul>
+<h4>阶段 3：数据传输阶段（Data Transfer，4 个周期）</h4>
+<ul>
+<li>响应者在 256-bit（32 B）数据总线上连续 4 个周期输出完整的 128-byte 缓存行数据（<code>Data</code> $\times 4$）；</li>
+<li>相关缓存随数据一同呈现监听结果；</li>
+<li>传输完成后，所有客户端同步<strong>释放 Request Table 中对应标签 <code>T</code> 的表项</strong>。</li>
+</ul>
+<h4>流水线重叠与乱序完成</h4>
+<p>借助请求总线、数据仲裁通道与数据通道的三级解耦，多笔访存事务可以紧密流水线重叠执行：</p>
+<figure class="book-figure"><img src="../assets/images/12_snoopimpl_s38.png" alt="拆分事务总线的流水线化事务时序图：事务 1（橙色）进入响应总线数据仲裁（Data req / Grant / Tag check）的同一周期，事务 2（浅蓝色）立即在请求总线发起 Addr req，实现地址与数据阶段的全重叠；底部注明写回与 BusUpg 无响应阶段" loading="lazy" /><figcaption>拆分事务总线的流水线化事务时序图：事务 1（橙色）进入响应总线数据仲裁（Data req / Grant / Tag check）的同一周期，事务 2（浅蓝色）立即在请求总线发起 Addr req，实现地址与数据阶段的全重叠；底部注明写回与 BusUpg 无响应阶段</figcaption></figure>
+<p><strong>重要细节（Slides 38–39）</strong>：</p>
+<ul>
+<li><strong>无响应阶段的事务</strong>：<strong>写回（Write-Backs）</strong> 与 <strong><code>BusUpg</code></strong> 事务均没有独立的响应阶段；其中，写回事务在“请求阶段”就必须同时获取地址请求总线和数据总线，一次性将地址与脏数据发出；</li>
+<li><strong>乱序完成（Out-of-Order Completion）</strong>：当 4 笔事务（Tx1、Tx2、Tx3、Tx4）流水线发出后，如果 Tx3 命中了另一核心的高速缓存而 Tx1 需访问慢速 DRAM，Tx3 的数据响应完全可能先于 Tx1 完成（Slide 39），但这丝毫不破坏由请求总线顺序确立的一致性全局总序。</li>
+</ul>
+<h3 id="36-冲突请求与流控的具体处理机制">3.6 冲突请求与流控的具体处理机制</h3>
+<p>借助每个缓存本地维护的 <strong>Request Table</strong>，拆分事务总线能够以极简洁的硬件规则化解同地址冲突与缓冲溢出（Slides 40–42）：</p>
+<ol>
+<li><strong>流控（Flow Control）</strong>：缓存与主存都配备了接收总线数据的有限缓冲区。一旦缓冲区填满，客户端通过 <strong>NACK（否定确认）</strong> 拒收相关请求或响应，触发发送方在稍后重试。</li>
+<li><strong>禁止冲突请求并发在途</strong>：每个缓存发起新请求前，先查表检查目标地址是否已在 Request Table 中。具体分两种情况：
+<ul>
+<li><strong>情况 1（Slide 41）：<code>P1</code> 对地址 <code>X</code> 发生读缺失，且 Request Table 中已有一条 <code>P2</code> 发起的未决 <code>BusRd(X)</code></strong>。
+<ul>
+<li><strong>处理策略</strong>：两者皆为读操作，<strong>不存在冲突</strong>！<code>P1</code> 甚至无需发起新的总线事务，只需直接监听总线并“搭便车（Share / Snarf）”捕获即将返回给 <code>P2</code> 的响应数据即可！</li>
+</ul>
+</li>
+<li><strong>情况 2（Slide 42）：<code>P1</code> 对地址 <code>X</code> 发生读缺失，而 Request Table 中存在一条 <code>P2</code> 发起的未决 <code>BusRdX(X)</code>（写独占事务）</strong>。
+<ul>
+<li><strong>处理策略</strong>：存在<strong>读写冲突</strong>！<code>P1</code> 必须暂挂（Hold）其读请求，直到 Request Table 中该冲突表项完成并释放后，才能发起自己的总线请求。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+<blockquote>
+<p><strong>延伸工程注记（拆分总线上的瞬态状态与写回竞态）</strong>：在允许多个在途事务及非阻塞写回缓冲区的更通用拆分事务系统中，缓存控制器通过精细的瞬态状态（如 <code>IS</code>、<code>IM</code>、<code>SM</code>、<code>MI</code>、<code>II</code>）来追踪处于“已发请求待授权 / 已获总线序待数据”窗口中的行，并对<strong>写回竞态</strong>（例如处于 <code>MI</code> 态等待发出 <code>BusWB</code> 的脏行在抢到总线前收到其他核的 <code>BusRdX</code>）以及<strong>延迟监听（Deferred Snoops）</strong>实施严格的状态跃迁规则，以确保既不丢失最新脏数据，也不产生旧写回覆盖新写入的错误。</p>
+</blockquote>
+<hr>
+<h2 id="四第三部分多级缓存层次包容性与队列死锁">四、第三部分：多级缓存层次、包容性与队列死锁</h2>
+<p>将单级缓存推广到真实的 <strong>L1 / L2 多级缓存层次</strong> 后，由于跨层级通信增加了响应延迟与片内缓冲队列，新的死锁形态随即浮现。</p>
+<h3 id="41-多级缓存缺失路径与包容性inclusion">4.1 多级缓存缺失路径与包容性（Inclusion）</h3>
+<p>在两级缓存结构中（Slide 43，图源 Culler, Singh, and Gupta）：</p>
+<ul>
+<li>当左侧核心发生 L1 缺失时，请求经由 <code>L1 -&gt; L2</code> 队列查 L2；若 L2 也缺失，则经总线广播至互连。</li>
+<li>若右侧核心的 L2 监听到该请求并发现该行可能被其私有写回 L1 修改，L2 必须经由 <code>L2 -&gt; L1</code> 队列向其 L1 发出<strong>反向探测/失效（Back-Invalidation / Intervention）</strong>，取回最新数据后再经 L2 刷出至总线上服务左侧核心。</li>
+<li>维持 <strong>包容性（$\text{L1} \subseteq \text{L2}$）</strong> 意味着只要外部总线事务在 L2 标签中未命中，就<strong>绝对不可能</strong>命中 L1，L2 由此充当了高效的监听过滤器；反之，一旦 L2 驱逐某缓存行或收到外部失效请求，必须同步向 L1 发出反向失效以维护包容性不变量。</li>
+</ul>
+<h3 id="42-多级层次加剧-fetch-deadlock-与队列满死锁">4.2 多级层次加剧 Fetch Deadlock 与队列满死锁</h3>
+<p>即便每个处理器依然只允许 1 条未决访存请求，多级缓存层次大幅拉长了请求响应路径的延迟，使得 <strong>Fetch Deadlock</strong> 更容易暴露（Slide 44）：缓存在等待自身未决请求响应的同时，必须保持服务外部监听请求的能力。</p>
+<p>更隐蔽的问题在于 <strong>L1 与 L2 之间的有限容量队列</strong>（Slide 45）：
+假设 L1 为<strong>写回（Write-Back）缓存</strong>，L1 与 L2 之间通过两条有向消息队列相连：<code>L1 -&gt; L2 队列</code> 和 <code>L2 -&gt; L1 队列</code>，且设每条队列容量上限为 <strong>1 条消息（buffer size = 1）</strong>：</p>
+<ol>
+<li>本地处理器发生读缺失，L1 向 <code>L1 -&gt; L2 队列</code> 放入一条<strong>向外的读请求</strong>（队列已满）；</li>
+<li>几乎同时，外部核心请求了 L1 中的某脏行，L2 向 <code>L2 -&gt; L1 队列</code> 放入一条<strong>向内的监听读请求</strong>（队列亦已满）；</li>
+<li>现在，L2 要响应 L1 的读请求，需要向已满的 <code>L2 -&gt; L1 队列</code> 写入响应；而 L1 要响应 L2 的监听读请求，又需要向已满的 <code>L1 -&gt; L2 队列</code> 写入响应数据！</li>
+<li><strong>两条请求所产生的响应，各自依赖对方已满的队列空间——形成完美的循环依赖（Circular Dependency）死锁！</strong>（注：仅当 L1 是写回缓存时，L2 才需要向 L1 发起取数监听请求）。</li>
+</ol>
+<h3 id="43-死锁消除方案对比过度配置缓冲-vs-请求响应队列分离">4.3 死锁消除方案对比：过度配置缓冲 vs 请求/响应队列分离</h3>
+<p>面对上述队列满死锁，存在两种硬件解决方案（Slides 46–47）：</p>
+<ul>
+<li><strong>方案 A（粗暴扩容，成本高昂）</strong>：将层次结构中所有缓冲区都按系统总线允许的<strong>最大未决请求数</strong>进行足额配置，保证队列永不塞满。虽然正确，但硬件面积与功耗代价极高。</li>
+<li><strong>方案 B（请求/响应队列分离，优雅且通用）</strong>：将系统内所有事务严格划分为 <strong>请求（Requests）</strong> 和 <strong>响应（Responses）</strong> 两类，在 L1 与 L2 之间维护 <strong>4 条独立队列</strong>：
+<ul>
+<li><code>L1 -&gt; L2 Request Queue</code> 与 <code>L1 -&gt; L2 Response Queue</code>；</li>
+<li><code>L2 -&gt; L1 Request Queue</code> 与 <code>L2 -&gt; L1 Response Queue</code>。</li>
+</ul>
+</li>
+</ul>
+<p><strong>核心洞察（Key Insight）</strong>：</p>
+<ul>
+<li><strong>请求会增加队列占用</strong>（因为处理一条请求往往需要产生新的下游请求或响应）；</li>
+<li><strong>响应只会减少队列占用，绝不会产生任何新的派生事务！</strong></li>
+</ul>
+<p>因此，只要保证硬件遵守一条简单规则——<strong>当缓存因发送请求受阻而停顿时，必须依然能够持续消费并处理响应队列中的消息</strong>——响应通道就绝不存在循环依赖，必然能够不断向前推进（Forward Progress），持续排空缓冲区并最终释放资源，让被阻塞的请求恢复前进！</p>
+<hr>
+<h2 id="五融会贯通执行-int-x-10-背后究竟发生了什么">五、融会贯通：执行 <code>int x = 10;</code> 背后究竟发生了什么？</h2>
+<p>作为对本讲及整个访存与一致性硬件栈的终极检验（Slides 48–49），考虑一条看似微不足道的 C 语言语句（假设写入内存而非仅存寄存器）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> x = <span class="hljs-number">10</span>;
+</code></pre>
+<figure class="book-figure"><img src="../assets/images/12_snoopimpl_s49.png" alt="课堂综合练习：执行一行 int x = 10; 在现代多核计算机体系结构中可能触发的完整 20 步硬件与操作系统事件链（涵盖虚拟地址翻译、TLB 缺失、页表换入、缓存监听 BusRdX、DRAM 行缓冲调度与总线仲裁）" loading="lazy" /><figcaption>课堂综合练习：执行一行 int x = 10; 在现代多核计算机体系结构中可能触发的完整 20 步硬件与操作系统事件链（涵盖虚拟地址翻译、TLB 缺失、页表换入、缓存监听 BusRdX、DRAM 行缓冲调度与总线仲裁）</figcaption></figure>
+<p>以下列举了这条语句执行过程中<strong>可能</strong>依次发生的 20 个底层微架构与系统事件（正如讲义所注，这远非详尽列表，却是一道绝佳的系统架构面试题）：</p>
+<ol>
+<li><strong>虚拟地址到物理地址转换</strong>：查询 TLB（Translation Lookaside Buffer）；</li>
+<li><strong>TLB 缺失（TLB Miss）</strong>；</li>
+<li><strong>TLB 更新</strong>：执行硬件页表遍历，或陷入操作系统（OS）处理；</li>
+<li><strong>缺页换入（Page Swap-in）</strong>：操作系统可能需从磁盘将对应页表或目标内存页换入物理内存；</li>
+<li><strong>缓存查询</strong>：依据物理地址检查本地缓存标签（Tag Check）；</li>
+<li><strong>判定缓存缺失</strong>：确认目标缓存行不在本地缓存中，必须生成独占读请求 <strong><code>BusRdX</code></strong>；</li>
+<li><strong>请求总线仲裁</strong>：向总线仲裁器申请地址请求总线；</li>
+<li><strong>发送请求</strong>：赢得总线后，将物理地址与 <code>BusRdX</code> 命令驱动至请求总线；</li>
+<li><strong>全系统监听</strong>：所有其他核心的缓存控制器并行执行监听（例如失效各自本地的共享副本）；</li>
+<li><strong>确定数据响应者</strong>：另一个持有脏行的缓存或主存控制器决定由自己负责提供数据（此处假设由主存响应）；</li>
+<li><strong>送达内存控制器</strong>：主存读请求进入内存控制器队列；</li>
+<li><strong>内存控制器调度</strong>：内存控制器本身就是一个复杂的请求调度器（权衡行命中率、Bank 并行度与公平性）；</li>
+<li><strong>检查 DRAM 行缓冲区（Row Buffer）</strong>：检查目标行是否处于激活状态（假设发生 Row Miss，需关闭旧行并激活新 DRAM 行）；</li>
+<li><strong>DRAM 读取</strong>：将目标行的数据读取到 DRAM 行缓冲区中；</li>
+<li><strong>数据总线仲裁</strong>：内存控制器申请数据响应总线；</li>
+<li><strong>赢得数据总线</strong>：数据总线仲裁器批准内存控制器使用数据总线；</li>
+<li><strong>数据传输</strong>：主存将数据分周期放到数据总线上；</li>
+<li><strong>缓存填充与状态更新</strong>：发起请求的缓存抓取数据，更新缓存行数据与标签，并将该行置为独占/修改状态（准备完成写入）；</li>
+<li><strong>通知处理器</strong>：缓存控制器通知处理器核心数据已就绪；</li>
+<li><strong>指令推进</strong>：核心将 <code>10</code> 写入该缓存行（置于 <code>M</code> 态），指令执行完毕并继续后续指令流。</li>
+</ol>
+<hr>
+<h2 id="六本讲核心要点回顾">六、本讲核心要点回顾</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">核心主题</th>
+<th style="text-align:left">关键微架构问题</th>
+<th style="text-align:left">工程解决方案</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>标签端口争用</strong></td>
+<td style="text-align:left">处理器侧与监听侧并发查 Tag 导致互相阻塞</td>
+<td style="text-align:left">复制标签（Duplicate Tags）或双/多端口 Tag SRAM</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MESI 监听上报</strong></td>
+<td style="text-align:left">需汇集全系统共享与脏状态以决定供数者与终态</td>
+<td style="text-align:left">三条线或总线：<code>Shared</code>、<code>Dirty</code>、<code>Snoop-pending</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>脏行驱逐延迟</strong></td>
+<td style="text-align:left">替换脏行需先刷出再读入，拖慢缺失关键路径</td>
+<td style="text-align:left">写回缓冲区（WBB）+ 监听控制器同步查 WBB 并在命中时取消写回</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>非原子状态转换</strong></td>
+<td style="text-align:left">仲裁排队期间收到外部监听引发状态错乱与竞态</td>
+<td style="text-align:left">引入瞬态状态（<code>IM</code>/<code>SM</code>/<code>IS</code>/<code>MI</code>/<code>II</code>）；允许在等待期修改未决请求（如 <code>BusUpg</code> $\to$ <code>BusRdX</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>死锁 / 活锁 / 饥饿</strong></td>
+<td style="text-align:left">等待总线不服务监听；写前反复被失效；固定优先级饿死</td>
+<td style="text-align:left">等待期强制响应监听；写获独占后至少完成一次更新（推迟监听）；FIFO/动态优先级仲裁</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>原子总线带宽浪费</strong></td>
+<td style="text-align:left">等待主存/缓存响应期间总线完全闲置</td>
+<td style="text-align:left">拆分事务总线（请求/响应解耦）+ 事务标签 + 复制式 Request Table + NACK 流控</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>多级缓存队列死锁</strong></td>
+<td style="text-align:left">写回 L1 与 L2 间双向请求均需占用对方满队列发响应</td>
+<td style="text-align:left">分离请求队列与响应队列（响应绝不派生新事务，保证无环推进）</td>
+</tr>
+</tbody>
+</table></div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../11_directorycoherence/"><span class="pager-dir">← 上一节 (Lec 11)</span><span class="pager-title">L11 目录缓存一致性协议</span></a>
+        <a class="pager-card next" href="../15_interconnects/"><span class="pager-dir">下一节 (Lec 15) →</span><span class="pager-title">L15 互连网络与片上路由</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一从抽象协议到硬件现实一致性实现的核心矛盾">一、从抽象协议到硬件现实：一致性实现的核心矛盾</a></li><li class="toc-h3"><a href="#11-为什么实现一致性远比定义协议复杂">1.1 为什么“实现”一致性远比“定义”协议复杂？</a></li><li class="toc-h3"><a href="#12-回顾抽象-mesi-状态转换图">1.2 回顾：抽象 MESI 状态转换图</a></li><li class="toc-h3"><a href="#13-现实中的多级缓存层次以-intel-core-i7-为例">1.3 现实中的多级缓存层次（以 Intel Core i7 为例）</a></li><li class="toc-h3"><a href="#14-一致性实现的三大目标与核心学习要点">1.4 一致性实现的三大目标与核心学习要点</a></li><li class="toc-h2"><a href="#二第一部分基于原子总线的基础监听实现">二、第一部分：基于原子总线的基础监听实现</a></li><li class="toc-h3"><a href="#21-基础系统设计假设">2.1 基础系统设计假设</a></li><li class="toc-h3"><a href="#22-原子总线上的事务流程与单核缺失逻辑">2.2 原子总线上的事务流程与单核缺失逻辑</a></li><li class="toc-h3"><a href="#23-多处理器缓存控制器的标签争用与缓解方案">2.3 多处理器缓存控制器的标签争用与缓解方案</a></li><li class="toc-h3"><a href="#24-mesi-协议中监听结果的上报机制how-amp-when">2.4 MESI 协议中监听结果的上报机制（How &amp;amp; When）</a></li><li class="toc-h3"><a href="#25-写回write-back处理与写回缓冲区write-back-buffer">2.5 写回（Write-Back）处理与写回缓冲区（Write-Back Buffer）</a></li><li class="toc-h3"><a href="#26-非原子状态转换瞬态状态与竞态条件">2.6 非原子状态转换、瞬态状态与竞态条件</a></li><li class="toc-h3"><a href="#27-第一部分小结并发是复杂性的根源">2.7 第一部分小结：并发是复杂性的根源</a></li><li class="toc-h2"><a href="#三第二部分围绕非原子总线构建系统拆分事务总线">三、第二部分：围绕非原子总线构建系统——拆分事务总线</a></li><li class="toc-h3"><a href="#31-原子总线的性能瓶颈">3.1 原子总线的性能瓶颈</a></li><li class="toc-h3"><a href="#32-拆分事务总线split-transaction-bus核心思想">3.2 拆分事务总线（Split-Transaction Bus）核心思想</a></li><li class="toc-h3"><a href="#33-拆分事务引入的四大新难题">3.3 拆分事务引入的四大新难题</a></li><li class="toc-h3"><a href="#34-一种基础拆分事务总线微架构设计">3.4 一种基础拆分事务总线微架构设计</a></li><li class="toc-h3"><a href="#35-读缺失的逐周期cycle-by-cycle流水线时序">3.5 读缺失的逐周期（Cycle-by-Cycle）流水线时序</a></li><li class="toc-h3"><a href="#36-冲突请求与流控的具体处理机制">3.6 冲突请求与流控的具体处理机制</a></li><li class="toc-h2"><a href="#四第三部分多级缓存层次包容性与队列死锁">四、第三部分：多级缓存层次、包容性与队列死锁</a></li><li class="toc-h3"><a href="#41-多级缓存缺失路径与包容性inclusion">4.1 多级缓存缺失路径与包容性（Inclusion）</a></li><li class="toc-h3"><a href="#42-多级层次加剧-fetch-deadlock-与队列满死锁">4.2 多级层次加剧 Fetch Deadlock 与队列满死锁</a></li><li class="toc-h3"><a href="#43-死锁消除方案对比过度配置缓冲-vs-请求响应队列分离">4.3 死锁消除方案对比：过度配置缓冲 vs 请求/响应队列分离</a></li><li class="toc-h2"><a href="#五融会贯通执行-int-x-10-背后究竟发生了什么">五、融会贯通：执行 int x = 10; 背后究竟发生了什么？</a></li><li class="toc-h2"><a href="#六本讲核心要点回顾">六、本讲核心要点回顾</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 06：并行程序设计基础——分解、分配、编排与映射 · 交互精学版 · CMU 15-418 (2026)</title>
+  <meta name="description" content="2D 网格求解器（Grid Solver）案例、同步开销与通信边界建模" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">CMU 15-418 (Fall 2026)<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../06_progbasics/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/cmu-15418-2026-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与架构全景</span></a>
+<div class="sidebar-group-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
+<a class="nav-link" href="../01_whyparallelism/"><span class="nav-part">Lec 01</span><span>L01 为什么需要并行计算</span></a>
+<a class="nav-link" href="../02_ilp/"><span class="nav-part">Lec 02</span><span>L02 指令级并行与乱序执行</span></a>
+<a class="nav-link" href="../03_basicarch/"><span class="nav-part">Lec 03</span><span>L03 现代多核与 SIMD/SMT</span></a>
+<a class="nav-link" href="../04_progmodels/"><span class="nav-part">Lec 04</span><span>L04 并行编程抽象模型</span></a>
+<a class="nav-link" href="../05_cuda_programming/"><span class="nav-part">Lec 05</span><span>L05 GPU 架构与 CUDA 编程</span></a>
+<a class="nav-link active" href="../06_progbasics/"><span class="nav-part">Lec 06</span><span>L06 并行分解思维四步法</span></a>
+<a class="nav-link" href="../07_progperf1/"><span class="nav-part">Lec 07</span><span>L07 性能优化 I：工作调度</span></a>
+<a class="nav-link" href="../08_progperf2/"><span class="nav-part">Lec 08</span><span>L08 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../09_p_analysis/"><span class="nav-part">Lec 09</span><span>L09 并行性能量化分析</span></a>
+<div class="sidebar-group-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
+<a class="nav-link" href="../10_cachecoherence/"><span class="nav-part">Lec 10</span><span>L10 监听缓存一致性协议</span></a>
+<a class="nav-link" href="../11_directorycoherence/"><span class="nav-part">Lec 11</span><span>L11 目录缓存一致性协议</span></a>
+<a class="nav-link" href="../12_snoopimpl/"><span class="nav-part">Lec 12</span><span>L12 监听协议硬件实现</span></a>
+<a class="nav-link" href="../15_interconnects/"><span class="nav-part">Lec 15</span><span>L15 互连网络与片上路由</span></a>
+<a class="nav-link" href="../16_synchronization/"><span class="nav-part">Lec 16</span><span>L16 同步原语与锁实现</span></a>
+<a class="nav-link" href="../17_lockfree/"><span class="nav-part">Lec 17</span><span>L17 无锁数据结构设计</span></a>
+<a class="nav-link" href="../18_transactionalmem/"><span class="nav-part">Lec 18</span><span>L18 事务内存（HTM/STM）</span></a>
+<a class="nav-link" href="../19_virtualmemory/"><span class="nav-part">Lec 19</span><span>L19 多核虚拟内存与 TLB</span></a>
+<div class="sidebar-group-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
+<a class="nav-link" href="../20_consistency/"><span class="nav-part">Lec 20</span><span>L20 内存一致性模型</span></a>
+<a class="nav-link" href="../20_heterogeneity/"><span class="nav-part">Lec 20B</span><span>L20B 异构多核与能效架构</span></a>
+<a class="nav-link" href="../20_specialization_csd/"><span class="nav-part">Lec 20C</span><span>L20C 专用硬件与领域加速</span></a>
+<a class="nav-link" href="../21_dl_data_parallel/"><span class="nav-part">Lec 21</span><span>L21 深度学习数据并行</span></a>
+<a class="nav-link" href="../23_dl_model_pipeline/"><span class="nav-part">Lec 23</span><span>L23 模型并行与流水线并行</span></a>
+<a class="nav-link" href="../revision_exam1/"><span class="nav-part">Review</span><span>期中核心架构复盘与真题</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 06 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 06：并行程序设计基础——分解、分配、编排与映射</h1>
+        <p class="chapter-subtitle">2D 网格求解器（Grid Solver）案例、同步开销与通信边界建模</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://www.cs.cmu.edu/~418/" target="_blank" rel="noopener">CMU 15-418 / 15-618 (Fall 2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../06_progbasics/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>如果说前五讲（L01–L05）回答了“现代多核 CPU、SIMD 向量单元与 GPU 硬件长什么样，以及它们提供什么编程模型”，那么 <strong>Lecture 06 是全课程从“懂硬件”迈向“写得出高扩展性并行软件”的第一道分水岭</strong>。本精学版将以二维偏微分方程（2D PDE）网格求解器为解剖标本，把课件中高度浓缩的工程直觉全部展开为严格的数学推导与系统级硬件分析：包括 <strong>红黑着色消除波前依赖的代数证明</strong>、<strong>1D 行分块 vs 2D 方块通信计算比及精确交叉点 $P > 4$ 的推导</strong>、<strong>单屏障 <code>diff[3]</code> 反依赖消除的竞态反例</strong>，以及 <strong>非阻塞 <code>MPI_Isend/MPI_Irecv</code> 隐藏 Halo 通信延迟的完整工程流水线</strong>。</p>
+<div class="callout"><p><strong>本讲在 CMU 15-418 知识栈中的坐标与核心瓶颈</strong></p>
+<ul>
+<li><strong>承上（L03–L05）</strong>：把共享内存（Pthreads/OpenMP）、消息传递（MPI）与数据并行（ISPC/CUDA）三大抽象落到同一个科学计算算法上，直接暴露不同抽象在同步、通信与内存布局上的隐形成本。</li>
+<li><strong>启下（L07–L09 &amp; L10–L16）</strong>：本讲暴露的“负载不均”、“Halo 表面积通信开销”、“锁竞争导致的缓存行乒乓”以及“屏障同步代价”，正是后续性能优化（L07–L08）、Work/Span 量化分析（L09）与硬件缓存一致性/同步原语实现（L10–L16）的直接研究对象。</li>
+</ul>
+</div>
+<hr>
+<h2 id="1-并行化四步法与-amdahl-瓶颈的工程视角">1. 并行化四步法与 Amdahl 瓶颈的工程视角</h2>
+<h3 id="11-四阶段流水线职责在程序员与系统之间的移动">1.1 四阶段流水线：职责在程序员与系统之间的移动</h3>
+<p>Culler、Singh 与 Gupta 提出的四步并行化框架（<strong>分解 → 分配 → 编排 → 映射</strong>）并不是死板的瀑布流程，而是一个划分<strong>抽象边界</strong>的坐标系：不同并行语言/运行时只是把“程序员”与“系统（编译器/运行时/硬件）”之间的责任分割线画在了不同位置。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>核心问题</th>
+<th>主要优化指标</th>
+<th>共享内存（Pthreads）</th>
+<th>数据并行（ISPC <code>foreach</code>）</th>
+<th>GPU（CUDA）</th>
+<th>消息传递（MPI）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. 分解（Decomposition）</strong></td>
+<td>哪些计算彼此无真数据依赖？</td>
+<td>最大化并发任务数，最小化串行比例 $S$</td>
+<td>程序员</td>
+<td>程序员</td>
+<td>程序员</td>
+<td>程序员</td>
+</tr>
+<tr>
+<td><strong>2. 分配（Assignment）</strong></td>
+<td>哪个任务交给哪个逻辑线程？</td>
+<td>负载均衡 + 最小化跨线程通信</td>
+<td>程序员手动静态/动态</td>
+<td>ISPC 编译器/运行时</td>
+<td>程序员映射 Grid/Block 索引</td>
+<td>程序员显式切分域（Domain）</td>
+</tr>
+<tr>
+<td><strong>3. 编排（Orchestration）</strong></td>
+<td>如何传递数据与同步依赖？</td>
+<td>降低锁/屏障/消息开销 + 缓存局部性</td>
+<td>程序员（锁/屏障/局部规约）</td>
+<td>系统（隐式屏障/内置 <code>reduce</code>）</td>
+<td>程序员（<code>__syncthreads</code> / SMEM）</td>
+<td>程序员（Ghost Cells + <code>Isend/Irecv</code>）</td>
+</tr>
+<tr>
+<td><strong>4. 映射（Mapping）</strong></td>
+<td>逻辑线程跑在哪个物理核心上？</td>
+<td>协作线程同核共享 Cache / 互补线程混跑</td>
+<td>操作系统调度器（可绑核 affinity）</td>
+<td>编译器映射到 SIMD Lanes</td>
+<td>硬件 GigaThread 调度器到 SM</td>
+<td>MPI 进程绑定到节点/NUMA 核心</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../../assets/images/06_progbasics_s21.png" alt="ISPC 中的任务分配对比（Slide 21）：左侧由程序员通过 `programCount` 和 `programIndex` 手动实现静态交错（interleaved）分配；右侧使用 `foreach` 仅声明独立任务分解，把具体分配策略交给 ISPC 编译器/运行时托管。" loading="lazy" /><figcaption>ISPC 中的任务分配对比（Slide 21）：左侧由程序员通过 <code>programCount</code> 和 <code>programIndex</code> 手动实现静态交错（interleaved）分配；右侧使用 <code>foreach</code> 仅声明独立任务分解，把具体分配策略交给 ISPC 编译器/运行时托管。</figcaption></figure>
+<blockquote>
+<p><strong>架构级细节审视（Slide 21 左侧代码）</strong>：在 ISPC 中使用步长为 <code>programCount</code> 的交错索引 <code>idx = i + programIndex</code> 并非偶然——当 <code>programCount = 8</code>（对应 AVX2 256-bit 8 路 <code>float</code> SIMD）时，同一条向量加载指令访问的 8 个地址 <code>x[i+0] ... x[i+7]</code> 在内存中是<strong>完全连续的（unit-stride coalesced load）</strong>，硬件只需 1 条 <code>vmovups</code> 即可完成；若改为每条 SIMD 通道处理连续一大块，则会退化为高代价的跨步 <code>vgatherdps</code>！这正是“分配决策直接耦合底层硬件映射”的典型例证。</p>
+</blockquote>
+<h3 id="12-规则网格-vs-不规则树为什么不同应用需要截然不同的分配策略">1.2 规则网格 vs 不规则树：为什么不同应用需要截然不同的分配策略？</h3>
+<p>课件开篇对比了<strong>海洋洋流模拟（规则 2D 网格）</strong>与 <strong>Barnes-Hut 星系演化（不规则四叉树）</strong>，这恰恰对应并行计算中最核心的两类负载特征：</p>
+<figure class="book-figure"><img src="../../assets/images/06_progbasics_s09.png" alt="Barnes-Hut 树空间划分与四叉树结构（Slide 9）：星体空间分布极度不均匀导致四叉树深度严重失衡；当远场判据 L/D &lt; θ 成立时直接用内部节点聚合质量近似引力，否则继续下探子节点。" loading="lazy" /><figcaption>Barnes-Hut 树空间划分与四叉树结构（Slide 9）：星体空间分布极度不均匀导致四叉树深度严重失衡；当远场判据 L/D &lt; θ 成立时直接用内部节点聚合质量近似引力，否则继续下探子节点。</figcaption></figure>
+<ul>
+<li><strong>规则网格（2D Grid）</strong>：每个网格点执行完全相同的 5 点算术运算，计算量与内存空间均匀对应。因此<strong>静态数据划分（Static Data Partitioning）</strong>即可天然兼顾完美负载均衡与极高局部性。</li>
+<li><strong>不规则树（Barnes-Hut）</strong>：星系中心恒星密集、外围稀疏，四叉树在不同空间区域的深度差异极大。虽然单颗星体预期遍历节点数为 $\sim \frac{\lg N}{\theta^2}$，但不同星体实际访问的节点数方差极大——若按空间面积均匀静态划分，会导致严重负载失衡，必须采用<strong>动态任务分配</strong>（如 Slide 23 的任务队列）或按粒子数加权的空间填充曲线划分（Costzones / Morton Z-order，L07 详述）。</li>
+</ul>
+<h3 id="13-amdahl-定律与规约串行开销的精确量化">1.3 Amdahl 定律与规约串行开销的精确量化</h3>
+<p>设程序总工作量为 $W$，串行不可并行比例为 $S$，在 $P$ 个处理器上：</p>
+<p>\[\text{Speedup}(P) = \frac{1}{S + \frac{1-S}{P}} \xrightarrow{P \to \infty} \frac{1}{S}\]</p>
+<p>回顾 Slide 14–16 的 $N \times N$ 图像两步计算案例：</p>
+<ol>
+<li><strong>仅并行 Step 1（亮度翻倍），串行 Step 2（求均值）</strong>：$S = \frac{N^2}{2N^2} = 0.5$，无论核心数 $P$ 多大，加速比被死锁在 $\frac{2}{1 + 1/P} < 2$。</li>
+<li><strong>并行化 Step 2 的树前阶段（各核先算局部和，最后单核串行汇总 $P$ 个数）</strong>：
+\[\text{Speedup}(P) = \frac{2N^2}{\frac{2N^2}{P} + P} = \frac{P}{1 + \frac{P^2}{2N^2}}\]
+注意此处出现了极具启发性的<strong>并行化额外开销项（Overhead）</strong> $P$：若固定 $N$ 不断增大 $P$，对 $P$ 求导令 $\frac{d}{dP}\left(\frac{2N^2}{P} + P\right) = -\frac{2N^2}{P^2} + 1 = 0$，可见在<strong>串行合并局部和</strong>的实现下，存在最优处理器数 $P^* = \sqrt{2} N$，超过 $P^*$ 后增加核心反而变慢！若进一步将串行合并改为<strong>二叉树并行规约（Tree Reduction）</strong>，合并开销从 $O(P)$ 骤降至 $O(\log_2 P)$，扩展性将大幅跃升：
+\[\text{Speedup}_{\text{tree}}(P) = \frac{2N^2}{\frac{2N^2}{P} + \log_2 P}\]</li>
+</ol>
+<hr>
+<h2 id="2-依赖分析与算法重构红黑着色如何消除波前依赖">2. 依赖分析与算法重构：红黑着色如何消除波前依赖</h2>
+<h3 id="21-原始-gauss-seidel-的真依赖波前wavefront分析">2.1 原始 Gauss-Seidel 的真依赖波前（Wavefront）分析</h3>
+<p>考虑 $(N+2) \times (N+2)$ 网格上的标准行主序原地（in-place）Gauss-Seidel 迭代（记第 $t$ 轮迭代值为 $A^{(t)}[i,j]$）：</p>
+<p>\[A^{(t+1)}[i,j] = 0.2 \Big( A^{(t)}[i,j] + \underbrace{A^{(t+1)}[i,j-1]}_{\text{左邻新值}} + \underbrace{A^{(t+1)}[i-1,j]}_{\text{上邻新值}} + \underbrace{A^{(t)}[i,j+1]}_{\text{右邻旧值}} + \underbrace{A^{(t)}[i+1,j]}_{\text{下邻旧值}} \Big)\]</p>
+<p>因为右侧读取了同一迭代轮次 $t+1$ 刚刚写出的左邻与上邻，产生了两条<strong>循环携带真数据依赖（Loop-Carried True/RAW Dependencies）</strong>：</p>
+<ul>
+<li>行方向依赖向量：$(0, 1)$，即 $(i, j-1) \to (i, j)$；</li>
+<li>列方向依赖向量：$(1, 0)$，即 $(i-1, j) \to (i, j)$。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/06_progbasics_s33.png" alt="识别二维网格求解器的依赖关系（Slide 33）：红色有向边表示原地 Gauss-Seidel 的左邻与上邻真数据依赖，蓝色斜线对应满足 i+j=k 的无依赖反对角线波前。" loading="lazy" /><figcaption>识别二维网格求解器的依赖关系（Slide 33）：红色有向边表示原地 Gauss-Seidel 的左邻与上邻真数据依赖，蓝色斜线对应满足 i+j=k 的无依赖反对角线波前。</figcaption></figure>
+<p>将所有内部网格点 $(i,j) \in [1, N] \times [1, N]$ 按<strong>反对角线编号</strong> $k = i + j \in [2, 2N]$ 分组：</p>
+<ul>
+<li>同一条反对角线 $i + j = k$ 上的任意两点 $(i_1, j_1)$ 与 $(i_2, j_2)$ 均无依赖路径，可完全并行；</li>
+<li>第 $k$ 条对角线严格依赖第 $k-1$ 条对角线的计算结果。</li>
+</ul>
+<p><strong>为什么对角线波前并行在工程上极其低效？</strong></p>
+<ol>
+<li><strong>同步频率爆炸</strong>：单次扫描必须经历 $2N - 1$ 个串行波前步，意味着每轮迭代需要高达 <strong>$2N - 1$ 次全局屏障同步</strong>！</li>
+<li><strong>三角形并发剖面（负载波动）</strong>：第 $k$ 条对角线的任务数仅为：
+\[L(k) = \min(k - 1,\; 2N + 1 - k,\; N)\]
+在波前起始阶段（$k < P$）和收尾阶段（$2N - k < P$），大量处理器处于完全空闲状态。</li>
+<li><strong>缓存局部性极差</strong>：在 C/C++ 行主序（Row-Major）内存中，同一反对角线上的相邻点 $(i, j)$ 与 $(i+1, j-1)$ 在物理地址上相隔 $N + 1$ 个元素（步长跨越整整一行），几乎每次读写都会触发 Cache Miss 且无法利用空间局部性与连续 SIMD 向量化。</li>
+</ol>
+<h3 id="22-红黑着色red-black-ordering消除波前的代数证明">2.2 红黑着色（Red-Black Ordering）消除波前的代数证明</h3>
+<p>利用线性方程组迭代求解的数值分析领域知识，将所有内部节点 $(i,j)$ 按坐标之和的奇偶性划分为两个不相交子集：</p>
+<p>\[\mathcal{R} = \{(i, j) \mid (i + j) \bmod 2 = 0\} \quad (\text{红点}), \qquad \mathcal{B} = \{(i, j) \mid (i + j) \bmod 2 = 1\} \quad (\text{黑点})\]</p>
+<p><strong>定理（二部图解耦性）</strong>：对于五点模板中任意节点 $(i, j)$，其四个空间直接邻居为 $(i-1, j), (i+1, j), (i, j-1), (i, j+1)$，它们对应的坐标和均为 $(i + j) \pm 1$，奇偶性严格翻转：</p>
+<p>\[\forall (i,j) \in \mathcal{R}, \quad \{(i\pm 1, j), (i, j\pm 1)\} \subseteq \mathcal{B}\]
+\[\forall (i,j) \in \mathcal{B}, \quad \{(i\pm 1, j), (i, j\pm 1)\} \subseteq \mathcal{R}\]</p>
+<p>因此，五点模板的依赖图是一张<strong>二部图（Bipartite Graph）</strong>！将更新顺序改为“先更新全部红点，再更新全部黑点”：</p>
+<ol>
+<li><strong>红点阶段（Phase 1）</strong>：任意红点 $(i,j) \in \mathcal{R}$ 仅读取自身旧值 $A^{(t)}[i,j]$ 与四个黑点邻居的旧值 $A^{(t)}[\mathcal{B}]$，<strong>任意两个红点之间零读写冲突</strong>，全部 $\frac{N^2}{2}$ 个红点可一次性完全并行！</li>
+<li><strong>黑点阶段（Phase 2）</strong>：屏障之后，任意黑点 $(i,j) \in \mathcal{B}$ 读取自身旧值 $A^{(t)}[i,j]$ 与四个红点邻居刚算出的新值 $A^{(t+1)}[\mathcal{R}]$，<strong>任意两个黑点之间零读写冲突</strong>，全部 $\frac{N^2}{2}$ 个黑点同样一次性完全并行！</li>
+</ol>
+<pre><code class="hljs language-text">原始行主序 Gauss-Seidel（波前依赖）            红黑着色 Gauss-Seidel（二部图解耦）
+R/B 混杂，跨步依赖长达 2N-1 层：                 全部压缩为 2 个满并发阶段：
+(1,1) ─► (1,2) ─► (1,3) ─► (1,4)               Phase 1 (全红并算，N²/2 并发):
+  │        │        │        │                   [R]  B  [R]  B
+  ▼        ▼        ▼        ▼                    B  [R]  B  [R]   ──► 1 次同步/通信
+(2,1) ─► (2,2) ─► (2,3) ─► (2,4)                 [R]  B  [R]  B
+  │        │        │        │                 Phase 2 (全黑并算，N²/2 并发):
+  ▼        ▼        ▼        ▼                    R  [B]  R  [B]
+(3,1) ─► (3,2) ─► (3,3) ─► (3,4)                 [B]  R  [B]  R   ──► 1 次同步/通信
+同步次数/轮 = 2N - 1，启动/收尾严重空转             同步次数/轮 = 2，全程满负荷并发！
+</code></pre>
+<h3 id="23-三种经典松弛迭代算法的工程权衡对比">2.3 三种经典松弛迭代算法的工程权衡对比</h3>
+<p>为什么不直接用最容易并行的 <strong>Jacobi 迭代</strong>（所有点完全读取旧数组 $A^{(t)}$，写入新数组 $A^{(t+1)}$），而非要大费周章设计 Red-Black Gauss-Seidel？</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>算法维度</th>
+<th>Jacobi 迭代</th>
+<th>词典序 Gauss-Seidel</th>
+<th>红黑 Gauss-Seidel（Red-Black GS）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>每轮同步次数</strong></td>
+<td>1 次（全网格）</td>
+<td>$2N - 1$ 次（逐对角线）</td>
+<td><strong>2 次</strong>（红阶段 + 黑阶段）</td>
+</tr>
+<tr>
+<td><strong>每轮并发度</strong></td>
+<td>$N^2$</td>
+<td>峰值 $N$，均值 $\sim N/2$</td>
+<td><strong>$N^2 / 2$</strong>（全程饱和）</td>
+</tr>
+<tr>
+<td><strong>内存占用（Footprint）</strong></td>
+<td><strong>$2 \times$</strong>（需双缓冲 <code>A_old</code>、<code>A_new</code>）</td>
+<td><strong>$1 \times$</strong>（原地更新）</td>
+<td><strong>$1 \times$</strong>（原地更新，省一半带宽/容量）</td>
+</tr>
+<tr>
+<td><strong>收敛速度（谱半径 $\rho$）</strong></td>
+<td>慢（$\rho_J \approx 1 - \frac{\pi^2}{2N^2}$）</td>
+<td><strong>快 $2\times$</strong>（$\rho_{GS} = \rho_J^2 \approx 1 - \frac{\pi^2}{N^2}$）</td>
+<td><strong>与词典序 GS 同阶，快于 Jacobi $2\times$</strong></td>
+</tr>
+<tr>
+<td><strong>数值等价性</strong></td>
+<td>确定性浮点结果</td>
+<td>确定性浮点结果</td>
+<td>中间浮点轨迹不同，但收敛至同一 PDE 真解</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>关键工程启示</strong>：在并行设计中，“死守串行代码逐比特一致（bit-for-bit identical）”往往会把你锁死在低并发的依赖链中。借助应用领域知识（如 PDE 求解器的收敛不变性）重排算法，往往能用极小代价将同步次数从 $O(N)$ 降维至 $O(1)$，同时兼得原地存储的低内存占用与 $2\times$ 收敛速度。</p>
+</div>
+<hr>
+<h2 id="3-核心数学证明1d-行分块-vs-2d-方块通信计算比与-p-4-交叉点">3. 核心数学证明：1D 行分块 vs 2D 方块通信计算比与 $P > 4$ 交叉点</h2>
+<p>在“分配（Assignment）”阶段，Slide 36–38 提出了一个经典问题：把 $N \times N$ 网格分配给 $P$ 个处理器时，<strong>一维连续行分块（1D Row-Block）</strong>与<strong>二维正方形分块（2D Square-Block）</strong>究竟谁的通信开销更低？下面给出严格定量证明（亦称<strong>表面积-体积比，Surface-to-Volume Ratio</strong>分析）。</p>
+<h3 id="31-1d-行分块-vs-2d-方块-halo幽灵单元内存结构图解">3.1 1D 行分块 vs 2D 方块 Halo（幽灵单元）内存结构图解</h3>
+<pre><code class="hljs language-text">[方案 A] 1D 行条带分块 (P 个进程，每个进程负责 (N/P) × N)
+──────────────────────────────────────────────────────────
+  +--------------------------------------+  ◄── 上方 Ghost 行 (来自 Rank r-1，长度 N，内存连续)
+  | o  o  o  o  o  o  o  o  o  o  o  o   |
+  +======================================+
+  | ●  ●  ●  ●  ●  ●  ●  ●  ●  ●  ●  ●   |  ◄── 本进程顶边界行 (需发给 Rank r-1)
+  | ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·   |  ┐
+  | ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·   |  ├── 本进程内部行 (计算不依赖外部 Halo！)
+  | ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·   |  ┘
+  | ●  ●  ●  ●  ●  ●  ●  ●  ●  ●  ●  ●   |  ◄── 本进程底边界行 (需发给 Rank r+1)
+  +======================================+
+  | o  o  o  o  o  o  o  o  o  o  o  o   |  ◄── 下方 Ghost 行 (来自 Rank r+1，长度 N，内存连续)
+  +--------------------------------------+
+  ► 邻居数 = 2（上下），每次完整扫描通信量 = 2N 个元素（连续行，零打包开销）
+
+[方案 B] 2D 正方形分块 (√P × √P 进程网格，每个进程负责 (N/√P) × (N/√P))
+─────────────────────────────────────────────────────────────────────
+         o  o  o  o  o  o          ◄── 北 Ghost 行 (长 N/√P，内存连续)
+      +====================+
+   o  ‖ ●  ●  ●  ●  ●  ●  ‖  o     ◄── 左/右 Ghost 列 (各长 N/√P，行主序下非连续！需 Pack/Unpack)
+   o  ‖ ●  ·  ·  ·  ·  ●  ‖  o
+   o  ‖ ●  ·  ·  ·  ·  ●  ‖  o     （● = 需发给 4 个邻居的边界；· = 内部点；o = Ghost 单元）
+   o  ‖ ●  ·  ·  ·  ·  ●  ‖  o
+   o  ‖ ●  ●  ●  ●  ●  ●  ‖  o
+      +====================+
+         o  o  o  o  o  o          ◄── 南 Ghost 行 (长 N/√P，内存连续)
+  ► 邻居数 = 4（上下左右），每次完整扫描通信量 = 4 × (N/√P) 个元素
+</code></pre>
+<h3 id="32-通信-计算比精确推导与交叉点证明">3.2 通信-计算比精确推导与交叉点证明</h3>
+<p>假设内部网格规模为 $N \times N$，均匀分配到 $P$ 个处理器上（考察不靠全局外边界的内部典型处理器，它承受最大通信负载）：</p>
+<ol>
+<li>
+<p><strong>单处理器计算量（Computation，体积项）</strong>：
+无论 1D 还是 2D 划分，每个处理器分配到的网格点数完全相同（假定 $N$ 可整除 $P$ 与 $\sqrt{P}$）：
+\[W_{\text{comp}} = \frac{N^2}{P} \quad \text{（单位：每轮完整红黑扫描更新的网格点数）}\]
+<em>(若以浮点运算计，每个网格点执行 5 次浮点算术 + 1 次减法/绝对值/累加，即约 $c \cdot \frac{N^2}{P}$ FLOPs，常数 $c$ 在两者比值中消去。)</em></p>
+</li>
+<li>
+<p><strong>1D 行分块的通信量与通信-计算比</strong>：
+每个内部处理器拥有 $\frac{N}{P}$ 行、每行 $N$ 个元素。为了更新其顶行与底行，它需要向正上方和正下方两个邻居分别发送 1 整行边界数据（红点阶段发 $N/2$ 个红点、黑点阶段发 $N/2$ 个黑点；若按整行发送则单阶段 $2N$，若按红黑压缩发送则全轮总计 $2 \times (N/2 + N/2) = 2N$ 个元素，两种统计下 1D 与 2D 的比例因子完全一致！此处统一以<strong>每轮完整扫描每个处理器发送的边界元素总数</strong>计）：
+\[V_{\text{comm, 1D}} = 2N\]
+因此，1D 行分块的<strong>通信-计算比（Communication-to-Computation Ratio）</strong>为：
+\[R_{1\text{D}} = \frac{V_{\text{comm, 1D}}}{W_{\text{comp}}} = \frac{2N}{N^2 / P} = \frac{2P}{N}\]</p>
+</li>
+<li>
+<p><strong>2D 方块分块的通信量与通信-计算比</strong>：
+将 $P$ 个处理器排成 $\sqrt{P} \times \sqrt{P}$ 的二维逻辑网格，每个内部处理器拥有边长为 $\frac{N}{\sqrt{P}} \times \frac{N}{\sqrt{P}}$ 的正方形子块。它需要向上、下、左、右 <strong>4 个邻居</strong>各发送一条长度为 $\frac{N}{\sqrt{P}}$ 的边界：
+\[V_{\text{comm, 2D}} = 4 \times \frac{N}{\sqrt{P}} = \frac{4N}{\sqrt{P}}\]
+因此，2D 方块分块的<strong>通信-计算比</strong>为：
+\[R_{2\text{D}} = \frac{V_{\text{comm, 2D}}}{W_{\text{comp}}} = \frac{4N / \sqrt{P}}{N^2 / P} = \frac{4\sqrt{P}}{N}\]</p>
+</li>
+<li>
+<p><strong>精确交叉点求解（Exact Crossover）</strong>：
+求 2D 分块在数据通信量上严格优于 1D 分块的条件：
+\[R_{2\text{D}} < R_{1\text{D}} \iff \frac{4\sqrt{P}}{N} < \frac{2P}{N} \iff 4\sqrt{P} < 2P \iff 2 < \sqrt{P} \iff P > 4\]</p>
+</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>处理器数 $P$</th>
+<th>1D 通信计算比 $\frac{2P}{N}$</th>
+<th>2D 通信计算比 $\frac{4\sqrt{P}}{N}$</th>
+<th>通信带宽收益倍数（$\frac{R_{1\text{D}}}{R_{2\text{D}}} = \frac{\sqrt{P}}{2}$）</th>
+<th>工程结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>$P = 2$</td>
+<td>$4/N$</td>
+<td>—（无法对称 $2\times 2$）</td>
+<td>—</td>
+<td><strong>1D 胜出</strong>（仅 1 条共享边）</td>
+</tr>
+<tr>
+<td>$P = 4$</td>
+<td>$8/N$</td>
+<td>$8/N$</td>
+<td><strong>$1.0\times$（精确持平）</strong></td>
+<td><strong>1D 实际上更优</strong>（延迟消息数 $2$ vs $4$，且无列打包开销）</td>
+</tr>
+<tr>
+<td>$P = 16$</td>
+<td>$32/N$</td>
+<td>$16/N$</td>
+<td><strong>$2.0\times$</strong></td>
+<td><strong>2D 通信量减半</strong></td>
+</tr>
+<tr>
+<td>$P = 64$</td>
+<td>$128/N$</td>
+<td>$32/N$</td>
+<td><strong>$4.0\times$</strong></td>
+<td><strong>2D 通信量降至 $1/4$</strong></td>
+</tr>
+<tr>
+<td>$P = 1024$</td>
+<td>$2048/N$</td>
+<td>$128/N$</td>
+<td><strong>$16.0\times$</strong></td>
+<td><strong>1D 完全不可扩展</strong>（单行厚度 $N/1024$ 甚至小于 1！）</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>关键观察</strong>：当处理器数量 $P$ 固定而网格规模 $N$ 增大时，两种划分的通信计算比都按 $O(1/N)$ 衰减；但在<strong>强扩展（Strong Scaling，固定 $N$ 增大 $P$）</strong>下，1D 分块的通信计算比按 $O(P)$ 线性恶化，而 2D 分块仅按 $O(\sqrt{P})$ 缓慢增长！</p>
+</blockquote>
+<details class="problem-details"><summary>深度推导 1：引入网络延迟 α 与带宽 β 后，1D vs 2D 的真实通信时间交叉点在哪里？</summary><div class="details-body"><p><strong>问题</strong>：上述推导仅比较了传输字节数（带宽项）。在实际集群互连（如 InfiniBand / RoCE）上，发送一条长度为 $m$ 字节的消息遵循 Hockney 线性模型 $T_{\text{msg}}(m) = \alpha + \beta m$（$\alpha$ 为消息启动延迟，$\beta = 1/B$ 为每字节传输时间倒数）。假设每个网格点为 4 字节 <code>float</code>，每轮只看一次整边交换（或红黑压缩合并）：</p>
+<ol>
+<li>写出 1D 行分块（2 条消息）与 2D 方块分块（4 条消息）的单处理器通信总耗时 $T_{1\text{D}}$ 与 $T_{2\text{D}}$；</li>
+<li>求解 2D 真正击败 1D 的条件（用 $P, N, \alpha, \beta$ 表示）；</li>
+<li>当 $P = 16$、$\alpha = 2\,\mu\text{s}$、网络带宽 $B = 25\,\text{GB/s}$（$\beta = 0.04\,\text{ns/B}$）时，网格边长 $N$ 至少要多大，2D 分块才开始比 1D 更快？</li>
+</ol>
+<p><strong>完整推导</strong>：</p>
+<ol>
+<li>记单元素字节数 $s = 4\,\text{B}$：
+<ul>
+<li><strong>1D 行分块</strong>：向 2 个邻居各发 $N$ 个元素（每条消息 $sN$ 字节）：
+\[T_{1\text{D}} = 2\alpha + 2\beta s N\]</li>
+<li><strong>2D 方块分块</strong>：向 4 个邻居各发 $N/\sqrt{P}$ 个元素（每条消息 $sN/\sqrt{P}$ 字节）：
+\[T_{2\text{D}} = 4\alpha + 4\beta s \frac{N}{\sqrt{P}}\]</li>
+</ul>
+</li>
+<li>要求 $T_{2\text{D}} < T_{1\text{D}}$：
+\[4\alpha + 4\beta s \frac{N}{\sqrt{P}} < 2\alpha + 2\beta s N \iff 2\alpha < 2\beta s N \left(1 - \frac{2}{\sqrt{P}}\right)\]
+整理得<strong>延迟-带宽联合判据</strong>：
+\[P > 4 \quad \text{且} \quad N > \frac{\alpha}{\beta s \left(1 - \frac{2}{\sqrt{P}}\right)}\]
+这清晰地揭示了：<strong>即使 $P > 4$，如果网格尺寸 $N$ 太小（延迟主导区，Latency-bound），多出来的 $2\alpha$ 消息启动延迟反而会让 2D 慢于 1D！</strong></li>
+<li>代入数值：$P = 16 \implies 1 - \frac{2}{\sqrt{16}} = 0.5$，$\alpha = 2 \times 10^{-6}\,\text{s}$，$\beta s = 0.04 \times 10^{-9} \times 4 = 1.6 \times 10^{-10}\,\text{s/elem}$：
+\[N > \frac{2 \times 10^{-6}}{1.6 \times 10^{-10} \times 0.5} = 25{,}000\]
+<strong>工程洞察</strong>：此外，在 C/C++ 行主序布局中，2D 分块的左右两列在内存中是非连续的（步长为子块宽度），发送前必须通过显式打包循环（或 <code>MPI_Type_vector</code>）拷入连续缓冲区，接收后再解包，这会带来额外的内存带宽开销；因此小规模集群（$P \le 16$ 且中等网格）常直接选用 1D 行分块，而在大规模超算节点上（$P \ge 64$）2D/3D 分块则是绝对必需。</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="4-共享内存编排精要锁竞争消除与-diff3-单屏障魔术">4. 共享内存编排精要：锁竞争消除与 <code>diff[3]</code> 单屏障魔术</h2>
+<p>在共享地址空间（SPMD）实现中，数据通信通过硬件缓存一致性协议自动隐式完成，此时<strong>编排（Orchestration）</strong>成败的决定性因素转向<strong>锁粒度</strong>与<strong>屏障数量</strong>。</p>
+<h3 id="41-从每网格点加锁到线程局部规约">4.1 从“每网格点加锁”到“线程局部规约”</h3>
+<p>对比 Slide 43 与 Slide 47 两版共享内存代码的性能差距：</p>
+<ul>
+<li><strong>Slide 43（内层循环加锁）</strong>：每轮红点扫描，每个线程执行 $\frac{N^2}{2P}$ 次 <code>lock(myLock); diff += ...; unlock(myLock);</code>。不仅全部计算被单把锁强行串行化（彻底摧毁加速比），而且承载 <code>myLock</code> 和 <code>diff</code> 的那条 64 字节 Cache Line 会在 $P$ 个核心的私有 L1 Cache 之间疯狂触发 <strong>Invalidate / 缓存行乒乓（Cache-Line Bouncing）</strong>。</li>
+<li><strong>Slide 47（线程私有寄存器局部累加）</strong>：每个线程在本地寄存器/栈变量 <code>myDiff</code> 中无锁累加全部 $\frac{N^2}{2P}$ 个网格点，每轮仅加锁 <strong>1 次</strong>。总锁竞争次数从 $O(N^2)$ 断崖式降至 $O(P)$！</li>
+</ul>
+<h3 id="42-拆解三个屏障的依赖来源与空间换同步">4.2 拆解三个屏障的依赖来源与“空间换同步”</h3>
+<p>Slide 47 循环体内高达 3 个全局屏障，分别保护了三种不同的数据冒险（Data Hazards）：</p>
+<ol>
+<li><strong>Barrier 1（<code>diff = 0.f</code> 后）</strong>：防止<strong>WAW / RAW 冒险</strong>——阻止快线程提前进入循环并执行 <code>diff += myDiff</code> 后，慢线程才执行 <code>diff = 0.f</code> 覆盖掉快线程的累加结果。</li>
+<li><strong>Barrier 2（<code>diff += myDiff</code> 后）</strong>：保护<strong>RAW 真依赖</strong>——确保全部线程的 <code>myDiff</code> 均已合入全局 <code>diff</code> 且全部红点已更新完毕，之后才能评估 <code>diff/(n*n) &lt; TOLERANCE</code> 并安全读取更新后的网格。</li>
+<li><strong>Barrier 3（<code>if (...) done = true</code> 后）</strong>：保护<strong>WAR 反依赖（Anti-dependency）</strong>——确保最慢的线程已经读完本轮的 <code>diff</code> 并完成收敛判定，否则快线程冲入下一轮执行 <code>diff = 0.f</code> 就会把慢线程正要读取的 <code>diff</code> 抹零，导致慢线程误判 <code>0 &lt; TOLERANCE</code> 提前退出！</li>
+</ol>
+<p>Slide 50 用 <strong><code>float diff[3]</code> 环形缓冲区</strong>一举砍掉 2 个屏障，每轮仅保留 <strong>1 个屏障</strong>！其核心机制是消除跨迭代复写同一内存地址带来的 WAR/WAW 伪依赖（与 L02 乱序执行中的<strong>寄存器重命名</strong>思想如出一辙）。</p>
+<details class="problem-details"><summary>深度推导 2：为什么单屏障求解器必须使用 <code>diff[3]</code> 而不是 <code>diff[2]</code>？（跨迭代反依赖竞态反例构造）</summary><div class="details-body"><p><strong>问题</strong>：既然每次只需要在“本轮 <code>diff</code>”和“下一轮 <code>diff</code>”之间切换，为什么 Slide 50 声明了 <code>float diff[3]</code>（3 份拷贝）而不是 <code>float diff[2]</code>（双缓冲）？请用 2 个线程 <code>T0</code>、<code>T1</code> 构造一个让 <code>diff[2]</code> 发生数据竞争并崩溃/算错的精确交错时序！</p>
+<p><strong>完整反例构造（假设改为 <code>diff[2]</code>，<code>index = (index + 1) % 2</code>）</strong>：
+观察单屏障循环体结构（设初始 <code>diff[0] = 0.0f</code>）：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 循环体（错误地使用 % 2）：</span>
+<span class="hljs-comment">// [A] lock; diff[index] += myDiff; unlock;</span>
+<span class="hljs-comment">// [B] diff[(index + 1) % 2] = 0.0f;</span>
+<span class="hljs-comment">// [C] barrier();</span>
+<span class="hljs-comment">// [D] if (diff[index] / (n*n) &lt; TOLERANCE) break;</span>
+<span class="hljs-comment">// [E] index = (index + 1) % 2;</span>
+</code></pre>
+<p>追踪第 0 轮迭代（<code>index = 0</code>）刚过屏障 <code>[C]</code> 时的极限交错：</p>
+<ol>
+<li><strong>第 0 轮</strong>：<code>T0</code> 与 <code>T1</code> 都完成 <code>diff[0] += myDiff</code>，并把 <code>diff[1]</code> 清零为 <code>0.0f</code>，随后两者一起通过第 0 轮的 <code>barrier()</code> <code>[C]</code>。</li>
+<li><strong>第 0 轮尾 → 第 1 轮头（竞态爆发！）</strong>：
+<ul>
+<li>假设 <code>T1</code> 暂时被操作系统抢占，停在 <code>[C]</code> 与 <code>[D]</code> 之间，<strong>尚未执行第 0 轮的收敛检查 <code>if (diff[0]/(n*n) &lt; TOLERANCE)</code></strong>；</li>
+<li>与此同时，快线程 <code>T0</code> 迅速完成第 0 轮 <code>[D]</code>（未收敛）与 <code>[E]</code>（<code>index</code> 变为 <code>1</code>），直接冲进<strong>第 1 轮迭代</strong>！</li>
+<li>在第 1 轮中，<code>T0</code> 完成计算，执行 <code>[A]</code> 写入 <code>diff[1] += myDiff</code>，紧接着执行 <code>[B]</code>：<strong><code>diff[(1 + 1) % 2] = diff[0] = 0.0f</code>！</strong></li>
+<li>此时被唤醒的慢线程 <code>T1</code> 才刚刚执行第 0 轮的 <code>[D]</code>——它读取的 <code>diff[0]</code> 已经被 <code>T0</code> 改写成了 <code>0.0f</code>！于是 <code>T1</code> 误判收敛直接 <code>break</code> 退出循环，而 <code>T0</code> 在第 1 轮的 <code>barrier()</code> 处永久死锁等待 <code>T1</code>！</li>
+</ul>
+</li>
+</ol>
+<p><strong>为什么 <code>diff[3]</code> 绝对安全？</strong>
+因为循环体中存在 1 个全局屏障，任意两个线程的迭代编号之差<strong>绝不可能超过 1</strong>（快线程最多领先慢线程 1 轮，在下一轮的 <code>barrier()</code> 处必定被拦住）：</p>
+<ul>
+<li>当慢线程处于第 $k$ 轮的 <code>[D]</code> 正在读取 <code>diff[k % 3]</code> 时；</li>
+<li>快线程最多推进到第 $k+1$ 轮的 <code>[C]</code> 之前，它累加的是 <code>diff[(k+1) % 3]</code>，清零的是 <code>diff[(k+2) % 3]</code>！</li>
+<li>三个槽位严格隔离：
+<ul>
+<li><code>k % 3</code>：<strong>正在被慢线程只读检查收敛</strong>；</li>
+<li><code>(k+1) % 3</code>：<strong>正在被快线程累加本轮误差</strong>；</li>
+<li><code>(k+2) % 3</code>：<strong>正在被提前清零，供下下轮使用</strong>。
+三者互不相交，彻底根除一切 WAR/WAW 竞态！</li>
+</ul>
+</li>
+</ul>
+<p><em>(补充工程细节：注意在完整双阶段 Red-Black 求解器中，仅靠上述 1 个屏障只能隔开红/黑两个半步；红阶段更新完毕到黑阶段开始前仍需 1 个屏障保证红点网格值可见，因此每次完整红+黑迭代本质上至少需要 2 个网格依赖屏障，而 <code>diff[3]</code> 技巧将原本每个半步所需的 3 个屏障压缩到了理论极值 1 个！)</em></p>
+</div></details>
+<h3 id="43-点对点标志同步slide-51与硬件内存序预警">4.3 点对点标志同步（Slide 51）与硬件内存序预警</h3>
+<p>Slide 51 给出了无屏障的生产者-消费者同步：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// T0                         // T1</span>
+x = <span class="hljs-number">1</span>;                        <span class="hljs-keyword">while</span> (flag == <span class="hljs-number">0</span>);
+flag = <span class="hljs-number">1</span>;                     print x;
+</code></pre>
+<p>这一模式比全局屏障释放了更多并发性，但在现代多核 CPU（x86/ARM）上隐藏着两大硬件陷阱（将在 <strong>Lecture 20 内存一致性模型</strong>深入剖析）：</p>
+<ol>
+<li><strong>编译器优化</strong>：若 <code>flag</code> 未声明为原子类型（C++ <code>std::atomic&lt;int&gt;</code>），编译器可能把 <code>while (flag == 0)</code> 缓存到寄存器变成死循环，或重排 <code>x = 1</code> 与 <code>flag = 1</code> 的指令顺序。</li>
+<li><strong>硬件乱序与弱内存序</strong>：在 ARM / RISC-V 等弱内存序架构上，即使编译器未重排，硬件 Store Buffer 与乱序发射仍可能让 <code>T1</code> 先观测到 <code>flag == 1</code>、后观测到 <code>x == 1</code>（打印出旧值 <code>0</code>）！工业级写法必须使用 <strong>Release-Acquire 语义</strong>（<code>flag.store(1, std::memory_order_release)</code> 配对 <code>flag.load(std::memory_order_acquire)</code>）。</li>
+</ol>
+<hr>
+<h2 id="5-消息传递深度解剖同步死锁修复-vs-非阻塞通信计算重叠">5. 消息传递深度解剖：同步死锁修复 vs 非阻塞通信计算重叠</h2>
+<p>在分布式内存集群中，线程间不再共享地址空间，每个进程只持有自己的局部网格与收发所需的 <strong>Ghost Cells（幽灵单元）</strong>。</p>
+<figure class="book-figure"><img src="../../assets/images/06_progbasics_s56.png" alt="消息传递模型中的数据复制与幽灵单元（Slide 56）：Thread 2 私有数组比实际负责的行数多分配 2 行（首行索引 0 和尾行索引 rows_per_thread+1），用于存放从 Thread 1 和 Thread 3 接收的远程边界行数据。" loading="lazy" /><figcaption>消息传递模型中的数据复制与幽灵单元（Slide 56）：Thread 2 私有数组比实际负责的行数多分配 2 行（首行索引 0 和尾行索引 rows_per_thread+1），用于存放从 Thread 1 和 Thread 3 接收的远程边界行数据。</figcaption></figure>
+<h3 id="51-三代-mpi-halo-交换方案对比与死锁根因">5.1 三代 MPI Halo 交换方案对比与死锁根因</h3>
+<p>在 MPI 规范中，标准 <code>MPI_Send</code> 的底层行为取决于消息字节数与系统内部缓冲阈值（Eager Limit）：</p>
+<ul>
+<li><strong>小消息（Eager 协议）</strong>：MPI 库把数据先拷入系统内部缓冲便立即返回，代码看似“侥幸不死锁”；</li>
+<li><strong>大消息（Rendezvous 同步握手协议，即 Slide 59 语义）</strong>：发方必须等待收方投递匹配的 <code>MPI_Recv</code> 并返回 Ready/ACK 后才能完成传输！</li>
+</ul>
+<p>由此产生消息传递求解器的三种典型演进：</p>
+<h4>方案 1：朴素全先发后收（Slide 57 —— 致命死锁）</h4>
+<p>所有 Rank 同时先调用 <code>send(tid-1)</code> / <code>send(tid+1)</code>，再调用 <code>recv</code>。一旦行字节数 $4(N+2)$ 超过 MPI Eager 阈值（例如 64 KB，对应 $N > 16384$），所有进程在第一条 <code>send</code> 处互相等待对方调用 <code>recv</code>，<strong>形成闭环死锁（Circular Wait）</strong>。</p>
+<h4>方案 2：奇偶配对阻塞通信（Slide 61 —— 消除死锁，但零重叠）</h4>
+<p>偶数 Rank（<code>tid % 2 == 0</code>）先与下方邻居发-收、再与上方邻居发-收；奇数 Rank（<code>tid % 2 == 1</code>）先与上方邻居收-发、再与下方邻居收-发（MPI 中也可用 <code>MPI_Sendrecv</code> 简化实现）。虽然完全避免了死锁，但存在两大性能短板：</p>
+<ol>
+<li>四个串行通信阶段（下发、下收、上发、上收）依次排队，延迟累加；</li>
+<li>整个 Halo 交换期间，CPU 核心处于<strong>纯等待空转状态</strong>，通信时间与计算时间完全串行叠加（0% 重叠）。</li>
+</ol>
+<h4>方案 3：非阻塞 <code>MPI_Isend</code> / <code>MPI_Irecv</code> + 内部点计算重叠（工业级最优实践）</h4>
+<p>观察 1D 行分块的依赖结构（回看第 3.1 节 ASCII 图）：</p>
+<ul>
+<li><strong>真正依赖远程 Ghost 行的只有 2 行</strong>：本进程的顶边界行 <code>i = 1</code>（依赖 <code>localA[0, :]</code>）与底边界行 <code>i = rows</code>（依赖 <code>localA[rows+1, :]</code>）；</li>
+<li><strong>全部内部行 <code>i = 2 ... rows - 1</code> 仅访问本进程自有内存，与远程 Ghost 行毫无依赖！</strong></li>
+</ul>
+<p>因此，利用 Slide 62 的非阻塞异步通信（对应 MPI 的 <code>MPI_Irecv</code> / <code>MPI_Isend</code> / <code>MPI_Waitall</code>），可以将耗时昂贵的网络 Halo 交换<strong>完全隐藏在内部行计算背后</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 生产级非阻塞 Halo 交换与内部计算重叠模板（1D 行分块，完整单阶段示意）</span>
+MPI_Request reqs[<span class="hljs-number">4</span>];
+<span class="hljs-type">int</span> nreq = <span class="hljs-number">0</span>;
+<span class="hljs-type">int</span> row_len = N + <span class="hljs-number">2</span>;
+<span class="hljs-type">int</span> up   = (tid &gt; <span class="hljs-number">0</span>) ? tid - <span class="hljs-number">1</span> : MPI_PROC_NULL;
+<span class="hljs-type">int</span> down = (tid &lt; P - <span class="hljs-number">1</span>) ? tid + <span class="hljs-number">1</span> : MPI_PROC_NULL;
+
+<span class="hljs-comment">// 1. 先投递非阻塞接收（MPI_Irecv），让网卡 DMA 直接就绪目标缓冲</span>
+<span class="hljs-keyword">if</span> (up != MPI_PROC_NULL)
+    MPI_Irecv(&amp;localA[<span class="hljs-number">0</span>][<span class="hljs-number">0</span>], row_len, MPI_FLOAT, up,   TAG_DOWN, MPI_COMM_WORLD, &amp;reqs[nreq++]);
+<span class="hljs-keyword">if</span> (down != MPI_PROC_NULL)
+    MPI_Irecv(&amp;localA[rows + <span class="hljs-number">1</span>][<span class="hljs-number">0</span>], row_len, MPI_FLOAT, down, TAG_UP, MPI_COMM_WORLD, &amp;reqs[nreq++]);
+
+<span class="hljs-comment">// 2. 紧接着投递非阻塞发送（MPI_Isend），后台 NIC 异步推送边界行</span>
+<span class="hljs-keyword">if</span> (up != MPI_PROC_NULL)
+    MPI_Isend(&amp;localA[<span class="hljs-number">1</span>][<span class="hljs-number">0</span>], row_len, MPI_FLOAT, up,   TAG_UP,   MPI_COMM_WORLD, &amp;reqs[nreq++]);
+<span class="hljs-keyword">if</span> (down != MPI_PROC_NULL)
+    MPI_Isend(&amp;localA[rows][<span class="hljs-number">0</span>], row_len, MPI_FLOAT, down, TAG_DOWN, MPI_COMM_WORLD, &amp;reqs[nreq++]);
+
+<span class="hljs-comment">// 3. 【核心重叠期】网络在后台传输 Halo，CPU 全速计算完全独立的内部行 i = 2 .. rows-1！</span>
+<span class="hljs-comment">//    注意：绝对不能在此处修改 localA[1][:] 或 localA[rows][:]（正在被 Isend 读取！）</span>
+<span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">2</span>; i &lt;= rows - <span class="hljs-number">1</span>; i++) {
+    my_diff += update_row_color(localA, i, N, color);
+}
+
+<span class="hljs-comment">// 4. 等待所有 4 个非阻塞通信请求完成（Ghost 行就绪，且发送缓冲已安全释放）</span>
+MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
+
+<span class="hljs-comment">// 5. 计算依赖 Ghost 行的两条边界行（i = 1 与 i = rows）</span>
+<span class="hljs-keyword">if</span> (rows &gt;= <span class="hljs-number">1</span>) my_diff += update_row_color(localA, <span class="hljs-number">1</span>, N, color);
+<span class="hljs-keyword">if</span> (rows &gt;= <span class="hljs-number">2</span>) my_diff += update_row_color(localA, rows, N, color);
+
+<span class="hljs-comment">// 6. 高层集合通信完成全局误差归约（替代串行 O(P) 发送到 Rank 0）</span>
+<span class="hljs-type">float</span> global_diff = <span class="hljs-number">0.0f</span>;
+MPI_Allreduce(&amp;my_diff, &amp;global_diff, <span class="hljs-number">1</span>, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
+</code></pre>
+<h3 id="52-阻塞-vs-非阻塞执行时间线直观对比">5.2 阻塞 vs 非阻塞执行时间线直观对比</h3>
+<pre><code class="hljs language-text">[奇偶阻塞通信（无重叠）]
+CPU:  |◄── Wait/SendDown ──►|◄── Wait/RecvUp ──►|◄────── Compute rows 1..R ──────►|◄─ Allreduce ─►|
+NIC:  |═══ SendDown ═══|══════ RecvUp ══════|            (NIC 空闲)                |══ Allreduce ══|
+总耗时 = T_comm + T_compute + T_allreduce
+
+[非阻塞 Isend/Irecv + 内部计算重叠]
+CPU:  |Isend/Irecv|◄──── Compute Interior rows 2..R-1 ────►|Wait|◄─ rows 1,R ─►|◄─ Allreduce ─►|
+NIC:              |═════════ 后台 DMA 并发收发 Halo ═════════|      (已完成)       |══ Allreduce ══|
+总耗时 = max(T_comm, T_interior) + T_boundary + T_allreduce
+</code></pre>
+<blockquote>
+<p><strong>注意两大细节</strong>：</p>
+<ol>
+<li><strong>必须先 <code>MPI_Irecv</code> 后 <code>MPI_Isend</code></strong>：先向 MPI 运行时登记接收缓冲地址，当对端消息到达网卡时即可直接 RDMA 零拷贝写入用户态数组 <code>localA[0][:]</code>，避免进入意外消息队列（Unexpected Message Queue）产生额外内存拷贝。</li>
+<li><strong>发送缓冲保护禁区</strong>：在 <code>MPI_Waitall</code> 返回之前，绝不能更新 <code>localA[1][:]</code> 与 <code>localA[rows][:]</code>（Slide 62 明确强调的规则），这恰好与“先算内部行 <code>2..rows-1</code>、等 <code>Waitall</code> 后再算边界行 <code>1</code> 与 <code>rows</code>”的顺序天衣无缝地契合！</li>
+</ol>
+</blockquote>
+<div class="callout"><p><strong>为什么用 <code>MPI_Allreduce</code> 替代 Slide 57 中的 Rank 0 串行收集与广播？</strong>
+在 Slide 57 中，Rank 0 通过 <code>for</code> 循环依次向其余 $P-1$ 个进程 <code>recv</code> 误差再逐一 <code>send</code> 标志，时间复杂度为 $O(P)$，在大规模集群上会成为新的 Amdahl 串行瓶颈；而 <code>MPI_Allreduce</code> 底层采用 <strong>Recursive Doubling / Butterfly 树形算法</strong>，仅需 $O(\log_2 P)$ 步通信即可让所有进程同时获得 <code>global_diff</code>，独立完成收敛判定。</p>
+</div>
+<details class="problem-details"><summary>深度推导 3：非阻塞通信完全隐藏 Halo 延迟的最小网格尺寸条件，以及红黑着色的 SIMD/Cache 布局优化</summary><div class="details-body"><p><strong>问题</strong>：</p>
+<ol>
+<li>在上述 1D 行分块非阻塞重叠实现中，设每个处理器负责 $r = N/P$ 行（$r \ge 2$），单核更新单个网格点的平均耗时为 $t_{\text{cell}}$（受限于内存带宽或算力），网络传输双向 Halo 的总耗时为 $T_{\text{halo}} = 2\alpha + 2\beta \cdot (4N)$（双向全双工网卡若支持并发收发，按单向瓶颈计为 $\alpha + 4\beta N$；此处按保守串行链路 $2\alpha + 8\beta N$ 估算）。求<strong>通信延迟被内部行计算 100% 隐藏</strong>的精确条件。</li>
+<li>红黑着色在原始二维数组 <code>A[i][j]</code> 上按步长 2 跳跃遍历（<code>j += 2</code>），会引发什么硬件微架构问题？工业界如何通过<strong>数据布局重构（Orchestration）</strong>解决？</li>
+</ol>
+<p><strong>完整解析</strong>：</p>
+<ol>
+<li>
+<p><strong>100% 隐藏通信延迟的条件</strong>：
+内部行共有 $r - 2 = \frac{N}{P} - 2$ 行，每行在单个颜色阶段需更新 $\frac{N}{2}$ 个网格点，因此内部计算耗时为：
+\[T_{\text{interior}} = \left(\frac{N}{P} - 2\right) \cdot \frac{N}{2} \cdot t_{\text{cell}}\]
+要使 <code>MPI_Waitall</code> 零阻塞（完全隐藏通信），必须满足 $T_{\text{interior}} \ge T_{\text{halo}}$：
+\[\left(\frac{N}{P} - 2\right) \frac{N}{2} t_{\text{cell}} \ge 2\alpha + 8\beta N\]
+当 $N/P \gg 2$ 且进入带宽主导区（$8\beta N \gg 2\alpha$）时，两边约去 $N$ 得到极其简洁的<strong>单核行数下界</strong>：
+\[\frac{N}{P} \ge \frac{16\beta}{t_{\text{cell}}} + 2\]
+<strong>物理意义</strong>：每个处理器分到的子块厚度 $r = N/P$ 必须大于“网络每行传输时间与单核每行计算时间之比”加上 2 条边界行！如果强扩展切分得太碎（$r \le 2$），根本没有内部行可用于重叠，通信延迟将完全暴露。</p>
+</li>
+<li>
+<p><strong>红黑着色的内存步长陷阱与 AoS→SoA 拆分优化</strong>：</p>
+<ul>
+<li><strong>原始布局的隐患</strong>：在传统棋盘数组 <code>A[i][j]</code> 中，相邻两个红点 <code>A[i][j]</code> 与 <code>A[i][j+2]</code> 相隔 1 个黑点（跨步 stride = 2）。这导致：（1）加载 64B Cache Line 时，一半字节是本阶段不更新的黑点（有效写带宽利用率减半）；（2）CPU SIMD 向量指令（AVX2/AVX-512）无法执行连续向量存储，必须使用低效的掩码存储或打包解包指令。</li>
+<li><strong>编排级数据布局重构</strong>：将单数组 <code>A[N+2][N+2]</code> 拆分为两个紧密排列的半宽数组 <code>Red[N+2][(N+2)/2]</code> 与 <code>Black[N+2][(N+2)/2]</code>（类似 AoS 转 SoA）。拆分后，红阶段所有写入地址在 <code>Red</code> 数组中<strong>100% 连续对齐</strong>，读入的四个黑点邻居也在 <code>Black</code> 数组中高度连续，不仅彻底恢复满带宽 SIMD 向量化，而且在消息传递时，红阶段结束后只需发送 <code>Red</code> 数组的连续边界行（字节数直接减半！）而无需把无关的黑点一并发送过网络。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="6-全讲核心知识点自检清单">6. 全讲核心知识点自检清单</h2>
+<p>在进入 Lecture 07（负载均衡与动态任务调度）与 Lecture 08（局部性与缓存优化）之前，请确认你已能独立推导并清晰回答以下工程问题：</p>
+<ol>
+<li><strong>四步法边界</strong>：给定一段 ISPC <code>foreach</code>、Pthreads 或 MPI 程序，能准确指出分解、分配、编排、映射分别由谁（程序员 / 编译器 / 运行时 / OS / 硬件）承担。</li>
+<li><strong>依赖与算法重构</strong>：为什么词典序 Gauss-Seidel 只能沿反对角线并行（$2N-1$ 次同步），而红黑着色利用二部图特性将其降维至 2 个满并发阶段？</li>
+<li><strong>表面积-体积比证明</strong>：闭卷推导 1D 行分块（$\frac{2P}{N}$）与 2D 方块分块（$\frac{4\sqrt{P}}{N}$）的通信计算比，并解释为什么纯带宽交叉点在 $P > 4$，以及考虑延迟 $\alpha$ 与行主序打包时真实交叉点会右移。</li>
+<li><strong>同步优化机理</strong>：说清 Slide 47 三个屏障各自防范的数据冒险类型，并能构造反例证明为何单屏障版本必须使用 <code>diff[3]</code> 而非 <code>diff[2]</code>。</li>
+<li><strong>死锁诊断与通信隐藏</strong>：解释标准同步 <code>send</code>-before-<code>recv</code> 触发死锁的底层握手原因，对比奇偶配对与非阻塞 <code>MPI_Isend/Irecv</code> + 内部行重叠的流水线差异。</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../05_cuda_programming/"><span class="pager-dir">← 上一节 (Lec 05)</span><span class="pager-title">L05 GPU 架构与 CUDA 编程</span></a>
+        <a class="pager-card next" href="../07_progperf1/"><span class="pager-dir">下一节 (Lec 07) →</span><span class="pager-title">L07 性能优化 I：工作调度</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-并行化四步法与-amdahl-瓶颈的工程视角">1. 并行化四步法与 Amdahl 瓶颈的工程视角</a></li><li class="toc-h3"><a href="#11-四阶段流水线职责在程序员与系统之间的移动">1.1 四阶段流水线：职责在程序员与系统之间的移动</a></li><li class="toc-h3"><a href="#12-规则网格-vs-不规则树为什么不同应用需要截然不同的分配策略">1.2 规则网格 vs 不规则树：为什么不同应用需要截然不同的分配策略？</a></li><li class="toc-h3"><a href="#13-amdahl-定律与规约串行开销的精确量化">1.3 Amdahl 定律与规约串行开销的精确量化</a></li><li class="toc-h2"><a href="#2-依赖分析与算法重构红黑着色如何消除波前依赖">2. 依赖分析与算法重构：红黑着色如何消除波前依赖</a></li><li class="toc-h3"><a href="#21-原始-gauss-seidel-的真依赖波前wavefront分析">2.1 原始 Gauss-Seidel 的真依赖波前（Wavefront）分析</a></li><li class="toc-h3"><a href="#22-红黑着色red-black-ordering消除波前的代数证明">2.2 红黑着色（Red-Black Ordering）消除波前的代数证明</a></li><li class="toc-h3"><a href="#23-三种经典松弛迭代算法的工程权衡对比">2.3 三种经典松弛迭代算法的工程权衡对比</a></li><li class="toc-h2"><a href="#3-核心数学证明1d-行分块-vs-2d-方块通信计算比与-p-4-交叉点">3. 核心数学证明：1D 行分块 vs 2D 方块通信计算比与 $P &gt; 4$ 交叉点</a></li><li class="toc-h3"><a href="#31-1d-行分块-vs-2d-方块-halo幽灵单元内存结构图解">3.1 1D 行分块 vs 2D 方块 Halo（幽灵单元）内存结构图解</a></li><li class="toc-h3"><a href="#32-通信-计算比精确推导与交叉点证明">3.2 通信-计算比精确推导与交叉点证明</a></li><li class="toc-h2"><a href="#4-共享内存编排精要锁竞争消除与-diff3-单屏障魔术">4. 共享内存编排精要：锁竞争消除与 diff[3] 单屏障魔术</a></li><li class="toc-h3"><a href="#41-从每网格点加锁到线程局部规约">4.1 从“每网格点加锁”到“线程局部规约”</a></li><li class="toc-h3"><a href="#42-拆解三个屏障的依赖来源与空间换同步">4.2 拆解三个屏障的依赖来源与“空间换同步”</a></li><li class="toc-h3"><a href="#43-点对点标志同步slide-51与硬件内存序预警">4.3 点对点标志同步（Slide 51）与硬件内存序预警</a></li><li class="toc-h2"><a href="#5-消息传递深度解剖同步死锁修复-vs-非阻塞通信计算重叠">5. 消息传递深度解剖：同步死锁修复 vs 非阻塞通信计算重叠</a></li><li class="toc-h3"><a href="#51-三代-mpi-halo-交换方案对比与死锁根因">5.1 三代 MPI Halo 交换方案对比与死锁根因</a></li><li class="toc-h3"><a href="#52-阻塞-vs-非阻塞执行时间线直观对比">5.2 阻塞 vs 非阻塞执行时间线直观对比</a></li><li class="toc-h2"><a href="#6-全讲核心知识点自检清单">6. 全讲核心知识点自检清单</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>
