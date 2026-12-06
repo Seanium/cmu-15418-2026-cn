@@ -75,148 +75,297 @@
           <a href="../guide/23_dl_model_pipeline/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲（CMU 15-418 / 15-618 Fall 2026 Lecture 23，采用斯坦福大学 Zhihao Jia 教授关于“自动化机器学习加速方法”的课程讲义）深入探讨大规模深度学习训练中的<strong>模型并行（Model Parallelism）</strong>与<strong>流水线并行（Pipeline Parallelism）</strong>技术。继上一讲介绍数据并行之后，本讲从单卡显存容量瓶颈出发，系统阐述跨算子子图切分与设备放置、层内张量模型并行（Tensor Model Parallelism）的两种矩阵切分范式及其通信代价分析、卷积神经网络（CNN）的混合并行策略、流水线模型并行（GPipe 微批次调度与气泡率建模，并延伸至 PipeDream 1F1B 调度、权重暂存与激活重计算），以及面向大规模 Transformer 架构的 Megatron-LM 层内张量切分与 3D 混合并行系统。</p>
-<h2 id="1-回顾数据并行及其显存瓶颈slides-23">1. 回顾：数据并行及其显存瓶颈（Slides 2–3）</h2>
-<p>在分布式深度神经网络训练中，<strong>数据并行（Data Parallelism）</strong>是最基础、最通用的并行化策略。其核心优化目标是执行小批量随机梯度下降（Mini-Batch SGD）参数更新：</p>
-<p>\[
-w_i := w_i - \gamma \nabla L(w_i) = w_i - \frac{\gamma}{n} \sum_{j=1}^{n} \nabla L_j(w_i)
-\]</p>
-<p>其中 $w_i$ 为第 $i$ 步迭代的模型参数，$\gamma$ 为学习率，$n$ 为参与训练的设备（或样本批次）数量，$L_j(w_i)$ 为第 $j$ 份数据分片上的损失函数。数据并行的完整执行流程包含三个步骤：</p>
+      <article class="prose"><p>本讲对应 CMU 15-418/15-618（Fall 2026）第 23 讲讲义 <strong>Parallel Deep Learning (Model &amp; Pipeline Parallelism)</strong>（共 34 页幻灯片，采用斯坦福大学 Zhihao Jia 教授“自动化机器学习加速方法”系列课程素材）。继前序课程介绍<a href="../21_dl_data_parallel/">数据并行</a>之后，本讲从单张 GPU 显存容量瓶颈出发，系统深入地剖析大规模深度神经网络训练中的<strong>模型并行</strong>（Model Parallelism）与<strong>流水线模型并行</strong>（Pipeline Model Parallelism）技术：从计算图子图切分与强化学习自动设备放置（ColocRL），到层内<strong>张量模型并行</strong>（Tensor Model Parallelism）的两种切分范式及其精确通信代价分析，再到卷积神经网络（CNN）的混合并行策略、GPipe 微批次流水线调度与气泡率建模，并最终落脚于 DeepSpeed 3D 混合并行与 Megatron-LM 对大规模 Transformer 架构的 512 卡高效扩展实践。</p>
+<h2 id="一课程引入与数据并行回顾slides-0103">一、课程引入与数据并行回顾（Slides 01–03）</h2>
+<h3 id="slide-01-课程标题并行深度学习模型并行与流水线并行">Slide 01 · 课程标题：并行深度学习（模型并行与流水线并行）</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-01.jpg" alt="Slide 01：课程标题与授课信息" loading="lazy" /><figcaption>Slide 01：课程标题与授课信息</figcaption></figure>
+<ul>
+<li><strong>第 23 讲（Lecture 23）</strong>：并行深度学习——模型并行与流水线并行（Parallel Deep Learning: Model &amp; Pipeline Parallelism）</li>
+<li><strong>课程名称</strong>：并行计算机体系结构与编程（Parallel Computer Architecture and Programming）</li>
+<li><strong>课程编号与学期</strong>：CMU 15-418/15-618，2026 年秋季学期（Fall 2026）</li>
+</ul>
+<h3 id="slide-02-回顾数据并行data-parallelism">Slide 02 · 回顾：数据并行（Data Parallelism）</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-02.jpg" alt="Slide 02：数据并行的三步执行流程与小批量随机梯度下降公式" loading="lazy" /><figcaption>Slide 02：数据并行的三步执行流程与小批量随机梯度下降公式</figcaption></figure>
+<p>在分布式深度学习训练中，<strong>数据并行</strong>（Data Parallelism）是最基础的并行化范式。其数学本质是在多张 GPU 上协同执行小批量随机梯度下降（Mini-Batch SGD）参数更新：</p>
+<p>\[w_i := w_i - \gamma \nabla L(w_i) = w_i - \frac{\gamma}{n} \sum_{j=1}^{n} \nabla L_j(w_i)\]</p>
+<p>其中，$w_i$ 表示第 $i$ 次迭代时的模型参数，$\gamma$ 为学习率，$n$ 为批次内的样本分片（或设备）数量，$L_j(w_i)$ 为第 $j$ 份数据上的损失函数。图中左侧橙色方框重点标出了需要跨设备协同计算的梯度均值项 $\frac{\gamma}{n}\sum_{j=1}^{n}\nabla L_j(w_i)$。</p>
+<p>如图中从左到右的数据流所示，数据并行包含三个核心步骤：</p>
 <ol>
-<li><strong>划分训练数据（Partition training data into batches）</strong>：将当前迭代的训练批次均分到 $\text{GPU}_1, \text{GPU}_2, \dots, \text{GPU}_N$。</li>
-<li><strong>本地前向与反向计算（Compute gradients on each GPU）</strong>：每张 GPU 独立持有完整模型副本，在各自的数据分片上执行前向传播与反向传播，计算局部梯度 $\nabla L_j(w_i)$。</li>
-<li><strong>跨卡梯度聚合（Aggregate gradients across GPUs）</strong>：通过集合通信（如 AllReduce 或参数服务器）聚合所有 GPU 的梯度，再同步更新模型参数。</li>
+<li><strong>将训练数据划分为多个批次</strong>（Partition training data into batches）：将左侧的训练数据集（Training Dataset）切分为不同颜色标示的数据子批次，分别送往 $\text{GPU } 1$、$\text{GPU } 2$、$\dots$、$\text{GPU } N$。</li>
+<li><strong>在每张 GPU 上独立计算各自批次的梯度</strong>（Compute the gradients of each batch on a GPU）：每张 GPU 都持有完整的机器学习模型（ML Model）副本，独立对分得的数据批次执行前向传播与反向传播，算出局部梯度 $\nabla L_j(w_i)$。</li>
+<li><strong>跨 GPU 聚合梯度</strong>（Aggregate gradients across GPUs）：所有 GPU 将本地计算得到的梯度送入右侧的<strong>梯度聚合模块</strong>（Gradients Aggregation，如 AllReduce 或参数服务器）进行汇总求平均，再完成同步参数更新。</li>
 </ol>
-<h3 id="数据并行的核心局限">数据并行的核心局限</h3>
-<p>尽管数据并行在计算上高度可扩展，但它存在一个根本性的内存制约：</p>
+<h3 id="slide-03-回顾数据并行的核心局限">Slide 03 · 回顾：数据并行的核心局限</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-03.jpg" alt="Slide 03：数据并行中每张 GPU 复制完整模型导致的显存容量瓶颈" loading="lazy" /><figcaption>Slide 03：数据并行中每张 GPU 复制完整模型导致的显存容量瓶颈</figcaption></figure>
+<p>尽管数据并行实现直观、计算扩展性好，但它存在一个根本性的内存瓶颈：</p>
 <ul>
-<li><strong>每张 GPU 必须保存完整模型的一份副本（Replica）</strong>（包括全部参数、梯度以及优化器状态）。</li>
-<li><strong>无法训练超出单卡设备显存（GPU Device Memory）容量的大型模型</strong>。当神经网络参数量达到数十亿乃至数千亿级别时，仅靠数据并行已无法完成模型装载与训练，必须引入模型并行技术。</li>
+<li><strong>每张 GPU 都需要保存整个模型的一份完整副本</strong>（Each GPU saves a replica of the entire model）：如右侧示意图所示，$\text{GPU } 1$ 到 $\text{GPU } N$ 内部均重复存放着完整的模型计算图及全部权重、梯度与优化器状态。</li>
+<li><strong>无法训练超出单卡 GPU 设备显存容量的大型模型</strong>（Cannot train large models that exceed GPU device memory）：一旦模型规模突破单卡显存上限，单纯增加 GPU 数量并采用数据并行将无能为力，必须转向能够切分模型状态的并行策略。</li>
 </ul>
-<hr>
-<h2 id="2-模型并行与设备放置挑战slides-47">2. 模型并行与设备放置挑战（Slides 4–7）</h2>
-<h3 id="21-模型并行的基本思想">2.1 模型并行的基本思想</h3>
-<p><strong>模型并行（Model Parallelism）</strong>通过<strong>将一个完整的计算图（模型）切分为多个子图（Subgraphs），并将不同子图分配到不同设备（如 GPU 1、GPU 2）上执行</strong>来突破单卡显存限制。</p>
-<figure class="book-figure"><img src="../assets/images/23_parallel_deep_learning_model_pipeline_parallel_s04.png" alt="模型并行核心机制：将神经网络计算图划分为多个子图并分配至不同 GPU（如 GPU 1 与 GPU 2），设备间仅在前向/反向边界传输中间激活值与激活梯度，无需同步参数梯度" loading="lazy" /><figcaption>模型并行核心机制：将神经网络计算图划分为多个子图并分配至不同 GPU（如 GPU 1 与 GPU 2），设备间仅在前向/反向边界传输中间激活值与激活梯度，无需同步参数梯度</figcaption></figure>
-<p>如图（Slide 4）所示，模型并行与数据并行在通信语义上存在本质差异：</p>
+<h2 id="二模型并行与设备放置挑战slides-0407">二、模型并行与设备放置挑战（Slides 04–07）</h2>
+<h3 id="slide-04-模型并行model-parallelism的基本原理">Slide 04 · 模型并行（Model Parallelism）的基本原理</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-04.jpg" alt="Slide 04：模型并行将计算图切分为子图分配至不同 GPU 并在边界传输中间激活" loading="lazy" /><figcaption>Slide 04：模型并行将计算图切分为子图分配至不同 GPU 并在边界传输中间激活</figcaption></figure>
+<p>为突破单卡显存限制，<strong>模型并行</strong>（Model Parallelism）采取了与数据并行截然不同的切分维度：</p>
 <ul>
-<li><strong>数学等价性</strong>：参数更新公式仍严格等价于标准 SGD：
-\[
-  w_i := w_i - \gamma \nabla L(w_i) = w_i - \frac{\gamma}{n} \sum_{j=1}^{n} \nabla L_j(w_i)
-  \]</li>
-<li><strong>设备间传输中间结果（Transfer intermediate results between devices）</strong>：前向传播时，GPU 1 将其子图输出的中间激活张量传输给 GPU 2；反向传播时，GPU 2 将边界处对激活的梯度回传给 GPU 1。</li>
-<li><strong>无需同步参数梯度（No synchronization of gradients）</strong>：由于不同子图的参数互不相交，每张 GPU 仅更新自身所负责子图的权重，不存在跨设备的参数梯度归约开销。</li>
-</ul>
-<h3 id="22-设备放置的复杂性与强化学习自动优化">2.2 设备放置的复杂性与强化学习自动优化</h3>
-<p>在实际系统中，<strong>为模型并行确定最优的设备放置方案（Device Placement）极具挑战性</strong>（Slide 5）。无论是将循环神经网络（RNN，如多层 LSTM）还是将卷积神经网络（CNN）划分到 4 张 GPU 上，手工规划都必须同时权衡各子图的计算负载均衡、显存占用上限以及跨卡通信边（Cut Edges）的数据传输量，而深度网络计算图往往包含密集的跳跃连接、分支结构与时间步依赖。</p>
-<p>为了解决手工切分难以泛化的问题，学术界提出了<strong>利用机器学习优化机器学习系统的设备放置</strong>（Slide 6），代表性工作为 Mirhoseini 等人提出的 <strong>ColocRL</strong>（<em>Device Placement Optimization with Reinforcement Learning</em>）：</p>
+<li><strong>将单个模型切分为多个子图，并分配到不同的设备上执行</strong>（Split a model into multiple subgraphs and assign them to different devices）。</li>
+<li><strong>图示解析</strong>：
 <ul>
-<li><strong>闭环搜索架构</strong>：由<strong>强化学习智能体（RL Agent，采用 ColocRL 神经网络架构）</strong>生成候选的<strong>设备放置策略（Device Placement）</strong>；</li>
-<li><strong>真实硬件评估反馈</strong>：将该放置方案部署到<strong>并行计算集群（Parallel Machine）</strong>上实际运行，测得<strong>运行时性能（Runtime Performance，如单步训练延迟）</strong>作为奖励信号（Reward）回传给 RL Agent，迭代优化放置策略。</li>
+<li>左侧原本完整的 ML Model 计算图被划分为蓝色虚线框（前半子图）与绿色虚线框（后半子图）两部分；训练数据集（Training Dataset）不再按卡切分（图中以黑色整堆样本表示）。</li>
+<li>经蓝色大箭头（Model Parallelism）映射后，<strong>GPU 1</strong> 仅负责执行前半子图，<strong>GPU 2</strong> 仅负责执行后半子图。</li>
+<li><strong>设备间传输中间结果</strong>（Transfer intermediate results between devices）：前向传播时，GPU 1 通过蓝色折线箭头将其子图输出的边界激活值发送给 GPU 2（对应 GPU 2 输入端的橙色虚线圆节点）；反向传播时，GPU 2 将边界激活梯度沿相反方向回传给 GPU 1。</li>
+<li><strong>无需同步参数梯度</strong>（No synchronization of gradients）：由于不同 GPU 负责的参数子集互不相交，每张卡仅在本地更新自己所持有子图的权重，不存在跨卡权重梯度归约开销。</li>
+<li>左下角橙色方框再次给出标准 SGD 公式 $w_i := w_i - \gamma \nabla L(w_i) = w_i - \frac{\gamma}{n}\sum_{j=1}^{n}\nabla L_j(w_i)$，表明模型并行在数学语义上与单卡串行训练严格等价。</li>
 </ul>
-<p>然而，纯粹按算子粒度切分模型往往难以充分利用大规模集群，因此在工程实践中需要进一步<strong>结合数据并行与模型并行（Combine Data and Model Parallelism）</strong>（Slide 7），并下沉到算子内部进行更精细的张量切分。</p>
-<hr>
-<h2 id="3-张量模型并行与通信代价量化对比slides-813">3. 张量模型并行与通信代价量化对比（Slides 8–13）</h2>
-<p><strong>张量模型并行（Tensor Model Parallelism，又称层内模型并行 Intra-Layer Model Parallelism）</strong>不再仅在算子之间划分，而是<strong>在单个网络层或单个算子内部切分参数张量与梯度张量</strong>（Slide 8）。</p>
-<p>以最基础的线性层（矩阵乘法）$y = W x$ 为例，设权重矩阵 $W \in \mathbb{R}^{C_{\text{out}} \times C_{\text{in}}}$，输入激活张量 $x \in \mathbb{R}^{C_{\text{in}} \times B}$（其中 $B$ 为批次大小 Batch Size，$C_{\text{in}}$ 为输入通道/特征维度，$C_{\text{out}}$ 为输出通道/特征维度），输出激活张量 $y \in \mathbb{R}^{C_{\text{out}} \times B}$。在 2 张 GPU 上存在两种核心切分模式：</p>
+</li>
+</ul>
+<h3 id="slide-05-模型并行中的设备放置极具挑战性">Slide 05 · 模型并行中的设备放置极具挑战性</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-05.jpg" alt="Slide 05：在 4 张 GPU 上为循环神经网络（RNN）与卷积神经网络（CNN）分配设备的复杂拓扑示例" loading="lazy" /><figcaption>Slide 05：在 4 张 GPU 上为循环神经网络（RNN）与卷积神经网络（CNN）分配设备的复杂拓扑示例</figcaption></figure>
+<p>在实际工程中，<strong>为模型并行寻找最优的设备放置方案极具挑战性</strong>（Device Placement for Model Parallelism is Challenging）。本页通过两幅真实的多卡放置结果图直观揭示了这一难题（红、绿、蓝、黄四种颜色分别代表 4 张不同的 GPU）：</p>
+<ul>
+<li><strong>上图——在 4 张 GPU 上以模型并行训练循环神经网络</strong>（Model parallelism: training a recurrent neural network on 4 GPUs）：图中展示了一个展开为 6 层 $\times$ 25 个时间步的二维网格状 RNN 计算图（横向箭头为时间步依赖，纵向箭头为层间依赖）。可以看到，高性能的设备分配绝非简单的“按层均分”或“按时间均分”，而是呈现出高度不规则的块状交错分布，以同时平衡各卡算力负载、显存占用与跨卡通信延迟。</li>
+<li><strong>下图——在 4 张 GPU 上以模型并行训练卷积神经网络</strong>（原文标注为 Model parallelism: training a conventional neural network on 4 GPUs，此处 conventional 为 convolutional 的笔误，图示为典型的 Inception 多分支 CNN 架构）：网络前段为串行主干，中后段包含十余个多路并行分支模块，并在右下方引出一条辅助分类器分支。面对如此复杂的有向无环图（DAG）拓扑，4 张 GPU 的算子颜色分配高度非直观，依靠人工启发式规则几乎无法逼近全局最优。</li>
+</ul>
+<h3 id="slide-06-利用机器学习优化机器学习的设备放置colocrl">Slide 06 · 利用机器学习优化机器学习的设备放置（ColocRL）</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-06.jpg" alt="Slide 06：利用强化学习自动优化设备放置的闭环框架及 ColocRL 神经网络架构" loading="lazy" /><figcaption>Slide 06：利用强化学习自动优化设备放置的闭环框架及 ColocRL 神经网络架构</figcaption></figure>
+<p>面对手工设计设备放置策略的困境，学术界提出了<strong>利用机器学习优化机器学习系统的设备放置</strong>（Using ML to Optimize Device Placement for ML）的自动化思路：</p>
+<ul>
+<li><strong>左侧闭环优化框架</strong>：
 <ol>
-<li><strong>输出切分模式（Tensor Model Parallelism: Partition Output）</strong>：
+<li><strong>强化学习智能体</strong>（RL Agent）根据计算图特征输出一组候选的<strong>设备放置方案</strong>（Device Placement）；</li>
+<li>将该放置方案实际部署到目标<strong>并行计算集群</strong>（Parallel Machine）上执行训练迭代；</li>
+<li>测量真实的<strong>运行时性能</strong>（Runtime Performance，如单步训练耗时）并将其转化为奖励信号（Reward）反馈给 RL Agent；</li>
+<li>RL Agent 持续更新策略网络参数，逐步搜索出执行速度更快的设备放置方案。</li>
+</ol>
+</li>
+<li><strong>右侧图解——ColocRL 的神经网络架构</strong>（ColocRL's neural architecture）：
 <ul>
-<li>沿输出维度 $C_{\text{out}}$ 将权重切分为 $W_1, W_2 \in \mathbb{R}^{(C_{\text{out}}/2) \times C_{\text{in}}}$，分别放置于 GPU 1 与 GPU 2。</li>
-<li><strong>每张 GPU 持有完整的输入 $x$</strong>，各自独立计算局部输出 $y_1 = W_1 x$ 与 $y_2 = W_2 x$，拼接后构成完整输出 $y = \begin{bmatrix} y_1 \\ y_2 \end{bmatrix}$。</li>
+<li>采用带注意力机制的序列到序列（Seq2Seq with Attention）模型。</li>
+<li><strong>编码器侧</strong>：依次读入计算图中的各个算子 <code>op1</code>、<code>op2</code>、$\dots$、<code>op100</code>；每个算子的<strong>嵌入向量</strong>（Embedding）由三部分特征拼接而成——算子类型（<code>type</code>，黄色）、输出张量形状（<code>output shapes</code>，白色）与邻接拓扑信息（<code>adj</code>，橙色），输入循环单元生成<strong>隐藏状态</strong>（Hidden state）。</li>
+<li><strong>注意力与解码器侧</strong>：通过<strong>注意力层</strong>（Attention，紫色）汇聚编码器隐藏状态，解码器以起始符 <code>&lt;go&gt;</code> 启动，利用虚线弧箭头将上一步采样的设备决策自回归地送入下一步，最终经 <strong>Softmax</strong> 逐一输出每个算子的目标设备分配：<code>Device for op1</code>、<code>Device for op2</code>、$\dots$、<code>Device for op100</code>。</li>
 </ul>
 </li>
-<li><strong>输出归约模式（Tensor Model Parallelism: Reduce Output）</strong>：
+<li><em>参考文献：Device placement optimization with reinforcement learning. A. Mirhoseini et al.</em></li>
+</ul>
+<h3 id="slide-07-结合数据并行与模型并行">Slide 07 · 结合数据并行与模型并行</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-07.jpg" alt="Slide 07：数据并行、模型并行与工作负载划分构成的三维并行空间示意图" loading="lazy" /><figcaption>Slide 07：数据并行、模型并行与工作负载划分构成的三维并行空间示意图</figcaption></figure>
+<p>单一的数据并行或算子级模型并行各有局限，现代大规模分布式训练需要<strong>结合数据并行与模型并行</strong>（Combine Data and Model Parallelism）。</p>
+<p>图中以三维坐标系刻画了复合并行空间：</p>
 <ul>
-<li>沿输入维度 $C_{\text{in}}$ 将权重切分为 $W_1, W_2 \in \mathbb{R}^{C_{\text{out}} \times (C_{\text{in}}/2)}$，同时将输入沿通道维切分为 $x_1, x_2 \in \mathbb{R}^{(C_{\text{in}}/2) \times B}$。</li>
-<li>GPU 1 计算部分和 $y_1 = W_1 x_1$，GPU 2 计算部分和 $y_2 = W_2 x_2$，随后通过跨卡加法归约得到完整输出：
-\[
-     y = y_1 + y_2
-     \]</li>
+<li><strong>纵轴（Model parallelism）</strong>：沿网络层的宽度（神经元/通道维度）将模型切分到不同机器（如上方 Machine 1 / Machine 2 与下方 Machine 3 / Machine 4）。</li>
+<li><strong>横轴（Workload partitioning）</strong>：沿网络深度方向将前后阶段的计算负载划分至不同机器（左侧绿色 Machine 1、黄色 Machine 3 与右侧蓝色 Machine 2、红色 Machine 4）。</li>
+<li><strong>景深轴（Data parallelism）</strong>：每个机器区块均由多层重叠的平面堆叠而成，表示在完成模型切分的同时，沿数据批次维度维护多份并行副本，同步提升吞吐量。</li>
+</ul>
+<h2 id="三张量模型并行与通信代价分析slides-0813">三、张量模型并行与通信代价分析（Slides 08–13）</h2>
+<h3 id="slide-08-张量模型并行tensor-model-parallelism的两种切分范式">Slide 08 · 张量模型并行（Tensor Model Parallelism）的两种切分范式</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-08.jpg" alt="Slide 08：层内张量模型并行的两种矩阵乘法切分方式——输出切分与输出归约" loading="lazy" /><figcaption>Slide 08：层内张量模型并行的两种矩阵乘法切分方式——输出切分与输出归约</figcaption></figure>
+<p>相比在算子之间划分计算图的粗粒度模型并行，<strong>张量模型并行</strong>（Tensor Model Parallelism）进一步下沉至单个算子内部：</p>
+<ul>
+<li><strong>核心定义</strong>：在单个网络层或单个算子<strong>内部</strong>切分参数与梯度（Partition parameters/gradients <em>within</em> a layer/operator）。</li>
+<li><strong>右上角矩阵乘法记号</strong>：以最基础的线性层 $y = x \times W$ 为例，其中 $y$ 为输出张量（output），$x$ 为输入张量（input，形状为 $B \times C$，批次大小为 $B$、特征维为 $C$），$W$ 为权重参数矩阵（parameters）。</li>
+</ul>
+<p>在两张 GPU（GPU 1 绿色、GPU 2 蓝色）上，张量模型并行存在两种基本矩阵切分方式：</p>
+<ol>
+<li><strong>左下角——张量模型并行：输出切分</strong>（Tensor Model Parallelism: partition output）
+<ul>
+<li>前提标注：<strong>每张 GPU 都持有完整的输入张量 $x$</strong>（Each GPU has the entire input）。</li>
+<li>将权重矩阵 $W$ 沿<strong>列维度</strong>切分为左右两半 $W_1$ 和 $W_2$，分别存放于 GPU 1 与 GPU 2。</li>
+<li>GPU 1 计算 $y_1 = x \times W_1$（完整输出 $y$ 的左半列），GPU 2 计算 $y_2 = x \times W_2$（完整输出 $y$ 的右半列）。两张卡的输出在列维度拼接即得完整输出 $y = [y_1, y_2]$。</li>
+</ul>
+</li>
+<li><strong>右下角——张量模型并行：输出归约</strong>（Tensor Model Parallelism: reduce output）
+<ul>
+<li>将输入张量 $x$ 沿<strong>列维度</strong>切分为 $x_1$ 和 $x_2$，同时将权重矩阵 $W$ 沿<strong>行维度</strong>切分为上下两半 $W_1$ 和 $W_2$。</li>
+<li>GPU 1 计算局部部分和 $y_1 = x_1 \times W_1$，GPU 2 计算局部部分和 $y_2 = x_2 \times W_2$（两者均与完整输出 $y$ 形状相同）。</li>
+<li>随后通过跨卡逐元素相加（图中 <code>+</code> 号）归约得到最终输出：</li>
 </ul>
 </li>
 </ol>
-<h3 id="31-三种并行策略的通信量逐阶段推导slides-912">3.1 三种并行策略的通信量逐阶段推导（Slides 9–12）</h3>
-<p>为了精准评估不同并行策略的性能边界，课程对线性层 $y = W x$ 在 2 张 GPU 上分别计算了前向传播（Forward Processing）、反向传播（Backward Propagation）与梯度同步（Gradients Sync）三个阶段的通信量：</p>
-<h4>方案 A：数据并行（Data Parallelism，Slide 9）</h4>
+<p>\[y = y_1 + y_2\]</p>
+<h3 id="slide-09-数据并行-vs-张量模型并行数据并行的通信代价">Slide 09 · 数据并行 vs. 张量模型并行：数据并行的通信代价</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-09.jpg" alt="Slide 09：数据并行在矩阵乘法 y = xW 中的分片方式与三阶段通信代价表" loading="lazy" /><figcaption>Slide 09：数据并行在矩阵乘法 y = xW 中的分片方式与三阶段通信代价表</figcaption></figure>
+<p>为定量比较不同并行策略的通信开销，本页起固定线性层矩阵乘法 $y = x \times W$ 的张量维度（见右上角标注）：输入 $x \in \mathbb{R}^{B \times C_{\text{in}}}$，权重 $W \in \mathbb{R}^{C_{\text{in}} \times C_{\text{out}}}$，输出 $y \in \mathbb{R}^{B \times C_{\text{out}}}$。（注：左下角文字处附注的 $y = Wx$ 为常见线性代数习惯写法，张量通信量结论完全一致。）</p>
+<p>在两张 GPU 上采用<strong>数据并行</strong>（Data parallelism）时：</p>
 <ul>
-<li><strong>张量分布</strong>：GPU 1 与 GPU 2 均保存完整权重 $W \in \mathbb{R}^{C_{\text{out}} \times C_{\text{in}}}$；输入沿批次维切分为 $x_1, x_2 \in \mathbb{R}^{C_{\text{in}} \times (B/2)}$，输出对应为 $y_1, y_2 \in \mathbb{R}^{C_{\text{out}} \times (B/2)}$。</li>
-<li><strong>通信代价</strong>：
-<ul>
-<li><strong>前向传播</strong>：$0$（两卡独立计算 $y_1 = W x_1$ 与 $y_2 = W x_2$）。</li>
-<li><strong>反向传播</strong>：$0$（两卡独立计算各自的输入梯度与局部权重梯度）。</li>
-<li><strong>梯度同步</strong>：$2 \cdot C_{\text{out}} \cdot C_{\text{in}}$（两张 GPU 对大小为 $C_{\text{out}} \cdot C_{\text{in}}$ 的权重梯度执行 AllReduce 双向交换）。</li>
+<li><strong>张量分布</strong>：输入 $x$ 与输出 $y$ 沿批次维 $B$ 均分为上下两半（每张 GPU 处理 $B / 2$ 个样本，即 $y_1 = x_1 \times W$ 与 $y_2 = x_2 \times W$），而两张 GPU 均保存完整的 $C_{\text{in}} \times C_{\text{out}}$ 权重矩阵 $W$。</li>
+<li><strong>数据并行的通信代价</strong>（Communication Cost of Data Parallelism）：</li>
 </ul>
-</li>
-</ul>
-<h4>方案 B：张量模型并行——输出切分（Partition Output，Slides 10–11）</h4>
-<ul>
-<li><strong>前提假设</strong>：假设前一层采用数据并行（或批次切分），因此开始时每张 GPU 仅持有部分输入（大小为 $\frac{B}{2} \cdot C_{\text{in}}$）。</li>
-<li><strong>前向传播（Slide 10）</strong>：为了使两张 GPU 均获得完整输入 $x \in \mathbb{R}^{C_{\text{in}} \times B}$，需要通过通信汇聚（AllGather）输入分片，总通信量为 $B \cdot C_{\text{in}}$（每卡发送其 $\frac{B}{2} C_{\text{in}}$ 分片给对方）。</li>
-<li><strong>反向传播（Slide 11）</strong>：
-<ul>
-<li>已知来自下一层的输出梯度分片 $\frac{\partial L}{\partial y_1}$ 与 $\frac{\partial L}{\partial y_2}$，两张 GPU 各自在本地直接计算权重分片梯度（无需跨卡同步）：
-\[
-    \frac{\partial L}{\partial W_1} = \frac{\partial L}{\partial y_1} X^T, \qquad \frac{\partial L}{\partial W_2} = \frac{\partial L}{\partial y_2} X^T
-    \]</li>
-<li>对于输入梯度 $\frac{\partial L}{\partial x}$，由于 $x$ 同时输入到了 $W_1$ 与 $W_2$，根据链式法则，完整的输入梯度必须对两张 GPU 产生的局部输入梯度求和：
-\[
-    \frac{\partial L}{\partial x} = \frac{\partial L}{\partial x_1} + \frac{\partial L}{\partial x_2} = W_1^T \frac{\partial L}{\partial y_1} + W_2^T \frac{\partial L}{\partial y_2}
-    \]
-将该输入梯度归约并回传至各卡的局部输入分片（ReduceScatter），通信量为 $B \cdot C_{\text{in}}$。</li>
-</ul>
-</li>
-<li><strong>梯度同步</strong>：$0$（权重 $W_1, W_2$ 互不重叠，无参数梯度同步）。</li>
-</ul>
-<h4>方案 C：张量模型并行——输出归约（Reduce Output，Slide 12）</h4>
-<ul>
-<li><strong>张量分布</strong>：GPU 1 持有 $W_1, x_1$，GPU 2 持有 $W_2, x_2$（按 $C_{\text{in}}$ 切分）。</li>
-<li><strong>前向传播</strong>：GPU 1 计算 $y_1 = W_1 x_1$，GPU 2 计算 $y_2 = W_2 x_2$，随后必须对 $y_1$ 与 $y_2$ 执行 <strong>AllReduce</strong> 以得到完整输出 $y = y_1 + y_2$，通信量为 $2 \cdot B \cdot C_{\text{out}}$。</li>
-<li><strong>反向传播</strong>：由于前向的 AllReduce 使得两张 GPU 在进入反向传播时均已持有完整的输出梯度 $\frac{\partial L}{\partial y}$，两张 GPU 可以完全独立地计算局部输入梯度 $\frac{\partial L}{\partial x_k} = W_k^T \frac{\partial L}{\partial y}$ 与局部权重梯度 $\frac{\partial L}{\partial W_k} = \frac{\partial L}{\partial y} x_k^T$，通信量为 $0$。</li>
-<li><strong>梯度同步</strong>：$0$。</li>
-</ul>
-<h3 id="32-通信复杂度横向对比slide-13">3.2 通信复杂度横向对比（Slide 13）</h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">并行策略</th>
-<th style="text-align:center">前向传播通信量</th>
-<th style="text-align:center">反向传播通信量</th>
-<th style="text-align:center">梯度同步通信量</th>
-<th style="text-align:left">核心通信对象与量级</th>
+<th style="text-align:center">前向传播（Forward Processing）</th>
+<th style="text-align:center">反向传播（Backward Propagation）</th>
+<th style="text-align:center">梯度同步（Gradients Sync）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>数据并行（DP）</strong></td>
 <td style="text-align:center">$0$</td>
 <td style="text-align:center">$0$</td>
 <td style="text-align:center">$2 \cdot C_{\text{out}} \cdot C_{\text{in}}$</td>
-<td style="text-align:left">同步参数梯度：$O(C_{\text{out}} \cdot C_{\text{in}})$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>张量并行（输出切分）</strong></td>
-<td style="text-align:center">$B \cdot C_{\text{in}}$</td>
-<td style="text-align:center">$B \cdot C_{\text{in}}$</td>
-<td style="text-align:center">$0$</td>
-<td style="text-align:left">传输中间激活/梯度：$O(B \cdot C_{\text{in}})$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>张量并行（输出归约）</strong></td>
-<td style="text-align:center">$2 \cdot B \cdot C_{\text{out}}$</td>
-<td style="text-align:center">$0$</td>
-<td style="text-align:center">$0$</td>
-<td style="text-align:left">传输中间激活：$O(B \cdot C_{\text{out}})$</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>核心结论（Slide 13）</strong>：不存在放之四海而皆准的单一并行策略，<strong>最优并行策略同时取决于具体网络层的参数/激活维度（模型结构）以及底层硬件的互连拓扑与带宽特性</strong>。当参数量 $C_{\text{out}} C_{\text{in}}$ 远小于激活量 $B C$ 时，数据并行占优；当参数量远大于激活量时，张量模型并行能够大幅削减通信开销。</p>
-<hr>
-<h2 id="4-实例分析卷积神经网络cnn的混合并行slides-1418">4. 实例分析：卷积神经网络（CNN）的混合并行（Slides 14–18）</h2>
-<p>卷积神经网络（CNN）广泛应用于图像分类（Classification）、图像检索（Retrieval）、目标检测（Detection）、语义分割（Segmentation）、自动驾驶（Self-Driving）与风格迁移合成（Synthesis）等视觉任务（Slide 14）。</p>
-<figure class="book-figure"><img src="../assets/images/23_parallel_deep_learning_model_pipeline_parallel_s14.png" alt="卷积神经网络的典型视觉应用场景：图像分类、检索、目标检测、语义分割、自动驾驶感知与图像风格合成" loading="lazy" /><figcaption>卷积神经网络的典型视觉应用场景：图像分类、检索、目标检测、语义分割、自动驾驶感知与图像风格合成</figcaption></figure>
-<p>卷积运算（Convolution）的核心是将滤波器（Filter）在图像空间维度上滑动并计算局部点积（Slide 15）；一个典型的 CNN 由一系列卷积层交错配合池化（Pooling）、归一化（Normalization）与非线性激活函数构成，末端通常连接若干全连接层（Fully-Connected Layers，[Zeiler &amp; Fergus 2013]，Slide 16）。</p>
-<h3 id="cnn-两类网络层的特征分化与并行策略slides-1718">CNN 两类网络层的特征分化与并行策略（Slides 17–18）</h3>
+<ul>
+<li><strong>代价解析</strong>：前向与反向计算均在各卡本地完成，通信量为 $0$；反向结束后，两张 GPU 需对大小为 $C_{\text{out}} \cdot C_{\text{in}}$ 的参数梯度执行跨卡同步（每张卡各发送一份完整梯度给对方，双向总传输量为 $2 \cdot C_{\text{out}} \cdot C_{\text{in}}$）。</li>
+</ul>
+<h3 id="slide-10-数据并行-vs-张量模型并行输出切分模式的前向通信代价">Slide 10 · 数据并行 vs. 张量模型并行：输出切分模式的前向通信代价</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-10.jpg" alt="Slide 10：输出切分型张量模型并行从部分输入出发的张量分布与通信代价表" loading="lazy" /><figcaption>Slide 10：输出切分型张量模型并行从部分输入出发的张量分布与通信代价表</figcaption></figure>
+<p>考察<strong>张量模型并行——输出切分</strong>（Tensor Model Parallelism: partition output）在 2 张 GPU 上的通信代价：</p>
+<ul>
+<li><strong>前提假设</strong>（页脚注释 <code>*</code>）：假设开始时每张 GPU 仅持有部分输入（Starting with partial Input），例如前一层采用了数据并行（Assume each GPU has part of the input e.g., previous layer uses data parallelism）。图中 $x$ 内部的红色虚线框标识出每张 GPU 初始持有的半份输入（大小为 $\frac{1}{2} B \cdot C_{\text{in}}$）。</li>
+<li><strong>前向传播通信</strong>：由于 GPU 1 执行 $y_1 = x \times W_1$ 和 GPU 2 执行 $y_2 = x \times W_2$ 都需要完整的 $B \times C_{\text{in}}$ 输入矩阵 $x$，两张卡必须在计算前互传各自缺失的另一半输入（AllGather）。每张卡发送 $\frac{1}{2} B \cdot C_{\text{in}}$，两卡合计前向通信量为 $B \cdot C_{\text{in}}$。</li>
+<li><strong>张量模型并行的通信代价</strong>（Communication Cost of Tensor Model Parallelism）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">前向传播（Forward Processing）</th>
+<th style="text-align:center">反向传播（Backward Propagation）</th>
+<th style="text-align:center">梯度同步（Gradients Sync）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">$B \cdot C_{\text{in}}$</td>
+<td style="text-align:center">$B \cdot C_{\text{in}}$</td>
+<td style="text-align:center">$0$</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-11-数据并行-vs-张量模型并行输出切分模式的反向梯度与通信代价">Slide 11 · 数据并行 vs. 张量模型并行：输出切分模式的反向梯度与通信代价</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-11.jpg" alt="Slide 11：输出切分型张量模型并行在反向传播阶段的权重梯度与输入梯度推导" loading="lazy" /><figcaption>Slide 11：输出切分型张量模型并行在反向传播阶段的权重梯度与输入梯度推导</figcaption></figure>
+<p>本页在 Slide 10 的基础上进一步补充了<strong>输出切分模式</strong>在反向传播阶段的梯度计算公式，解释为何其<strong>梯度同步为 $0$</strong> 而<strong>反向传播通信量为 $B \cdot C_{\text{in}}$</strong>：</p>
+<ul>
+<li><strong>权重梯度本地计算（无需梯度同步）</strong>：
+<ul>
+<li>GPU 1 已知来自下一层的输出梯度分片 $\frac{dl}{dy_1}$ 以及本地持有的完整输入 $X$，直接算出局部权重梯度 $\frac{dl}{dw_1}$；GPU 2 同理利用 $\frac{dl}{dy_2}$ 直接算出 $\frac{dl}{dw_2}$。</li>
+<li>幻灯片左上方给出的示意公式为：
+\[\frac{dl}{dw_1} = X \frac{dl}{dly_1}\]
+（注：原式中的 $dly_1$ 为 $dy_1$ 的笔误；严格按 $y_1 = X W_1$ 的矩阵维度书写，应为 $\frac{\partial l}{\partial W_1} = X^T \frac{\partial l}{\partial y_1}$。）</li>
+<li>由于 $W_1$ 与 $W_2$ 分别驻留在 GPU 1 与 GPU 2 上互不重叠，参数梯度<strong>无需跨卡同步</strong>（Gradients Sync = $0$）。</li>
+</ul>
+</li>
+<li><strong>输入梯度跨卡归约（产生 $B \cdot C_{\text{in}}$ 反向通信）</strong>：
+<ul>
+<li>因为完整输入 $x$ 同时参与了 GPU 1 与 GPU 2 的前向计算，根据多元链式法则，完整的输入梯度必须将两张卡各自算出的局部输入梯度相加。幻灯片右侧给出的示意公式为：
+\[\frac{dl}{dx} = \frac{dl}{dlx_1} + \frac{dl}{dlx_2}\]
+（即 $\frac{\partial l}{\partial x} = \frac{\partial l}{\partial y_1} W_1^T + \frac{\partial l}{\partial y_2} W_2^T$。）</li>
+<li>为了让两张 GPU 各自拿到对应前一层部分输入分片（图中红框区域）所需的完整输入梯度，需要执行一次 ReduceScatter 通信：每张卡将另一张卡所负责那半份输入的局部梯度发给对方（每卡发送 $\frac{1}{2} B \cdot C_{\text{in}}$），两卡合计反向传播通信量为 $B \cdot C_{\text{in}}$。</li>
+</ul>
+</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">前向传播（Forward Processing）</th>
+<th style="text-align:center">反向传播（Backward Propagation）</th>
+<th style="text-align:center">梯度同步（Gradients Sync）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">$B \cdot C_{\text{in}}$</td>
+<td style="text-align:center">$B \cdot C_{\text{in}}$</td>
+<td style="text-align:center">$0$</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><em>页脚注释：<code>*Assume each GPU has part of the input e.g., previous layer uses data parallelism</code>（假设每张 GPU 仅持有部分输入，例如前一层使用数据并行）。</em></li>
+</ul>
+<h3 id="slide-12-数据并行-vs-张量模型并行输出归约模式的通信代价">Slide 12 · 数据并行 vs. 张量模型并行：输出归约模式的通信代价</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-12.jpg" alt="Slide 12：输出归约型张量模型并行的 AllReduce 通信示意图与通信代价表" loading="lazy" /><figcaption>Slide 12：输出归约型张量模型并行的 AllReduce 通信示意图与通信代价表</figcaption></figure>
+<p>再来看<strong>张量模型并行——输出归约</strong>（Tensor Model Parallelism: Reduce output，$y = y_1 + y_2$）的通信开销：</p>
+<ul>
+<li><strong>张量分布</strong>：GPU 1 持有左半列输入 $x_1$ 与上半行权重 $W_1$，计算局部输出 $y_1 = x_1 \times W_1$；GPU 2 持有右半列输入 $x_2$ 与下半行权重 $W_2$，计算局部输出 $y_2 = x_2 \times W_2$。</li>
+<li><strong>前向传播通信</strong>：图中左侧红色虚线大框标出了 <code>Allreduce for y1 and y2</code>——必须对 $y_1$ 和 $y_2$（每个大小均为 $B \cdot C_{\text{out}}$）执行一次跨卡 AllReduce 求和才能得到完整输出 $y = y_1 + y_2$，总通信量为 $2 \cdot B \cdot C_{\text{out}}$。</li>
+<li><strong>反向传播与梯度同步</strong>：
+<ul>
+<li>因为前向 AllReduce 之后两张 GPU 在进入反向传播时均已持有完整的输出梯度 $\frac{\partial l}{\partial y}$，每张卡均可完全独立地计算本地输入梯度 $\frac{\partial l}{\partial x_k} = \frac{\partial l}{\partial y} W_k^T$ 与本地权重梯度 $\frac{\partial l}{\partial W_k} = x_k^T \frac{\partial l}{\partial y}$，因此反向传播通信量为 $0$，梯度同步通信量也为 $0$。</li>
+</ul>
+</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">前向传播（Forward Processing）</th>
+<th style="text-align:center">反向传播（Backward Propagation）</th>
+<th style="text-align:center">梯度同步（Gradients Sync）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">$2 \cdot B \cdot C_{\text{out}}$</td>
+<td style="text-align:center">$0$</td>
+<td style="text-align:center">$0$</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-13-数据并行与张量模型并行的通信代价横向总结">Slide 13 · 数据并行与张量模型并行的通信代价横向总结</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-13.jpg" alt="Slide 13：数据并行与两种张量模型并行的通信量级及通信对象总结" loading="lazy" /><figcaption>Slide 13：数据并行与两种张量模型并行的通信量级及通信对象总结</figcaption></figure>
+<p>将前述三种并行策略的通信量级（省略常数因子 2）归纳对比如下：</p>
+<ul>
+<li><strong>数据并行</strong>（Data parallelism）：$C_{\text{out}} \cdot C_{\text{in}} \to$ <strong>同步参数梯度</strong>（Synchronize gradients）。</li>
+<li><strong>张量模型并行（输出切分）</strong>：$B \cdot C_{\text{in}}$</li>
+<li><strong>张量模型并行（输出归约）</strong>：$B \cdot C_{\text{out}}$
+<ul>
+<li>图中右侧蓝色大括号将两种张量模型并行归为一类 $\to$ <strong>传输激活值&lt;/strong&gt;<em>（transfer activations&lt;/em&gt;）。</li>
+</ul>
+</li>
+<li><strong>核心结论</strong>（图中红色加粗强调）：<strong>最优并行策略取决于具体的模型结构与底层硬件机器特性</strong>（The best strategy depends on the model and underlying machine）。当参数量 $C_{\text{out}} \cdot C_{\text{in}}$ 远小于激活量 $B \cdot C$ 时，数据并行通信更少；反之当权重矩阵远大于激活张量时，张量模型并行更具优势。</li>
+<li><em>页脚注释：<code>*intermediate results</code>（激活值即网络层间的中间结果）。</em></li>
+</ul>
+<h2 id="四实例分析卷积神经网络cnn的混合并行slides-1418">四、实例分析：卷积神经网络（CNN）的混合并行（Slides 14–18）</h2>
+<h3 id="slide-14-实例卷积神经网络的典型视觉应用">Slide 14 · 实例：卷积神经网络的典型视觉应用</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-14.jpg" alt="Slide 14：卷积神经网络在六大经典计算机视觉任务中的应用示例" loading="lazy" /><figcaption>Slide 14：卷积神经网络在六大经典计算机视觉任务中的应用示例</figcaption></figure>
+<p>课程以<strong>卷积神经网络</strong>（Convolutional Neural Networks，CNN）作为第一个真实案例来验证上述通信代价理论。本页以六宫格展示了 CNN 在计算机视觉领域的六大代表性任务：</p>
+<ul>
+<li><strong>上排</strong>：
+<ul>
+<li><strong>图像分类</strong>（Classification）：对输入图像输出 Top-5 类别概率条形图（如图中的螨虫、集装箱船、摩托车、豹子、汽车格栅、蘑菇、樱桃与马达加斯加狐猴）。</li>
+<li><strong>图像检索</strong>（Retrieval）：按视觉语义相似度检索同类图像（花朵、大象、军舰、南瓜灯与犬类）。</li>
+<li><strong>目标检测</strong>（Detection）：在图像中精确定位多个物体的边界框并标注类别与置信度（汽车、行人、马、狗、猫、公交车与帆船）。</li>
+</ul>
+</li>
+<li><strong>下排</strong>：
+<ul>
+<li><strong>语义分割</strong>（Segmentation）：对街景图像执行像素级的类别标注（天空、建筑、树木、行人、道路）。</li>
+<li><strong>自动驾驶感知</strong>（Self-Driving）：车载前视视角实时识别道路前方的车辆与行人。</li>
+<li><strong>图像合成与风格迁移</strong>（Synthesis）：将梵高《星月夜》的艺术纹理迁移并合成至现实街景建筑照片上。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-15-卷积运算原理与-sobel-滤波器数值示例">Slide 15 · 卷积运算原理与 Sobel 滤波器数值示例</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-15.jpg" alt="Slide 15：二维卷积运算滑动窗口与 Sobel Gx 滤波器点积计算示例" loading="lazy" /><figcaption>Slide 15：二维卷积运算滑动窗口与 Sobel Gx 滤波器点积计算示例</figcaption></figure>
+<ul>
+<li><strong>核心定义</strong>：将滤波器（卷积核）与输入图像做卷积——在图像的空间维度上滑动滤波器窗口并计算局部点积（Convolve the filter with the image: slide over the image spatially and compute dot products）。</li>
+<li><strong>图示数值详解</strong>：
+<ul>
+<li>左侧为 $8 \times 8$ 输入图像像素网格，左上角绿色 $3 \times 3$ 窗口以红框标出的<strong>源像素</strong>（Source pixel，值为 <code>6</code>）为中心，窗口内 $3 \times 3$ 像素矩阵为 $\begin{bmatrix} 3 & 0 & 1 \\ 2 & 6 & 2 \\ 2 & 4 & 1 \end{bmatrix}$。</li>
+<li>中间为 $3 \times 3$ <strong>卷积滤波器（Sobel Gx 边缘检测核）</strong>：
+\[\begin{bmatrix} -1 & 0 & 1 \\ -2 & 0 & 2 \\ -1 & 0 & 1 \end{bmatrix}\]</li>
+<li>逐元素相乘并求和，得到右侧输出特征图对应位置的<strong>目标像素</strong>（Destination pixel）值为 <code>-3</code>：
+\[(-1 \times 3) + (0 \times 0) + (1 \times 1) + (-2 \times 2) + (0 \times 6) + (2 \times 2) + (-1 \times 2) + (0 \times 4) + (1 \times 1) = -3\]</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-16-卷积神经网络cnn的层次特征结构">Slide 16 · 卷积神经网络（CNN）的层次特征结构</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-16.jpg" alt="Slide 16：CNN 从低层到高层逐级提取特征的结构及 VGG-16 卷积核可视化" loading="lazy" /><figcaption>Slide 16：CNN 从低层到高层逐级提取特征的结构及 VGG-16 卷积核可视化</figcaption></figure>
+<ul>
+<li><strong>网络结构定义</strong>：CNN 由一系列<strong>卷积层</strong>串联构成，并在其间穿插<strong>池化层</strong>（pooling）、<strong>归一化层</strong>（normalization）以及<strong>非线性激活函数</strong>（activation functions）。</li>
+<li><strong>图示解析</strong>（自左向右的特征抽象流水线）：
+<ol>
+<li>输入原始犬类照片 $\to$ <strong>低层特征</strong>（Low-level features，对应下方 <code>VGG-16 Conv1_1</code> 的 $8 \times 8$ 可视化网格，主要响应边缘、线条与基础色块）；</li>
+<li>$\to$ <strong>中层特征</strong>（Mid-level features，对应 <code>VGG-16 Conv3_2</code>，开始捕捉重复纹理、斑点与几何图案）；</li>
+<li>$\to$ <strong>高层特征</strong>（High-level features，对应 <code>VGG-16 Conv5_3</code>，提取出语义丰富的局部物体结构）；</li>
+<li>$\to$ <strong>线性可分分类器</strong>（Linearly separable classifier，即网络末端的全连接层），完成最终分类判别。</li>
+</ol>
+</li>
+<li><em>文献来源：<code>[Zeiler and Fergus 2013]</code>。</em></li>
+</ul>
+<h3 id="slide-17-并行化卷积神经网络卷积层与全连接层的特征分化">Slide 17 · 并行化卷积神经网络：卷积层与全连接层的特征分化</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-17.jpg" alt="Slide 17：CNN 卷积层与全连接层在计算量、参数量、激活规模上的鲜明对比及对应并行策略" loading="lazy" /><figcaption>Slide 17：CNN 卷积层与全连接层在计算量、参数量、激活规模上的鲜明对比及对应并行策略</figcaption></figure>
+<p>分析经典 CNN（如 AlexNet、VGG）的计算与存储画像，会发现两类网络层呈现截然相反的资源特征：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -224,120 +373,145 @@ w_i := w_i - \gamma \nabla L(w_i) = w_i - \frac{\gamma}{n} \sum_{j=1}^{n} \nabla
 <th style="text-align:center">计算量占比</th>
 <th style="text-align:center">参数量占比</th>
 <th style="text-align:center">中间激活张量规模</th>
-<th style="text-align:left">最优并行策略</th>
+<th style="text-align:center">对应最优并行策略（右侧标注）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>卷积层（Convolutional Layers）</strong></td>
-<td style="text-align:center"><strong>90%–95%</strong></td>
-<td style="text-align:center"><strong>~5%</strong></td>
-<td style="text-align:center"><strong>极大</strong>（高分辨率多通道特征图）</td>
-<td style="text-align:left"><strong>数据并行（Data Parallelism）</strong></td>
+<td style="text-align:left"><strong>卷积层</strong>（Convolutional layers）</td>
+<td style="text-align:center">90%–95%</td>
+<td style="text-align:center">~5%</td>
+<td style="text-align:center">非常庞大（Very large intermediate activations）</td>
+<td style="text-align:center"><strong>数据并行</strong>（Data parallelism）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>全连接层（Fully-Connected Layers）</strong></td>
-<td style="text-align:center"><strong>5%–10%</strong></td>
-<td style="text-align:center"><strong>~95%</strong></td>
-<td style="text-align:center"><strong>极小</strong>（紧凑特征向量）</td>
-<td style="text-align:left"><strong>张量模型并行（Tensor Model Parallelism）</strong></td>
+<td style="text-align:left"><strong>全连接层</strong>（Fully-connected layers）</td>
+<td style="text-align:center">5%–10%</td>
+<td style="text-align:center">~95%</td>
+<td style="text-align:center">较小（Small intermediate activations）</td>
+<td style="text-align:center"><strong>张量模型并行</strong>（Tensor model parallelism）</td>
 </tr>
 </tbody>
 </table></div>
-<p>基于第 3 节的通信量模型，CNN 的最优混合并行方案一目了然（Slide 18，即经典“One Weird Trick”混合并行思想）：</p>
 <ul>
-<li><strong>对卷积层采用数据并行</strong>：由于卷积核参数极少（仅占 5%）而特征图激活极大，数据并行仅需同步体量极小的权重梯度，同时把 90%–95% 的计算高效地分布到所有 GPU 上。</li>
-<li><strong>对全连接层采用张量模型并行</strong>：全连接层集中了约 95% 的参数量（若用数据并行将产生巨大的梯度 AllReduce 通信），而其中间激活向量体积很小，采用张量模型并行传输激活的通信代价远低于同步全连接层权重梯度。</li>
+<li><strong>课堂讨论问题</strong>（底部红色加粗）：<strong>讨论：应当如何并行化卷积神经网络？</strong>（Discussion: how to parallelize CNNs?）</li>
+<li>结合 Slide 13 的通信量对比公式即可得出直接答案：卷积层参数极少而激活极大，用数据并行同步极小的梯度最划算；全连接层参数极其庞大而激活很小，改用张量模型并行传输紧凑激活可大幅降低通信开销。</li>
 </ul>
-<hr>
-<h2 id="5-流水线模型并行pipeline-model-parallelismslides-1925">5. 流水线模型并行（Pipeline Model Parallelism，Slides 19–25）</h2>
-<p>总结深度神经网络训练的并行维度（Slide 19），可分为四大类：</p>
+<h3 id="slide-18-并行化卷积神经网络数据并行与张量模型并行混合方案">Slide 18 · 并行化卷积神经网络：数据并行与张量模型并行混合方案</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-18.jpg" alt="Slide 18：CNN 混合并行架构图——卷积层采用数据并行，全连接层采用张量模型并行" loading="lazy" /><figcaption>Slide 18：CNN 混合并行架构图——卷积层采用数据并行，全连接层采用张量模型并行</figcaption></figure>
+<p>本页给出了经典的 CNN 混合并行方案（源自 Alex Krizhevsky 2014 年论文 <em>One Weird Trick for Parallelizing Convolutional Neural Networks</em>）：</p>
+<ul>
+<li><strong>对卷积层采用数据并行</strong>（Data parallelism for convolutional layers）</li>
+<li><strong>对全连接层采用张量模型并行</strong>（Tensor model parallelism for fully-connected layers）</li>
+<li><strong>架构图详解</strong>：
+<ul>
+<li><strong>下半部分——卷积层区域</strong>（Convolutional，覆盖 <code>Worker 1</code> $\dots$ <code>Worker K</code>）：<strong>数据并行</strong>——每个工作节点在不同的数据批次上训练完全相同的卷积层（each worker trains the same convolutional layers on a different data batch）。</li>
+<li><strong>上半部分——全连接层区域</strong>（Fully-connected）：<strong>模型并行</strong>——所有工作节点在同一批次上协同训练被切分的全连接层权重；工作节点在网络带宽允许的频率下尽可能频繁地交换中间激活（all workers train on same batch; workers communicate as frequently as network allows），图中交叉连线直观展现了全连接层跨节点的激活通信路径。</li>
+</ul>
+</li>
+</ul>
+<h2 id="五流水线模型并行与三大并行范式总结slides-1925">五、流水线模型并行与三大并行范式总结（Slides 19–25）</h2>
+<h3 id="slide-19-如何并行化深度神经网络训练四大范式总览">Slide 19 · 如何并行化深度神经网络训练？四大范式总览</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-19.jpg" alt="Slide 19：深度神经网络训练并行化的四大范式列表，高亮引出流水线模型并行" loading="lazy" /><figcaption>Slide 19：深度神经网络训练并行化的四大范式列表，高亮引出流水线模型并行</figcaption></figure>
+<p>回到本讲的核心主线：<strong>如何并行化深度神经网络（DNN）训练？</strong>（How to parallelize DNN Training?）目前已涵盖并即将展开的四大核心范式包括：</p>
 <ol>
-<li><strong>数据并行（Data Parallelism）</strong></li>
-<li><strong>广义模型并行（Model Parallelism）</strong></li>
-<li><strong>张量模型并行（Tensor Model Parallelism，层内切分）</strong></li>
-<li><strong>流水线模型并行（Pipeline Model Parallelism，层间流水）</strong></li>
+<li><strong>数据并行</strong>（Data parallelism）</li>
+<li><strong>模型并行</strong>（Model parallelism）</li>
+<li><strong>张量模型并行</strong>（Tensor model parallelism）</li>
+<li><strong>流水线模型并行</strong>（Pipeline model parallelism）——图中以橙色加粗高亮，作为本节重点展开。</li>
 </ol>
-<h3 id="51-朴素模型并行的资源利用率危机slide-20">5.1 朴素模型并行的资源利用率危机（Slide 20）</h3>
-<p>若仅将深度网络的连续层（如 $\text{op}_1, \text{op}_2, \text{op}_3, \text{op}_4$）顺序切分到 4 个工作节点（Worker 1–4）上执行朴素模型并行：</p>
+<h3 id="slide-20-朴素模型并行的核心缺陷设备利用率低下">Slide 20 · 朴素模型并行的核心缺陷：设备利用率低下</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-20.jpg" alt="Slide 20：4 个 Worker 顺序执行朴素模型并行的时间线图，展示严重的设备空闲问题" loading="lazy" /><figcaption>Slide 20：4 个 Worker 顺序执行朴素模型并行的时间线图，展示严重的设备空闲问题</figcaption></figure>
+<p>在引入流水线并行之前，先审视朴素层间模型并行所面临的严重性能缺陷：</p>
 <ul>
-<li>前向传播时，Worker 1 执行 $\text{op}_1$ 后将激活传给 Worker 2，再依次流向 Worker 3、Worker 4 计算损失（loss）；</li>
-<li>反向传播时，梯度从 Worker 4 依次回传至 Worker 3、Worker 2、Worker 1。</li>
-</ul>
-<p>在任意时刻，<strong>4 张 GPU 中仅有 1 张处于工作状态，其余 3 张完全空转</strong>。这种严重的<strong>计算资源利用率不足（Under-utilization of compute resources）</strong>导致整体训练吞吐量极低。</p>
-<h3 id="52-微批次流水线并行与-gpipe-调度slide-21">5.2 微批次流水线并行与 GPipe 调度（Slide 21）</h3>
-<p>为了消除朴素模型并行中的大量空闲时段，<strong>流水线模型并行（Pipeline Model Parallelism）</strong>引入了微批次机制：</p>
+<li><strong>计算资源利用率不足</strong>（Under-utilization of compute resources）</li>
+<li><strong>由于资源利用率低导致整体训练吞吐量低下</strong>（Low overall throughput due to resource utilization）</li>
+<li><strong>图示解析</strong>：
 <ul>
-<li><strong>小批次（Mini-batch）</strong>：单次参数更新迭代中所处理的全部训练样本数。</li>
-<li><strong>微批次切分（Micro-batching）</strong>：将一个 Mini-batch 进一步划分为 $m$ 个更小的<strong>微批次（Micro-batches）</strong>。</li>
-<li><strong>流水线重叠执行</strong>：以微批次为调度单位，跨阶段流水化重叠执行前向传播与反向传播计算。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/23_parallel_deep_learning_model_pipeline_parallel_s21.png" alt="朴素模型并行与 GPipe 流水线模型并行执行时间线对比：将 Mini-batch 划分为 4 个微批次后，4 个 Worker 能够高度重叠地执行前向与反向计算，显著压缩空闲气泡（斜线区域），并在每次流水线冲刷（Pipeline Flush）边界累加梯度并统一更新权重" loading="lazy" /><figcaption>朴素模型并行与 GPipe 流水线模型并行执行时间线对比：将 Mini-batch 划分为 4 个微批次后，4 个 Worker 能够高度重叠地执行前向与反向计算，显著压缩空闲气泡（斜线区域），并在每次流水线冲刷（Pipeline Flush）边界累加梯度并统一更新权重</figcaption></figure>
-<p>如图（Slide 21）所示，在经典的 <strong>GPipe</strong>（<em>Efficient Training of Giant Neural Networks using Pipeline Parallelism</em>）调度模式下：</p>
+<li><strong>左侧计算图</strong>：网络被顺序划分为 4 个算子阶段 <code>op1</code>、<code>op2</code>、<code>op3</code>、<code>op4</code>，分别部署在 <code>Worker 1</code> 至 <code>Worker 4</code>。蓝色块代表前向传播（自上而下依次传递至底部的 <code>loss</code> 损失计算），绿色块代表反向传播（自下而上依次回传梯度），水平箭头表示各 Worker 本地保存前向激活供反向阶段复用。</li>
+<li><strong>右侧执行时间线</strong>（横轴为 <code>Time</code>，图例：蓝色为 <code>Forward Pass</code> 前向传播，绿色为 <code>Backward Pass</code> 反向传播，斜线填充为 <code>Idle</code> 空闲等待）：
 <ul>
-<li>同一 Mini-batch 内的所有微批次均严格使用上一次流水线冲刷（Last Flush）后的同一份权重版本（保证与单卡大 Batch 同步 SGD 数学完全等价）；</li>
-<li>当所有 $m$ 个微批次完成前向传播后，依次启动反向传播；</li>
-<li>在流水线末端执行 <strong>Pipeline Flush（流水线冲刷）</strong>，将所有微批次的梯度累加并同步更新各阶段权重，随后再开启下一个 Mini-batch。</li>
+<li>处理第 <code>1</code> 个批次时，前向阶段每张卡各占 1 个时间片（<code>Worker 1</code> $\to$ <code>Worker 2</code> $\to$ <code>Worker 3</code> $\to$ <code>Worker 4</code>），反向阶段每张卡各占 2 个时间片（<code>Worker 4</code> $\to$ <code>Worker 3</code> $\to$ <code>Worker 2</code> $\to$ <code>Worker 1</code>）；直到第 <code>1</code> 个批次完全结束，第 <code>2</code> 个批次才能在 <code>Worker 1</code> 上启动。</li>
+<li>由此可见，在任意时刻 4 个 Worker 中仅有 <strong>1 个</strong>在工作，其余 <strong>3 个</strong>完全处于斜线标示的空闲状态，硬件利用率仅有 25%（推广至 $p$ 卡仅为 $1 / p$）。</li>
 </ul>
-<h3 id="53-设备利用率与气泡率量化分析slides-2223">5.3 设备利用率与气泡率量化分析（Slides 22–23）</h3>
-<p>设：</p>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-21-流水线模型并行pipeline-model-parallelism与微批次调度">Slide 21 · 流水线模型并行（Pipeline Model Parallelism）与微批次调度</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-21.jpg" alt="Slide 21：朴素模型并行与微批次流水线模型并行时间线对比图" loading="lazy" /><figcaption>Slide 21：朴素模型并行与微批次流水线模型并行时间线对比图</figcaption></figure>
+<p>为了填补朴素模型并行中巨大的空闲间隙，<strong>流水线模型并行</strong>（Pipeline Model Parallelism）引入了微批次流水线调度思想：</p>
 <ul>
-<li>$m$：一个 Mini-batch 划分出的微批次数量（$m = \frac{\text{minibatch}}{\text{microbatch}}$）；</li>
-<li>$p$：流水线阶段数（即参与流水线并行的设备数）；</li>
-<li>$t_f$ 与 $t_b$：单个阶段处理一个微批次的前向传播时间与反向传播时间（假设各阶段负载均衡，时间相等）。</li>
-</ul>
-<p>在 GPipe 调度中，对于任意单个阶段：</p>
+<li><strong>小批次（Mini-batch）</strong>：单次参数更新迭代中所处理的训练样本总数（the number of samples processed in each iteration）。</li>
+<li><strong>微批次切分</strong>：将一个 Mini-batch 进一步划分为多个更小的<strong>微批次</strong>（Divide a mini-batch into multiple <strong>micro-batches</strong>）。</li>
+<li><strong>流水线重叠计算</strong>：跨越多个微批次，以流水线方式重叠执行前向与反向传播计算（Pipeline the forward and backward computations across micro-batches）。</li>
+<li><strong>右侧上下时间线对比</strong>：
 <ul>
-<li>有效前向计算时间为 $m \cdot t_f$，有效反向计算时间为 $m \cdot t_b$，总有效计算时间为 $m(t_f + t_b)$；</li>
-<li>由于流水线排空与填充（前向启动等待 $p - 1$ 个阶段，反向回传等待 $p - 1$ 个阶段），每个阶段承受的<strong>总气泡空闲时间（Bubble Time）</strong>为 $(p - 1)(t_f + t_b)$。</li>
+<li><strong>上方（Model Parallelism）</strong>：未切分微批次时的朴素模型并行，大量斜线区域代表 <code>Idle</code> 空闲时间。</li>
+<li><strong>下方（Pipeline Model Parallelism）</strong>：将第 1 个 Mini-batch 划分为 <code>1</code>、<code>2</code>、<code>3</code>、<code>4</code> 共 4 个微批次依次注入流水线。
+<ul>
+<li>顶部弧线标注：<strong>所有输入微批次均使用上一次冲刷后的同一版本权重</strong>（All inputs use weights from last flush），从而确保同步随机梯度下降的数学等价性；</li>
+<li>末端竖线标注：<strong>流水线冲刷：累加梯度</strong>（Pipeline flush: add gradients），待微批次 <code>1–4</code> 的反向传播全部回传至 <code>Worker 1</code> 并汇总更新权重后，才启动下一 Mini-batch 的微批次 <code>5</code>、<code>6</code>；</li>
+<li>通过微批次级流水线重叠，4 个 Worker 在前向与反向阶段均能并发忙碌，斜线空闲气泡被大幅压缩。</li>
 </ul>
-<p>课程幻灯片（Slides 22–23）给出的气泡开销比（Bubble Overhead Ratio，气泡时间与有效计算时间之比）为：</p>
-<p>\[
-\text{BubbleFraction}_{\text{slide}} = \frac{(p - 1)(t_f + t_b)}{m \cdot t_f + m \cdot t_b} = \frac{p - 1}{m}
-\]</p>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-22-流水线模型并行设备利用率与气泡率公式推导gpipe">Slide 22 · 流水线模型并行：设备利用率与气泡率公式推导（GPipe）</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-22.jpg" alt="Slide 22：GPipe 流水线调度中 4 设备 8 微批次的时间线划分与气泡率公式推导" loading="lazy" /><figcaption>Slide 22：GPipe 流水线调度中 4 设备 8 微批次的时间线划分与气泡率公式推导</figcaption></figure>
+<p>本页基于 Google 的经典工作 <strong>GPipe</strong>，对流水线模型并行的设备利用率与气泡开销进行严格的量化建模：</p>
+<ul>
+<li><strong>符号定义</strong>：
+<ul>
+<li>$m$：一个 Mini-batch 中划分出的微批次数量（micro-batches in a mini-batch，图示中第 1 个 Mini-batch 包含微批次 <code>1</code>–<code>8</code>，第 2 个 Mini-batch 包含 <code>9</code>–<code>16</code>，即 $m = 8$）；</li>
+<li>$p$：流水线阶段数（number of pipeline stages，图示中左侧大括号括出 <code>Device 1</code> 至 <code>Device 4</code>，即 $p = 4$）；</li>
+<li>$t_f / t_b$：所有阶段处理单个微批次的前向传播时间 / 反向传播时间（All stages take $t_f / t_b$ to process a forward (backward) micro-batch）。</li>
+</ul>
+</li>
+<li><strong>时间线三段划分</strong>（以 <code>Device 1</code> 在一个 <code>Pipeline flush</code> 周期内的工作时间为基准，上方三组大括号标注）：
+<ol>
+<li>有效前向计算耗时：$m \cdot t_f$（连续处理 $m$ 个蓝色前向微批次）；</li>
+<li>空闲气泡耗时（灰色 <code>Devices idle</code> 区域）：$(p - 1) \cdot (t_f + t_b)$（等待后续 $p - 1$ 个阶段完成前向以及回传反向梯度）；</li>
+<li>有效反向计算耗时：$m \cdot t_b$（连续处理 $m$ 个绿色反向微批次）。</li>
+</ol>
+</li>
+<li><strong>幻灯片给出的气泡率公式</strong>：</li>
+</ul>
+<p>\[\text{BubbleFraction} = \frac{(p - 1) \cdot (t_f + t_b)}{m \cdot t_f + m \cdot t_b} = \frac{p - 1}{m}\]</p>
 <blockquote>
-<p><strong>注（工程定义区分）</strong>：若以<strong>总迭代时间</strong> $(m + p - 1)(t_f + t_b)$ 为分母，则精确的<strong>总时间气泡占比</strong>为 $\frac{p - 1}{m + p - 1}$，对应的<strong>设备有效利用率</strong>为 $\frac{m}{m + p - 1}$。当微批次数量远大于流水线深度（$m \gg p$）时，两者均近似趋近于 $\frac{p - 1}{m}$。</p>
+<p><strong>严谨注记</strong>：幻灯片此处将气泡率定义为“气泡时间与有效计算时间之比” $\frac{p - 1}{m}$；若以整个迭代周期总时间 $(m + p - 1)(t_f + t_b)$ 为分母，则精确的气泡时间占比为 $\frac{p - 1}{m + p - 1}$，对应的设备有效利用率为 $\frac{m}{m + p - 1}$。当 $m \gg p$ 时，两者渐近一致。</p>
 </blockquote>
-<h4>提升流水线并行效率的途径与约束（Slide 23）</h4>
-<p>要压低气泡率 $\frac{p - 1}{m}$，只有两个数学杠杆，但均伴随严苛的系统与算法折衷：</p>
-<ol>
-<li><strong>增大微批次数量 $m = \frac{\text{minibatch}}{\text{microbatch}}$</strong>：
 <ul>
-<li><strong>方法 1：增大 Mini-batch 尺寸</strong> $\to$ <strong>代价</strong>：过大的 Mini-batch 可能导致模型泛化精度下降或收敛变慢（Large-batch training generalization gap）。</li>
-<li><strong>方法 2：减小 Micro-batch 尺寸</strong> $\to$ <strong>代价</strong>：过小的 Micro-batch 会导致单次矩阵乘法算术强度过低，无法打满 GPU SM 算力，降低单卡硬件利用率。</li>
+<li><em>参考文献：<code>GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism</code>。</em></li>
+</ul>
+<h3 id="slide-23-提升流水线并行效率的手段与权衡约束">Slide 23 · 提升流水线并行效率的手段与权衡约束</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-23.jpg" alt="Slide 23：通过增大微批次数 m 或减小流水线深度 p 降低气泡率及其各自副作用" loading="lazy" /><figcaption>Slide 23：通过增大微批次数 m 或减小流水线深度 p 降低气泡率及其各自副作用</figcaption></figure>
+<p>根据公式 $\text{BubbleFraction} = \frac{p - 1}{m}$，提升流水线并行效率本质上只有两个调节旋钮，但二者均伴随显著的算法或硬件制约：</p>
+<ul>
+<li><strong>调节变量 $m$：单个 Mini-batch 中的微批次数量</strong>，满足关系式：
+\[m = \frac{\text{minibatch}}{\text{microbatch}}\]
+<ul>
+<li><strong>优化手段</strong>：增大 Mini-batch 尺寸，或减小 Micro-batch 尺寸（Increase mini-batch size or reduce micro-batch size）。</li>
+<li><strong>注意事项（Caveat）</strong>：过大的 Mini-batch 尺寸可能导致模型收敛精度下降（large mini-batch sizes can lead to accuracy loss）；过小的 Micro-batch 尺寸则会导致单次算子计算规模不足，降低单卡 GPU 算力利用率（small micro-batch sizes reduce GPU utilization）。</li>
 </ul>
 </li>
-<li><strong>减小流水线阶段数 $p$</strong>：
+<li><strong>调节变量 $p$：流水线阶段数</strong>（number of pipeline stages）
 <ul>
-<li><strong>方法</strong>：降低流水线深度 $\to$ <strong>代价</strong>：每个阶段需承载的模型层数与参数量随之增加，可能重新触及单卡显存容量上限。</li>
+<li><strong>优化手段</strong>：减小流水线深度（Decrease pipeline depth）。</li>
+<li><strong>注意事项（Caveat）</strong>：这会直接增大每个阶段所承载的模型规模（increase stage size），进而可能再次逼近或超出单卡显存容量上限。</li>
 </ul>
 </li>
-</ol>
-<h3 id="54-课程延伸pipedream-1f1b-调度权重暂存与激活重计算">5.4 课程延伸：PipeDream 1F1B 调度、权重暂存与激活重计算</h3>
-<p>为完整应对工业级大模型流水线训练中的显存与气泡瓶颈，除课件核心的 GPipe 外，现代分布式训练系统还广泛采用以下三项关键技术：</p>
-<ol>
-<li><strong>1F1B（One-Forward-One-Backward）交错调度（PipeDream / PipeDream-Flush）</strong>：
-<ul>
-<li><strong>GPipe 的显存痛点</strong>：在 GPipe 中，所有 $m$ 个微批次的前向传播全部完成后才开始第一个微批次的反向传播，导致第 0 阶段必须同时在显存中缓存全部 $m$ 个微批次的中间激活值，激活显存随 $m$ 线性增长（$O(m)$）。</li>
-<li><strong>同步 1F1B（PipeDream-Flush）</strong>：一旦流水线填满（Warmup 阶段结束后），每个阶段立即进入稳态循环——<strong>每完成 1 个微批次的前向计算，紧接着执行 1 个已完成前向的旧微批次的反向计算</strong>，并立刻释放该旧微批次的激活显存。同步 1F1B 在保持与 GPipe 相同的气泡率（$\frac{p-1}{m+p-1}$）及严格同步 SGD 语义的前提下，将峰值在途微批次数量由 $m$ 骤降至 $p$，使峰值激活显存从 $O(m)$ 降至 $O(p)$。</li>
 </ul>
-</li>
-<li><strong>异步 PipeDream 的权重暂存（Weight Stashing）与版本陈旧性（Stale-Versioning）</strong>：
+<blockquote>
+<p><strong>工程延伸注记</strong>：在 GPipe 调度中，第一阶段需在显存中同时暂存全部 $m$ 个微批次的激活值（激活显存为 $O(m)$）。为解决这一问题，后续系统（如 PipeDream-Flush / Megatron-LM）广泛引入了 <strong>1F1B 交错调度</strong>（将峰值在途激活显存降至 $O(p)$）以及<strong>激活重计算</strong>（Activation Recomputation / Gradient Checkpointing，以约 33% 额外前向计算换取显存大幅压缩）。</p>
+</blockquote>
 <ul>
-<li>原始异步 <strong>PipeDream</strong> 彻底取消了流水线冲刷（Flush），使各阶段持续运行在 1F1B 稳态，几乎消除了所有流水线气泡。</li>
-<li><strong>版本一致性问题</strong>：在无冲刷模式下，微批次 $k$ 前向经过阶段 $s$ 时使用的是权重版本 $w^{(t)}$，但在其反向梯度回到阶段 $s$ 之前，阶段 $s$ 可能已根据更早微批次的梯度更新为 $w^{(t + \Delta)}$。若直接用新权重计算反向传播，将破坏链式法则的数学正确性导致训练发散。</li>
-<li><strong>权重暂存（Weight Stashing）</strong>：每个阶段 $s$ 必须为当前在途的每一个微批次暂存其前向传播时所使用的权重版本副本（阶段 $s$ 需暂存 $p - s$ 份权重），并在反向传播时严格读取对应版本。即便如此，参数更新仍存在<strong>版本陈旧性（Stale Gradients / Weight Staleness）</strong>——微批次梯度是基于数步之前的旧权重算出的，因此在大语言模型预训练中，工程界通常更偏好带周期性冲刷的<strong>同步 1F1B</strong> 或 <strong>Interleaved 1F1B</strong>。</li>
+<li><em>参考文献：<code>GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism</code>。</em></li>
 </ul>
-</li>
-<li><strong>激活重计算（Activation Recomputation / Gradient Checkpointing）</strong>：
-<ul>
-<li>无论是 GPipe 还是 1F1B，即使微批次数受控，深层网络的中间激活张量依然占据海量显存。</li>
-<li>激活重计算在前向传播时仅保留各层（或每个 Transformer Block 边界）的输入检查点（Checkpoint），丢弃层内中间激活；当反向传播回退到该层时，基于检查点<strong>重新执行一次前向计算</strong>恢复所需激活。该策略以约 <strong>33% 的额外前向计算开销</strong>（总计算量从 $3\times$ 增至 $4\times$ 前向计算）为代价，将激活显存从线性于层数 $O(L)$ 压缩至亚线性甚至 $O(\sqrt{L})$，是 GPipe 与 Megatron-LM 能够训练超深模型的关键配套技术。</li>
-</ul>
-</li>
-</ol>
-<h3 id="55-三大并行范式综合对比slides-2425">5.5 三大并行范式综合对比（Slides 24–25）</h3>
-<figure class="book-figure"><img src="../assets/images/23_parallel_deep_learning_model_pipeline_parallel_s25.png" alt="数据并行、模型并行与流水线并行的优缺点总结：超大规模模型训练必须联合使用数据并行、模型并行、流水线并行及其他并行优化技术" loading="lazy" /><figcaption>数据并行、模型并行与流水线并行的优缺点总结：超大规模模型训练必须联合使用数据并行、模型并行、流水线并行及其他并行优化技术</figcaption></figure>
+<h3 id="slide-24-总结数据并行模型并行与流水线并行的优缺点对比">Slide 24 · 总结：数据并行、模型并行与流水线并行的优缺点对比</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-24.jpg" alt="Slide 24：数据并行、模型并行与流水线并行的原理缩略图及优缺点对比汇总表" loading="lazy" /><figcaption>Slide 24：数据并行、模型并行与流水线并行的原理缩略图及优缺点对比汇总表</figcaption></figure>
+<p>本页顶部并列回顾了三种并行范式的核心示意图（左：数据并行多卡复制与梯度聚合；中：模型并行子图切分与中间结果传递；右：GPipe 流水线并行中的 $F_{i,j}$、Bubble、$B_{i,j}$ 与末尾 Update 冲刷），并在下方通过表格全面对比了三者的优势（Pros）与局限（Cons）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -350,100 +524,233 @@ w_i := w_i - \gamma \nabla L(w_i) = w_i - \frac{\gamma}{n} \sum_{j=1}^{n} \nabla
 <tbody>
 <tr>
 <td style="text-align:left"><strong>优势（Pros）</strong></td>
-<td style="text-align:left">1. 极易大规模并行扩展（Massively parallelizable）<br>2. 前向与反向传播过程中无需跨卡通信</td>
-<td style="text-align:left">1. 支持训练超出单卡显存的超大模型<br>2. 对参数量巨大的网络层尤为高效</td>
-<td style="text-align:left">1. 天然契合大 Batch 训练<br>2. 对网络层数极深的模型（Deep Models）非常高效</td>
+<td style="text-align:left">$\checkmark$ 具备大规模并行扩展能力（Massively parallelizable）<br>$\checkmark$ 前向与反向传播过程中无需通信（Require no communication during forward/backward）</td>
+<td style="text-align:left">$\checkmark$ 支持训练超大型模型（Support training large models）<br>$\checkmark$ 对参数量庞大的模型十分高效（Efficient for models with large numbers of parameters）</td>
+<td style="text-align:left">$\checkmark$ 支持大批量训练（Support large-batch training）<br>$\checkmark$ 对深度极深的模型非常高效（Efficient for deep models）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>劣势（Cons）</strong></td>
-<td style="text-align:left">1. 无法处理单卡放不下的大模型<br>2. 面对超大参数量模型时梯度同步扩展性差</td>
-<td style="text-align:left">1. 可并行度受限，难以单独扩展到海量 GPU<br>2. 前向与反向传播均需传输中间结果</td>
-<td style="text-align:left">1. 存在前向与反向流水线气泡，限制硬件利用率</td>
+<td style="text-align:left"><strong>局限（Cons）</strong></td>
+<td style="text-align:left">$\diamond$ 无法处理单张 GPU 显存装不下的模型（Do not work for models that cannot fit on a GPU）<br>$\diamond$ 面对超大参数量模型时梯度同步难以扩展（Do not scale for models with large numbers of parameters）</td>
+<td style="text-align:left">$\diamond$ 可并行度受限，难以单独扩展到大量 GPU（Limited parallelizability; cannot scale to large numbers of GPUs）<br>$\diamond$ 前向与反向传播中均需传输中间结果（Need to transfer intermediate results in forward/backward）</td>
+<td style="text-align:left">$\diamond$ 硬件利用率受限：前向与反向传播之间存在流水线气泡（Limited utilization: bubbles in forward/backward）</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>核心总结（Slide 25）</strong>：<strong>训练超大规模模型必须综合运用数据并行、模型并行、流水线并行以及其他并行优化技术。</strong></p>
-<hr>
-<h2 id="6-3d-混合并行与-transformer-大模型并行实践slides-2634">6. 3D 混合并行与 Transformer 大模型并行实践（Slides 26–34）</h2>
-<h3 id="61-deepspeed-中的-3d-并行架构slide-26">6.1 DeepSpeed 中的 3D 并行架构（Slide 26）</h3>
-<p>微软研究院在 <strong>DeepSpeed</strong> 系统中提出了著名的 <strong>3D 并行（3D Parallelism）</strong>框架，将三种正交并行维度有机组合，以支撑数千亿至万亿参数模型的训练：</p>
+<h3 id="slide-25-总结训练超大规模模型必须融合多种并行技术">Slide 25 · 总结：训练超大规模模型必须融合多种并行技术</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-25.jpg" alt="Slide 25：覆盖在对比表之上的核心结论横幅——训练大模型必须组合数据、模型与流水线并行" loading="lazy" /><figcaption>Slide 25：覆盖在对比表之上的核心结论横幅——训练大模型必须组合数据、模型与流水线并行</figcaption></figure>
+<p>本页为 Slide 24 的动画推进页，在保留完整优缺点对比表的基础上，以醒目的橙色大字在页面中央叠加呈现了本讲承上启下的核心论断：</p>
+<blockquote>
+<p><strong>训练大型模型需要综合结合数据并行、模型并行、流水线并行以及其他并行化技术。</strong>
+（Training large models requires combining data/model/pipeline and other parallelization techniques）</p>
+</blockquote>
+<p>正是因为没有任何一种单一维度能够同时兼顾“超大参数显存切分”“超深层数划分”“高通信效率”与“千卡级横向吞吐扩展”，工业界的大模型训练系统必然走向多维混合并行架构。</p>
+<h2 id="六3d-混合并行与-transformer-大模型并行实践slides-2634">六、3D 混合并行与 Transformer 大模型并行实践（Slides 26–34）</h2>
+<h3 id="slide-26-实例deepspeed-中的-3d-并行与万亿参数扩展">Slide 26 · 实例：DeepSpeed 中的 3D 并行与万亿参数扩展</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-26.jpg" alt="Slide 26：微软 DeepSpeed 3D 并行架构拓扑图与 800 卡万亿参数线性扩展曲线" loading="lazy" /><figcaption>Slide 26：微软 DeepSpeed 3D 并行架构拓扑图与 800 卡万亿参数线性扩展曲线</figcaption></figure>
+<p>微软研究院在 <strong>DeepSpeed</strong> 中系统性地落地了 <strong>3D 并行</strong>（3D parallelism），将三种正交并行维度嵌套组合：</p>
 <ul>
-<li><strong>张量模型并行（Tensor Model Parallelism）</strong>：在单机节点内部高速互连的 GPU 之间切分单层算子；</li>
-<li><strong>流水线模型并行（Pipeline Model Parallelism）</strong>：沿网络深度将层切分到不同阶段（通常跨节点或跨组），通过微批次流水化传输激活；</li>
-<li><strong>数据并行（Data Parallelism）</strong>：在集群最外层复制完整的“模型+流水线”并行组，提升全局训练批次与集群吞吐量。</li>
-</ul>
-<h3 id="62-transformer-架构回顾slides-2728">6.2 Transformer 架构回顾（Slides 27–28）</h3>
-<p><strong>Transformer</strong>（Vaswani 等人，<em>Attention Is All You Need</em>）是基于注意力机制（Attention Mechanism）构建的序列建模架构，包含编码器（Encoder）与解码器（Decoder）两大部分（Slide 27）。聚焦于<strong>单个 Transformer 层（A Single Transformer Layer）</strong>（Slide 28），其计算主体由两大核心子模块串联而成：</p>
+<li><strong>左侧 3D 并行架构拓扑详解</strong>（图示共展示了 $2 \times 4 \times 4 = 32$ 张 GPU 的组织方式）：
 <ol>
-<li><strong>自注意力层（Self-Attention Layers）</strong></li>
-<li><strong>前馈全连接层（Fully-Connected / MLP Layers）</strong></li>
+<li><strong>流水线模型并行</strong>（顶部蓝色大括号，Pipeline Model Parallelism）：将 32 层神经网络沿深度均分为 4 个流水线阶段——<code>Pipeline Stage 0</code>（Network Layers 0–7）、<code>Pipeline Stage 1</code>（Layers 8–15）、<code>Pipeline Stage 2</code>（Layers 16–23）与 <code>Pipeline Stage 3</code>（Layers 24–31），相邻阶段间通过点对点双向箭头传递微批次激活与梯度。</li>
+<li><strong>张量模型并行</strong>（右侧绿色大括号，Tensor Model Parallelism）：在每一个流水线阶段内部，将单层算子进一步按 4 路张量并行切分为 <code>MP-0</code>（紫）、<code>MP-1</code>（绿）、<code>MP-2</code>（橙）、<code>MP-3</code>（蓝）四个分片，部署于节点内高速互连的 GPU 上。</li>
+<li><strong>数据并行</strong>（左侧橙色大括号，Data Parallelism）：在最外层沿批次维度复制为 <code>Data Parallel Rank 0</code> 与 <code>Data Parallel Rank 1</code> 两组完整流水线，对应位置的同色分片之间借助 <strong>ZeRO</strong>（Zero Redundancy Optimizer，图中竖向双向箭头标注 <code>ZeRO</code>）实现高显存效率的梯度与优化器状态同步。</li>
 </ol>
-<h3 id="63-并行化-transformer-全连接层megatron-lm-切分方案slide-29">6.3 并行化 Transformer 全连接层：Megatron-LM 切分方案（Slide 29）</h3>
-<p>在 Megatron-LM（<em>Training Multi-Billion Parameter Language Models Using Model Parallelism</em>）中，Transformer 的前馈全连接块（MLP）包含两个连续的线性变换与中间的逐元素 GeLU 激活以及末端的 Dropout：</p>
-<p>\[
-Y = \text{GeLU}(X \times A), \qquad Z = \text{Dropout}(Y \times B)
-\]</p>
-<p>Megatron-LM 采用了一种精妙的<strong>“列切分 $\to$ 行切分”切换策略</strong>：</p>
+</li>
+<li><strong>右下角扩展性实验图表——向万亿参数扩展</strong>（Scaling to a Trillion Parameters）：
+<ul>
+<li>横轴为 GPU 数量（Number of GPUs：<code>160</code>、<code>320</code>、<code>480</code>、<code>640</code>、<code>800</code>）；</li>
+<li>左纵轴为蓝色柱状图表示的模型参数规模（Model parameters，单位 B / 十亿）：随 GPU 数量从 160 增至 800，可训练模型规模从 <strong>211B</strong> $\to$ <strong>429B</strong> $\to$ <strong>648B</strong> $\to$ <strong>866B</strong> 线性攀升至 <strong>1084B</strong>（超过 1 万亿参数）；</li>
+<li>右纵轴为橙色折线表示的集群实测算力吞吐（Throughput，单位 PFLOPS）：在 160 卡至 800 卡区间内呈现近乎完美的线性扩展，在 800 张 GPU 上达到接近 <strong>38 PFLOPS</strong> 的持续吞吐。</li>
+</ul>
+</li>
+<li><em>资料来源：<code>https://www.microsoft.com/en-us/research/blog/deepspeed-extreme-scale-model-training-for-everyone/</code>。</em></li>
+</ul>
+<h3 id="slide-27-实例并行化-transformer编码器与解码器架构回顾">Slide 27 · 实例：并行化 Transformer——编码器与解码器架构回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-27.jpg" alt="Slide 27：Transformer 标准编码器-解码器架构图与法译英堆叠结构示意" loading="lazy" /><figcaption>Slide 27：Transformer 标准编码器-解码器架构图与法译英堆叠结构示意</figcaption></figure>
+<p>课程随后聚焦当今大语言模型的基石架构——<strong>Transformer</strong>，分析如何针对其内部结构设计极低通信开销的张量模型并行方案：</p>
+<ul>
+<li><strong>核心定义</strong>：Transformer 是面向语言理解与序列建模、以注意力机制为核心的神经网络架构（Transformer: attention mechanism for language understanding）。</li>
+<li><strong>左侧经典结构图</strong>（源自 Vaswani 等人论文）：
+<ul>
+<li><strong>编码器（Encoder，$N\times$ 堆叠）</strong>：输入经 <code>Input Embedding</code> 与 <code>Positional Encoding</code>（位置编码）后，送入 <code>Multi-Head Attention</code> + <code>Add &amp; Norm</code>（残差连接与层归一化）以及 <code>Feed Forward</code>（前馈网络）+ <code>Add &amp; Norm</code>。</li>
+<li><strong>解码器（Decoder，$N\times$ 堆叠）</strong>：右移一位的目标输出经 <code>Output Embedding</code> 与 <code>Positional Encoding</code> 后，依次经过 <code>Masked Multi-Head Attention</code> + <code>Add &amp; Norm</code>、接收编码器输出的交叉 <code>Multi-Head Attention</code> + <code>Add &amp; Norm</code>、<code>Feed Forward</code> + <code>Add &amp; Norm</code>，最后经 <code>Linear</code> 与 <code>Softmax</code> 输出词表概率分布（<code>Output Probabilities</code>）。</li>
+</ul>
+</li>
+<li><strong>右侧端到端翻译示例</strong>：法语句子 <code>INPUT: Je suis étudiant</code> 依次经过 6 层堆叠的绿色 <code>ENCODER</code>，其顶层语义表示输入全部 6 层堆叠的粉色 <code>DECODER</code>，最终解码输出英语译文 <code>OUTPUT: I am a student</code>。</li>
+<li><em>参考文献：<code>Ashish Vaswani et. al. Attention is all you need.</code>。</em></li>
+</ul>
+<h3 id="slide-28-单个-transformer-层的内部结构">Slide 28 · 单个 Transformer 层的内部结构</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-28.jpg" alt="Slide 28：Megatron-LM 中单个 Pre-LN Transformer 层的自注意力模块与全连接 MLP 模块拆解" loading="lazy" /><figcaption>Slide 28：Megatron-LM 中单个 Pre-LN Transformer 层的自注意力模块与全连接 MLP 模块拆解</figcaption></figure>
+<p>聚焦现代大规模语言模型（如 GPT / Megatron-LM）中重复堆叠 $\times L$ 次的<strong>单个 Transformer 层</strong>（A Single Transformer Layer），数据自底向上依次流经以下组件：</p>
+<ul>
+<li><strong>输入端</strong>：词元嵌入、位置嵌入与 Dropout（<code>Input Embeddings (tokens, positions, ...) &amp; Dropout</code>）。</li>
+<li><strong>绿色虚线框——自注意力层</strong>（Self-Attention Layers）：
+<ul>
+<li><code>Layer Norm</code> $\to$ <code>Attention</code> 块（内部包含 <code>Self Attention &amp; Attention Dropout</code> 与输出 <code>Dropout</code>）$\to$ 残差相加 <code>Add</code>。</li>
+</ul>
+</li>
+<li><strong>橙色虚线框——全连接层</strong>（Fully-Connected Layers）：
+<ul>
+<li><code>Layer Norm</code> $\to$ <code>MLP</code> 块（内部包含隐藏维度扩展线性层 <code>MLP H → 4H</code>、非线性激活 <code>GeLU</code>、维度收缩线性层 <code>MLP 4H → H</code> 与 <code>Dropout</code>）$\to$ 残差相加 <code>Add</code>。</li>
+</ul>
+</li>
+<li><strong>输出端</strong>：经过 $L$ 层堆叠后，接入顶部的输出头与损失函数层（<code>Output layer, Heads, and Loss</code>）。</li>
+</ul>
+<p>由此可见，只要能够高效并行化<strong>全连接层</strong>（MLP）与<strong>自注意力层</strong>（Self-Attention）这两大计算主体，就能并行化整个 Transformer 架构。</p>
+<h3 id="slide-29-并行化-transformer-中的全连接层megatron-lm-mlp-切分">Slide 29 · 并行化 Transformer 中的全连接层（Megatron-LM MLP 切分）</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-29.jpg" alt="Slide 29：Megatron-LM 对 Transformer 双层 MLP 采用列切分接行切分的张量模型并行数据流图" loading="lazy" /><figcaption>Slide 29：Megatron-LM 对 Transformer 双层 MLP 采用列切分接行切分的张量模型并行数据流图</figcaption></figure>
+<p>Transformer 的前馈全连接块（MLP）由两个连续线性层（权重矩阵 $A$ 和 $B$，顶部蓝色箭头标出 <code>Weights</code>）、中间的 GeLU 激活以及末端的 Dropout 组成：</p>
+<p>\[Y = \text{GeLU}(X \times A), \qquad Z = \text{Dropout}(Y \times B)\]</p>
+<p>NVIDIA 在 <strong>Megatron-LM</strong> 中为该双层 MLP 设计了极为精巧的“<strong>输出切分 $\to$ 输出归约</strong>”串联切分策略：</p>
 <ol>
-<li>
-<p><strong>第一个线性层 $X \times A$：张量模型并行（输出切分 / 沿列维切分权重 $A$）</strong></p>
+<li><strong>左半模块 $Y = \text{GeLU}(XA)$——张量模型并行（输出切分）</strong>（Tensor model parallelism: partition output）
 <ul>
-<li>输入端接入恒等算子（Identity Layer，前向将输入 $X$ 复制/广播给所有卡，反向执行梯度归约）。</li>
-<li>将权重矩阵 $A$ 按<strong>列维度（Partition on Col dim）</strong>切分为 $A = [A_1, A_2]$。</li>
-<li>GPU 1 计算 $Y_1 = \text{GeLU}(X A_1)$，GPU 2 计算 $Y_2 = \text{GeLU}(X A_2)$，逻辑输出为分块拼接 $Y = [Y_1, Y_2]$。</li>
-<li><strong>关键性质</strong>：由于 $\text{GeLU}(\cdot)$ 是<strong>逐元素（Elementwise）非线性函数</strong>，对分块结果各自施加 GeLU 与先拼接再施加 GeLU 严格等价：
-\[
-     \text{GeLU}(X A) = \text{GeLU}([X A_1, X A_2]) = [\text{GeLU}(X A_1), \text{GeLU}(X A_2)] = [Y_1, Y_2]
-     \]
-因此，<strong>两层之间无需任何跨卡同步！</strong></li>
+<li>入口算子 $f$ 为<strong>恒等层</strong>（identity layer $\to$ Replicate $X$）：前向传播时直接将完整输入 $X$ 复制送往两张 GPU（反向传播时执行跨卡梯度 AllReduce）。</li>
+<li>将第一层权重矩阵 $A$ 按<strong>列维度切分</strong>（Partition on Col dim）为 $A = [A_1, A_2]$。</li>
+<li>GPU 1 本地计算 $Y_1 = \text{GeLU}(X A_1)$，GPU 2 本地计算 $Y_2 = \text{GeLU}(X A_2)$，逻辑上构成列拼接输出 $Y = [Y_1, Y_2]$。</li>
+<li><strong>关键数学性质</strong>：由于 $\text{GeLU}(\cdot)$ 是逐元素（Elementwise）非线性函数，对分片结果各自施加 GeLU 与先拼接再施加 GeLU 完全等价，因此<strong>无需在两层之间进行任何同步通信</strong>！</li>
 </ul>
 </li>
-<li>
-<p><strong>第二个线性层 $Y \times B$：张量模型并行（输出归约 / 沿行维切分权重 $B$）</strong></p>
+<li><strong>右半模块 $Z = \text{Dropout}(YB)$——张量模型并行（输出归约）</strong>（Tensor model parallelism: reduce output）
 <ul>
-<li>将权重矩阵 $B$ 按<strong>行维度</strong>切分为 $B = \begin{bmatrix} B_1 \\ B_2 \end{bmatrix}$。</li>
-<li>GPU 1 利用本地已有的 $Y_1$ 直接计算 $Z_1 = Y_1 B_1$；GPU 2 利用本地已有的 $Y_2$ 直接计算 $Z_2 = Y_2 B_2$。</li>
-<li>随后通过<strong>归约层（Reduction Layer，AllReduce）</strong>跨卡求和得到完整输出 $Z = Z_1 + Z_2$，再执行 Dropout。</li>
+<li>将第二层权重矩阵 $B$ 按<strong>行维度切分</strong>为 $B = \begin{bmatrix} B_1 \\ B_2 \end{bmatrix}$。</li>
+<li>GPU 1 直接拿本地已有的 $Y_1$ 计算 $Z_1 = Y_1 B_1$，GPU 2 直接拿本地已有的 $Y_2$ 计算 $Z_2 = Y_2 B_2$。</li>
+<li>随后经<strong>归约层</strong>（reduction layer，绿色算子 $g$，前向执行 AllReduce 求和，反向为恒等操作）汇总得到完整结果 $Z = Z_1 + Z_2$，再执行 <code>Dropout</code> 输出最终的 $Z$。</li>
 </ul>
 </li>
 </ol>
-<p><strong>为什么要在两层之间切换切分方式（Why switch?）</strong>？</p>
 <ul>
-<li>若两层均使用输出切分，第一层结束后必须执行一次 AllGather 汇聚完整的 $Y$ 才能进入第二层；</li>
-<li>通过将第一层的“输出切分（列切分）”与第二层的“输出归约（行切分）”无缝对接，第一层输出的列分片 $[Y_1, Y_2]$ <strong>天然就是第二层所需的输入分片</strong>，从而彻底省去了两层之间的同步通信，整个双层 MLP 在前向传播中<strong>仅需 1 次 AllReduce</strong>，在反向传播中也<strong>仅需 1 次 AllReduce</strong>。</li>
-</ul>
-<h3 id="64-自注意力机制与多头自注意力slides-3032">6.4 自注意力机制与多头自注意力（Slides 30–32）</h3>
-<p><strong>自注意力（Self-Attention）</strong>（Slide 30，图示源自 Jay Alammar）本质上是将一个查询向量（Query）和一组键值对（Key-Value Pairs）映射为输出向量，通过数值表示计算序列元素之间的关联关系：</p>
-<p>\[
-\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{Q K^T}{\sqrt{d}}\right) V
-\]</p>
-<p><strong>多头自注意力（Multi-Head Self-Attention）</strong>（Slides 31–32）通过多组独立的线性投影变换将输入映射到多个子空间并行计算注意力，最后将各头输出拼接并经输出投影矩阵 $W_o$ 映射回原维度：</p>
-<p>\[
-Z_i = A(Q_i, K_i, V_i) = \text{softmax}\!\left(\frac{Q_i K_i^T}{\sqrt{d}}\right) V_i
-\]</p>
-<p>\[
-Z = \text{MultiHead}(Q, K, V) = \text{Concat}(Z_0, \dots, Z_7) W_o
-\]</p>
-<p>采用多头自注意力的核心收益在于：<strong>提供更高的内在并行度</strong>（多个注意力头彼此完全独立），并在相同总隐藏维度下<strong>降低单个头内矩阵乘法的维度与复杂度</strong>。</p>
-<h3 id="65-并行化-transformer-自注意力层与-512-卡扩展slides-3334">6.5 并行化 Transformer 自注意力层与 512 卡扩展（Slides 33–34）</h3>
-<p>Megatron-LM 利用多头自注意力天然的头间独立性，将与 MLP 完全同构的“列切分 $\to$ 行切分”范式应用于自注意力模块（Slide 33）：</p>
-<p>\[
-Y_i = A(Q_i, K_i, V_i) = \text{softmax}\!\left(\frac{Q_i K_i^T}{\sqrt{d}}\right) V_i, \qquad Z = \text{Concat}(Y_0, \dots, Y_h) W_o
-\]</p>
-<ol>
-<li><strong>按注意力头并行切分（Parallelizing across attention heads，列切分）</strong>：
+<li><strong>右下角核心思考题（红色大字）：为什么要切换切分方式？（Why switch?）</strong>
 <ul>
-<li>将 $Q, K, V$ 的投影权重矩阵沿列维（即按注意力头分组）切分到各 GPU 上。每张 GPU 独立负责一部分完整的注意力头，从线性投影到 Scaled Dot-Product Attention 全程无跨卡通信，直接得到本地头输出分片（例如 GPU 1 算出前半数头，GPU 2 算出后半数头）。</li>
+<li>答案在于<strong>消除层间同步通信</strong>：若两个线性层都采用“输出切分”，第一层结束后就必须先通过一次 AllGather 把 $[Y_1, Y_2]$ 拼回完整的 $Y$ 才能输入第二层；而将“列切分（输出切分）”与“行切分（输出归约）”首尾相接后，第一层天然产生的列分片 $Y_1, Y_2$ 恰好就是第二层所需的输入分片，使得整个双层 MLP 在<strong>前向传播中仅需 1 次 AllReduce</strong>（在 $g$ 处），在<strong>反向传播中也仅需 1 次 AllReduce</strong>（在 $f$ 处）。</li>
 </ul>
 </li>
-<li><strong>输出投影层 $W_o$ 采用输出归约（Tensor Model Parallelism: Reduce Output，行切分）</strong>：
+<li><em>参考文献：<code>Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism.</code>。</em></li>
+</ul>
+<h3 id="slide-30-自注意力机制self-attention核心公式与数值表示">Slide 30 · 自注意力机制（Self-Attention）核心公式与数值表示</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-30.jpg" alt="Slide 30：自注意力机制的缩放点积公式及词嵌入投影为 Q、K、V 向量的示意图" loading="lazy" /><figcaption>Slide 30：自注意力机制的缩放点积公式及词嵌入投影为 Q、K、V 向量的示意图</figcaption></figure>
+<p>进入 Transformer 的另一大核心模块——<strong>自注意力机制</strong>（Self-Attention）：</p>
 <ul>
-<li>将输出投影矩阵 $W_o$ 沿行维切分，使其与各卡本地持有的注意力头输出分片对齐。</li>
-<li>每张 GPU 执行局部矩阵乘后，通过一次 <strong>AllReduce</strong> 归约相加，即可得到最终的多头自注意力输出 $Z$。</li>
+<li><strong>缩放点积注意力公式</strong>（右上角）：</li>
+</ul>
+<p>\[\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{Q K^T}{\sqrt{d}}\right) V\]</p>
+<ul>
+<li><strong>语义定义</strong>：将一个查询（query）与一组键值对（key-value pairs）映射为一个输出向量（Mapping a query and a set of key-value pairs to an output）。</li>
+<li><strong>下方图示解析</strong>（以输入序列 <code>Thinking</code>、<code>Machines</code> 为例）：
+<ul>
+<li><strong>嵌入层</strong>（Embedding）：两个词元分别编码为数值向量表示 $X_1$、$X_2$（右侧绿字标注 <code>Numerical Representation</code>）。</li>
+<li><strong>线性投影计算关联关系</strong>（左侧大括号标注 <code>Compute Relationships</code>）：将输入向量分别乘以三个可学习权重矩阵 $W^Q$（紫色）、$W^K$（橙色）、$W^V$（蓝色），生成对应的查询向量 <strong>Queries</strong>（$q_1, q_2$）、键向量 <strong>Keys</strong>（$k_1, k_2$）与值向量 <strong>Values</strong>（$v_1, v_2$），进而通过 $Q K^T / \sqrt{d}$ 度量词元间的相关性并加权聚合 $V$。</li>
 </ul>
 </li>
-</ol>
-<p>综上所述，Megatron-LM 对每一个完整的 Transformer 层（1 个 Multi-Head Self-Attention + 1 个 MLP），在前向传播中总共仅需 <strong>2 次 AllReduce</strong>，在反向传播中也仅需 <strong>2 次 AllReduce</strong>。凭借极低的同步频次，并<strong>结合数据并行与张量模型并行</strong>，Megatron-LM 成功将数十亿参数的 Transformer 语言模型高效扩展至 <strong>512 张 GPU</strong>（Slide 34），奠定了现代大语言模型分布式训练系统的工程基石。</p>
+<li><em>图片来源：<code>Slide credit: Jay Allamar</code>（即知名图解作者 Jay Alammar）。</em></li>
+</ul>
+<h3 id="slide-31-多头自注意力multi-head-self-attention的并行语义与收益">Slide 31 · 多头自注意力（Multi-Head Self-Attention）的并行语义与收益</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-31.jpg" alt="Slide 31：多头自注意力的并行特性与双头同时捕捉不同句法语义依赖的可视化示例" loading="lazy" /><figcaption>Slide 31：多头自注意力的并行特性与双头同时捕捉不同句法语义依赖的可视化示例</figcaption></figure>
+<p>为进一步增强表达力与计算效率，Transformer 采用<strong>多头自注意力</strong>（Multi-Head Self-Attention）：</p>
+<ul>
+<li><strong>核心机制</strong>：在输入投影与输出投影上使用多组不同的线性变换，并行化多个注意力子层（Parallelize attention layers with different linear transformations on input and output）。</li>
+<li><strong>核心收益</strong>（绿色加粗高亮）：<strong>更高的并行度，以及更低的计算开销</strong>（Benefits: more parallelism, reduced computation cost）。</li>
+<li><strong>下方可视化图解</strong>：以英语句子 <code>&quot;The cat stuck out its tongue and licked its owner&quot;</code>（猫伸出舌头舔了它的主人）为例，展示两个独立的注意力头（蓝色头与红色头）如何各司其职——当计算动词 <code>&quot;licked&quot;</code> 的上下文表示时，<strong>蓝色注意力头</strong>将高权重指向动作发出者 <code>&quot;cat&quot;</code>（主语），而<strong>红色注意力头</strong>则将高权重指向动作承受者 <code>&quot;owner&quot;</code>（宾语），多个头在并行计算的同时捕获了互补的句法与语义关系。</li>
+</ul>
+<h3 id="slide-32-多头自注意力的矩阵计算流程与复杂度分析">Slide 32 · 多头自注意力的矩阵计算流程与复杂度分析</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-32.jpg" alt="Slide 32：8 头自注意力的独立线性投影、拼接与输出变换矩阵计算流程图" loading="lazy" /><figcaption>Slide 32：8 头自注意力的独立线性投影、拼接与输出变换矩阵计算流程图</figcaption></figure>
+<p>本页展开展示了 8 头自注意力（头编号 $0, 1, \dots, 7$）的完整矩阵计算流程：</p>
+<ul>
+<li><strong>右上角要点提示</strong>：<strong>为何采用多头注意力？ $\to$ 降低矩阵乘法的计算复杂度！</strong>（Why multi-head attention? $\to$ Reduce complexity of matrix multiply!）在总隐藏维度 $d_{\text{model}}$ 固定时，将单头大矩阵拆分为 $h$ 个维度为 $d_k = d_{\text{model}} / h$ 的小头并行计算，不仅保持了总参数与投影计算量可控，还赋予了极高的跨头并行度。</li>
+<li><strong>矩阵数据流图解</strong>：
+<ul>
+<li>绿色输入矩阵 $X$（包含 <code>Thinking</code>、<code>Machines</code> 两行嵌入向量）分别与 8 组独立的投影权重 $(W_0^Q, W_0^K, W_0^V)$、$(W_1^Q, W_1^K, W_1^V)$、$\dots$、$(W_7^Q, W_7^K, W_7^V)$ 相乘，生成各自对应的 $(Q_i, K_i, V_i)$；</li>
+<li>每个注意力头独立计算缩放点积注意力，产出 8 个输出矩阵 $Z_0, Z_1, \dots, Z_7$；</li>
+<li>将 $Z_0, \dots, Z_7$ 沿特征列维度拼接，再乘以统一的输出投影权重矩阵 $W^O$，得到最终多头注意力输出 $Z$。</li>
+</ul>
+</li>
+<li><strong>底部核心公式</strong>：</li>
+</ul>
+<p>\[Z_i = A(Q_i, K_i, V_i) = \text{softmax}\!\left(\frac{Q_i K_i^T}{\sqrt{d}}\right) V_i\]</p>
+<p>\[Z = \text{MultiHead}(Q, K, V) = \text{Concat}(Z_0, \dots, Z_7) W^O\]</p>
+<h3 id="slide-33-并行化-transformer-中的自注意力层megatron-lm-attention-切分">Slide 33 · 并行化 Transformer 中的自注意力层（Megatron-LM Attention 切分）</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-33.jpg" alt="Slide 33：Megatron-LM 按注意力头并行切分并衔接输出归约线性层的自注意力并行图" loading="lazy" /><figcaption>Slide 33：Megatron-LM 按注意力头并行切分并衔接输出归约线性层的自注意力并行图</figcaption></figure>
+<p>利用多头自注意力天然的<strong>头间完全独立性</strong>，Megatron-LM 将与 MLP 完全同构的“列切分 $\to$ 行切分”范式无缝推广至自注意力层：</p>
+<p>\[Y_i = A(Q_i, K_i, V_i) = \text{softmax}\!\left(\frac{Q_i K_i^T}{\sqrt{d}}\right) V_i\]</p>
+<p>\[Z = \text{MultiHead}(Q, K, V) = \text{Concat}(Y_0, \dots, Y_h) W^O\]</p>
+<ul>
+<li><strong>左半模块 $Y = \text{Self-Attention}(X)$——跨注意力头并行化</strong>（Parallelizing across attention heads）：
+<ul>
+<li>输入 $X$ 经恒等层 $f$ 复制到各 GPU；</li>
+<li>将 $Q, K, V$ 的投影权重沿列维度按注意力头分组切分（图中标注 <code>split attention heads -&gt;</code> $Q = [Q_1, Q_2]$、$K = [K_1, K_2]$、$V = [V_1, V_2]$）；</li>
+<li>每张 GPU 独立负责一部分完整的注意力头，从线性投影到 $Q_i K_i^T$ 矩阵乘（$\otimes$）、<code>Softmax</code>、<code>Dropout</code> 再乘以 $V_i$（$\otimes$），全程零跨卡通信，各自输出本地头拼接结果 $Y_1$ 与 $Y_2$。</li>
+</ul>
+</li>
+<li><strong>右半模块 $Z = \text{Dropout}(YB)$——张量模型并行（输出归约）</strong>（Tensor model parallelism: reduce output）：
+<ul>
+<li>将输出投影矩阵 $W^O$（图中记作 $B$）按行维度切分为 $B = \begin{bmatrix} B_1 \\ B_2 \end{bmatrix}$，使其行划分与各卡本地持有的 $Y_1, Y_2$ 严格对齐；</li>
+<li>GPU 1 计算 $Z_1 = Y_1 B_1$，GPU 2 计算 $Z_2 = Y_2 B_2$，随后经归约算子 $g$ 执行一次 <strong>AllReduce</strong> 求和并接 <code>Dropout</code>，输出完整张量 $Z$。</li>
+</ul>
+</li>
+<li><strong>通信总账</strong>：综合 Slide 29 与 Slide 33，每一个完整的 Transformer 层（1 个 Multi-Head Self-Attention + 1 个 MLP）在<strong>前向传播中仅需 2 次 AllReduce</strong>，在<strong>反向传播中也仅需 2 次 AllReduce</strong>，且完全无需同步参数梯度。</li>
+<li><em>参考文献：<code>Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism.</code>。</em></li>
+</ul>
+<h3 id="slide-34-并行化-transformer结合数据与模型并行扩展至-512-张-gpu">Slide 34 · 并行化 Transformer：结合数据与模型并行扩展至 512 张 GPU</h3>
+<figure class="book-figure"><img src="../assets/slides/23_dl_model_pipeline/slide-34.jpg" alt="Slide 34：Megatron-LM 在 1 至 512 张 GPU 上的弱扩展效率柱状图" loading="lazy" /><figcaption>Slide 34：Megatron-LM 在 1 至 512 张 GPU 上的弱扩展效率柱状图</figcaption></figure>
+<p>最后，本页以 Megatron-LM 的大规模集群实测结果展示了结合数据并行与张量模型并行的卓越扩展性：</p>
+<ul>
+<li><strong>图表解读</strong>：纵轴为<strong>弱扩展效率</strong>（Weak Scaling，0%–100%，随 GPU 数量成比例增大模型/批次规模时单卡有效算力的保持比例），横轴为 <strong>GPU 数量</strong>（Number of GPUs）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">并行配置（图例）</th>
+<th style="text-align:center">GPU 数量</th>
+<th style="text-align:center">弱扩展效率（Weak Scaling）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>纯模型并行</strong>（Model Parallel，蓝色柱）</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">100%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>纯模型并行</strong>（Model Parallel，蓝色柱）</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">95%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>纯模型并行</strong>（Model Parallel，蓝色柱）</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">82%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>纯模型并行</strong>（Model Parallel，蓝色柱）</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">77%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>模型并行 + 数据并行</strong>（Model + Data Parallel，绿色柱）</td>
+<td style="text-align:center">64</td>
+<td style="text-align:center">96%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>模型并行 + 数据并行</strong>（Model + Data Parallel，绿色柱）</td>
+<td style="text-align:center">128</td>
+<td style="text-align:center">83%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>模型并行 + 数据并行</strong>（Model + Data Parallel，绿色柱）</td>
+<td style="text-align:center">256</td>
+<td style="text-align:center">79%</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>模型并行 + 数据并行</strong>（Model + Data Parallel，绿色柱）</td>
+<td style="text-align:center">512</td>
+<td style="text-align:center">74%</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>核心结语</strong>：<strong>通过结合数据并行与模型并行，成功将 Transformer 训练扩展至 512 张 GPU</strong>（Scale to 512 GPUs by combining data and model parallelism）。在节点内采用高带宽张量模型并行（最多 8 卡）、在节点间叠加数据并行（64 至 512 卡），系统在 512 卡规模下依然保持了 <strong>74%</strong> 的高弱扩展效率，为当代大语言模型预训练基础设施奠定了核心范式。</li>
+<li><em>参考文献：<code>Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism.</code>。</em></li>
+</ul>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -451,7 +758,7 @@ Y_i = A(Q_i, K_i, V_i) = \text{softmax}\!\left(\frac{Q_i K_i^T}{\sqrt{d}}\right)
         <a class="pager-card next" href="../revision_exam1/"><span class="pager-dir">下一节 (Review) →</span><span class="pager-title">期中核心架构复盘与真题</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-回顾数据并行及其显存瓶颈slides-23">1. 回顾：数据并行及其显存瓶颈（Slides 2–3）</a></li><li class="toc-h3"><a href="#数据并行的核心局限">数据并行的核心局限</a></li><li class="toc-h2"><a href="#2-模型并行与设备放置挑战slides-47">2. 模型并行与设备放置挑战（Slides 4–7）</a></li><li class="toc-h3"><a href="#21-模型并行的基本思想">2.1 模型并行的基本思想</a></li><li class="toc-h3"><a href="#22-设备放置的复杂性与强化学习自动优化">2.2 设备放置的复杂性与强化学习自动优化</a></li><li class="toc-h2"><a href="#3-张量模型并行与通信代价量化对比slides-813">3. 张量模型并行与通信代价量化对比（Slides 8–13）</a></li><li class="toc-h3"><a href="#31-三种并行策略的通信量逐阶段推导slides-912">3.1 三种并行策略的通信量逐阶段推导（Slides 9–12）</a></li><li class="toc-h3"><a href="#32-通信复杂度横向对比slide-13">3.2 通信复杂度横向对比（Slide 13）</a></li><li class="toc-h2"><a href="#4-实例分析卷积神经网络cnn的混合并行slides-1418">4. 实例分析：卷积神经网络（CNN）的混合并行（Slides 14–18）</a></li><li class="toc-h3"><a href="#cnn-两类网络层的特征分化与并行策略slides-1718">CNN 两类网络层的特征分化与并行策略（Slides 17–18）</a></li><li class="toc-h2"><a href="#5-流水线模型并行pipeline-model-parallelismslides-1925">5. 流水线模型并行（Pipeline Model Parallelism，Slides 19–25）</a></li><li class="toc-h3"><a href="#51-朴素模型并行的资源利用率危机slide-20">5.1 朴素模型并行的资源利用率危机（Slide 20）</a></li><li class="toc-h3"><a href="#52-微批次流水线并行与-gpipe-调度slide-21">5.2 微批次流水线并行与 GPipe 调度（Slide 21）</a></li><li class="toc-h3"><a href="#53-设备利用率与气泡率量化分析slides-2223">5.3 设备利用率与气泡率量化分析（Slides 22–23）</a></li><li class="toc-h3"><a href="#54-课程延伸pipedream-1f1b-调度权重暂存与激活重计算">5.4 课程延伸：PipeDream 1F1B 调度、权重暂存与激活重计算</a></li><li class="toc-h3"><a href="#55-三大并行范式综合对比slides-2425">5.5 三大并行范式综合对比（Slides 24–25）</a></li><li class="toc-h2"><a href="#6-3d-混合并行与-transformer-大模型并行实践slides-2634">6. 3D 混合并行与 Transformer 大模型并行实践（Slides 26–34）</a></li><li class="toc-h3"><a href="#61-deepspeed-中的-3d-并行架构slide-26">6.1 DeepSpeed 中的 3D 并行架构（Slide 26）</a></li><li class="toc-h3"><a href="#62-transformer-架构回顾slides-2728">6.2 Transformer 架构回顾（Slides 27–28）</a></li><li class="toc-h3"><a href="#63-并行化-transformer-全连接层megatron-lm-切分方案slide-29">6.3 并行化 Transformer 全连接层：Megatron-LM 切分方案（Slide 29）</a></li><li class="toc-h3"><a href="#64-自注意力机制与多头自注意力slides-3032">6.4 自注意力机制与多头自注意力（Slides 30–32）</a></li><li class="toc-h3"><a href="#65-并行化-transformer-自注意力层与-512-卡扩展slides-3334">6.5 并行化 Transformer 自注意力层与 512 卡扩展（Slides 33–34）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程引入与数据并行回顾slides-0103">一、课程引入与数据并行回顾（Slides 01–03）</a></li><li class="toc-h3"><a href="#slide-01-课程标题并行深度学习模型并行与流水线并行">Slide 01 · 课程标题：并行深度学习（模型并行与流水线并行）</a></li><li class="toc-h3"><a href="#slide-02-回顾数据并行data-parallelism">Slide 02 · 回顾：数据并行（Data Parallelism）</a></li><li class="toc-h3"><a href="#slide-03-回顾数据并行的核心局限">Slide 03 · 回顾：数据并行的核心局限</a></li><li class="toc-h2"><a href="#二模型并行与设备放置挑战slides-0407">二、模型并行与设备放置挑战（Slides 04–07）</a></li><li class="toc-h3"><a href="#slide-04-模型并行model-parallelism的基本原理">Slide 04 · 模型并行（Model Parallelism）的基本原理</a></li><li class="toc-h3"><a href="#slide-05-模型并行中的设备放置极具挑战性">Slide 05 · 模型并行中的设备放置极具挑战性</a></li><li class="toc-h3"><a href="#slide-06-利用机器学习优化机器学习的设备放置colocrl">Slide 06 · 利用机器学习优化机器学习的设备放置（ColocRL）</a></li><li class="toc-h3"><a href="#slide-07-结合数据并行与模型并行">Slide 07 · 结合数据并行与模型并行</a></li><li class="toc-h2"><a href="#三张量模型并行与通信代价分析slides-0813">三、张量模型并行与通信代价分析（Slides 08–13）</a></li><li class="toc-h3"><a href="#slide-08-张量模型并行tensor-model-parallelism的两种切分范式">Slide 08 · 张量模型并行（Tensor Model Parallelism）的两种切分范式</a></li><li class="toc-h3"><a href="#slide-09-数据并行-vs-张量模型并行数据并行的通信代价">Slide 09 · 数据并行 vs. 张量模型并行：数据并行的通信代价</a></li><li class="toc-h3"><a href="#slide-10-数据并行-vs-张量模型并行输出切分模式的前向通信代价">Slide 10 · 数据并行 vs. 张量模型并行：输出切分模式的前向通信代价</a></li><li class="toc-h3"><a href="#slide-11-数据并行-vs-张量模型并行输出切分模式的反向梯度与通信代价">Slide 11 · 数据并行 vs. 张量模型并行：输出切分模式的反向梯度与通信代价</a></li><li class="toc-h3"><a href="#slide-12-数据并行-vs-张量模型并行输出归约模式的通信代价">Slide 12 · 数据并行 vs. 张量模型并行：输出归约模式的通信代价</a></li><li class="toc-h3"><a href="#slide-13-数据并行与张量模型并行的通信代价横向总结">Slide 13 · 数据并行与张量模型并行的通信代价横向总结</a></li><li class="toc-h2"><a href="#四实例分析卷积神经网络cnn的混合并行slides-1418">四、实例分析：卷积神经网络（CNN）的混合并行（Slides 14–18）</a></li><li class="toc-h3"><a href="#slide-14-实例卷积神经网络的典型视觉应用">Slide 14 · 实例：卷积神经网络的典型视觉应用</a></li><li class="toc-h3"><a href="#slide-15-卷积运算原理与-sobel-滤波器数值示例">Slide 15 · 卷积运算原理与 Sobel 滤波器数值示例</a></li><li class="toc-h3"><a href="#slide-16-卷积神经网络cnn的层次特征结构">Slide 16 · 卷积神经网络（CNN）的层次特征结构</a></li><li class="toc-h3"><a href="#slide-17-并行化卷积神经网络卷积层与全连接层的特征分化">Slide 17 · 并行化卷积神经网络：卷积层与全连接层的特征分化</a></li><li class="toc-h3"><a href="#slide-18-并行化卷积神经网络数据并行与张量模型并行混合方案">Slide 18 · 并行化卷积神经网络：数据并行与张量模型并行混合方案</a></li><li class="toc-h2"><a href="#五流水线模型并行与三大并行范式总结slides-1925">五、流水线模型并行与三大并行范式总结（Slides 19–25）</a></li><li class="toc-h3"><a href="#slide-19-如何并行化深度神经网络训练四大范式总览">Slide 19 · 如何并行化深度神经网络训练？四大范式总览</a></li><li class="toc-h3"><a href="#slide-20-朴素模型并行的核心缺陷设备利用率低下">Slide 20 · 朴素模型并行的核心缺陷：设备利用率低下</a></li><li class="toc-h3"><a href="#slide-21-流水线模型并行pipeline-model-parallelism与微批次调度">Slide 21 · 流水线模型并行（Pipeline Model Parallelism）与微批次调度</a></li><li class="toc-h3"><a href="#slide-22-流水线模型并行设备利用率与气泡率公式推导gpipe">Slide 22 · 流水线模型并行：设备利用率与气泡率公式推导（GPipe）</a></li><li class="toc-h3"><a href="#slide-23-提升流水线并行效率的手段与权衡约束">Slide 23 · 提升流水线并行效率的手段与权衡约束</a></li><li class="toc-h3"><a href="#slide-24-总结数据并行模型并行与流水线并行的优缺点对比">Slide 24 · 总结：数据并行、模型并行与流水线并行的优缺点对比</a></li><li class="toc-h3"><a href="#slide-25-总结训练超大规模模型必须融合多种并行技术">Slide 25 · 总结：训练超大规模模型必须融合多种并行技术</a></li><li class="toc-h2"><a href="#六3d-混合并行与-transformer-大模型并行实践slides-2634">六、3D 混合并行与 Transformer 大模型并行实践（Slides 26–34）</a></li><li class="toc-h3"><a href="#slide-26-实例deepspeed-中的-3d-并行与万亿参数扩展">Slide 26 · 实例：DeepSpeed 中的 3D 并行与万亿参数扩展</a></li><li class="toc-h3"><a href="#slide-27-实例并行化-transformer编码器与解码器架构回顾">Slide 27 · 实例：并行化 Transformer——编码器与解码器架构回顾</a></li><li class="toc-h3"><a href="#slide-28-单个-transformer-层的内部结构">Slide 28 · 单个 Transformer 层的内部结构</a></li><li class="toc-h3"><a href="#slide-29-并行化-transformer-中的全连接层megatron-lm-mlp-切分">Slide 29 · 并行化 Transformer 中的全连接层（Megatron-LM MLP 切分）</a></li><li class="toc-h3"><a href="#slide-30-自注意力机制self-attention核心公式与数值表示">Slide 30 · 自注意力机制（Self-Attention）核心公式与数值表示</a></li><li class="toc-h3"><a href="#slide-31-多头自注意力multi-head-self-attention的并行语义与收益">Slide 31 · 多头自注意力（Multi-Head Self-Attention）的并行语义与收益</a></li><li class="toc-h3"><a href="#slide-32-多头自注意力的矩阵计算流程与复杂度分析">Slide 32 · 多头自注意力的矩阵计算流程与复杂度分析</a></li><li class="toc-h3"><a href="#slide-33-并行化-transformer-中的自注意力层megatron-lm-attention-切分">Slide 33 · 并行化 Transformer 中的自注意力层（Megatron-LM Attention 切分）</a></li><li class="toc-h3"><a href="#slide-34-并行化-transformer结合数据与模型并行扩展至-512-张-gpu">Slide 34 · 并行化 Transformer：结合数据与模型并行扩展至 512 张 GPU</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

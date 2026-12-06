@@ -75,836 +75,1690 @@
           <a href="../guide/04_progmodels/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲（CMU 15-418/15-618 Fall 2026，原课件标注为 Lecture 3，课程体系编号 Lecture 04）聚焦并行计算中最核心的概念分界：<strong>并行编程抽象（Parallel Programming Abstractions）与其底层硬件/软件实现（HW/SW Implementations）</strong>。前半部分以 Intel SPMD 编译器（ISPC）为切入点，系统剖析 SPMD 抽象如何映射到单核 SIMD 向量指令、交错分配与分块分配对访存指令的影响，以及 <code>foreach</code>、<code>uniform</code>/<code>varying</code>、<code>reduce_add</code> 与 <code>task</code> 的语义边界；后半部分从系统分层视角对比三大通信抽象模型——<strong>共享地址空间（Shared Address Space）</strong>、<strong>消息传递（Message Passing）</strong>与<strong>数据并行（Data-Parallel）</strong>——并结合 SMP/NUMA、MPI 集群及 Roadrunner、El Capitan 等异构超算实例阐明“模型与硬件的多对多映射关系”，最后回归多核超标量 SIMD/SMT 处理器微架构与操作系统线程调度映射。</p>
-<h2 id="1-核心主题抽象与实现的边界slides-12">1. 核心主题：抽象与实现的边界（Slides 1–2）</h2>
-<p>本讲贯穿全课程的一条核心原则是严格区分<strong>抽象（Abstraction）</strong>与<strong>实现（Implementation）</strong>：</p>
-<ul>
-<li><strong>抽象（编程模型）</strong>：向程序员暴露的语义契约与心智模型，定义了程序如何组织并行计算与通信。</li>
-<li><strong>实现（编译器、运行时、操作系统与硬件）</strong>：在物理处理器、缓存层级与互连网络上承载该抽象的具体机制。</li>
-</ul>
-<p>在学习并行计算机体系结构与并行编程时，<strong>将抽象与实现混为一谈是最常见的混淆根源</strong>。同一种编程抽象可以对应多种截然不同的底层实现，而同一套硬件也可以支撑多种上层编程模型。</p>
+      <article class="prose"><p>本讲（CMU 15-418/15-618 Fall 2026，原课件标注为 Lecture 3，课程体系编号 Lecture 04）围绕并行计算机体系结构与并行编程中最核心的认知原则展开：<strong>严格区分“并行编程抽象”与“软硬件底层实现”</strong>。前半讲以 Intel SPMD 编译器（ISPC）为例，完整剖析 SPMD 编程抽象、Gang 与程序实例语义、<code>uniform</code> / <code>varying</code> 类型系统、交错分配与分块分配对底层 SIMD 向量访存指令的影响、<code>foreach</code> 抽象、求和归约（Reduction）及多核任务（Task）；后半讲从系统分层视角切入，系统阐述<strong>共享地址空间</strong>、<strong>消息传递</strong>与<strong>数据并行</strong>三大通信抽象模型及其典型硬件实现（SMP、NUMA、商用多核 CPU、GPU、胖树与蜻蜓拓扑超算、MPI 集群与异构计算节点），揭示编程模型与硬件机器之间的灵活映射关系，最后回归现代超标量多线程 SIMD 处理器微架构与操作系统线程调度的思考实验。</p>
+<h2 id="1-课程主题抽象与实现slides-0102">1. 课程主题：抽象与实现（Slides 01–02）</h2>
+<h3 id="slide-01-课程封面并行编程抽象及其对应的软硬件实现">Slide 01 · 课程封面：并行编程抽象及其对应的软硬件实现</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-01.jpg" alt="Slide 01：并行编程抽象及其对应的软硬件实现" loading="lazy" /><figcaption>Slide 01：并行编程抽象及其对应的软硬件实现</figcaption></figure>
+<p><strong>并行计算机体系结构与编程</strong>（Parallel Computer Architecture and Programming）
+CMU 15-418 / 15-618，2026 年秋季学期</p>
+<p><strong>第 3 讲：并行编程抽象（及其对应的硬件/软件实现）</strong>
+<em>Lecture 3: Parallel Programming Abstractions (and their corresponding HW/SW implementations)</em></p>
 <hr>
-<h2 id="2-实例剖析使用-ispc-编程slides-319">2. 实例剖析：使用 ISPC 编程（Slides 3–19）</h2>
-<h3 id="21-ispc-简介与-sinx-串行基准slides-35">2.1 ISPC 简介与 <code>sinx</code> 串行基准（Slides 3–5）</h3>
-<p><strong>ISPC（Intel SPMD Program Compiler）</strong> 是一种面向 <strong>SPMD（Single Program, Multiple Data，单程序多数据）</strong> 编程模型的编译器（项目主页：<code>http://ispc.github.com/</code>）。</p>
-<p>回顾上一讲的示例程序：利用泰勒级数展开</p>
+<h3 id="slide-02-本讲核心主题抽象-vs-实现">Slide 02 · 本讲核心主题：抽象 vs. 实现</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-02.jpg" alt="Slide 02：本讲核心主题——抽象与实现" loading="lazy" /><figcaption>Slide 02：本讲核心主题——抽象与实现</figcaption></figure>
+<p>本讲的主题是这门课程中一个至关重要的核心思想。</p>
+<p>这一核心主题就是：</p>
+<p><strong>抽象 vs. 实现（Abstraction vs. implementation）</strong></p>
+<blockquote>
+<p>将<strong>抽象</strong>与<strong>实现</strong>混为一谈，是学习本课程时最常见的困惑根源。</p>
+</blockquote>
+<hr>
+<h2 id="2-实例剖析使用-ispc-编程slides-0319">2. 实例剖析：使用 ISPC 编程（Slides 03–19）</h2>
+<h3 id="slide-03-章节导引以-ispc-编程为例">Slide 03 · 章节导引：以 ISPC 编程为例</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-03.jpg" alt="Slide 03：以 ISPC 编程为例" loading="lazy" /><figcaption>Slide 03：以 ISPC 编程为例</figcaption></figure>
+<p><strong>实例剖析：使用 ISPC 编程</strong>（An example: Programming with ISPC）</p>
+<hr>
+<h3 id="slide-04-ispc-简介">Slide 04 · ISPC 简介</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-04.jpg" alt="Slide 04：ISPC 简介" loading="lazy" /><figcaption>Slide 04：ISPC 简介</figcaption></figure>
+<p><strong>ISPC</strong></p>
+<ul>
+<li><strong>Intel SPMD Program Compiler</strong>（Intel SPMD 程序编译器，简称 ISPC）</li>
+<li><strong>SPMD</strong>：单程序多数据（Single Program, Multiple Data）</li>
+<li>项目官网：<code>http://ispc.github.com/</code></li>
+</ul>
+<hr>
+<h3 id="slide-05-回顾上节课的-sinx-示例程序">Slide 05 · 回顾：上节课的 <code>sinx</code> 示例程序</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-05.jpg" alt="Slide 05：回顾上节课的 sinx 示例程序" loading="lazy" /><figcaption>Slide 05：回顾上节课的 sinx 示例程序</figcaption></figure>
+<p><strong>回顾：上节课的示例程序</strong></p>
+<p>使用泰勒级数展开计算 $\sin(x)$：</p>
 <p>\[\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots\]</p>
-<p>对包含 $N$ 个单精度浮点数的数组逐元素计算 $\sin(x)$。标准串行 C/C++ 实现如下：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-</span>{ 
-   <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) 
-   { 
-    <span class="hljs-type">float</span> value = x[i]; 
-    <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i]; 
-    <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom; 
-       numer *= x[i] * x[i]; 
-       denom *= (<span class="hljs-number">2</span>*j<span class="hljs-number">+2</span>) * (<span class="hljs-number">2</span>*j<span class="hljs-number">+3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[i] = value; 
-   } 
+<p>对包含 $N$ 个浮点数的数组中的每一个元素逐一计算 $\sin(x)$：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+</span>{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span>*j<span class="hljs-number">+2</span>) * (<span class="hljs-number">2</span>*j<span class="hljs-number">+3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
 }
 </code></pre>
-<h3 id="22-ispc-中的-sinx-与-spmd-编程抽象slides-68">2.2 ISPC 中的 <code>sinx</code> 与 SPMD 编程抽象（Slides 6–8）</h3>
-<p>在 ISPC 中，宿主 C++ 代码（<code>main.cpp</code>）调用由 ISPC 导出的函数（<code>sinx.ispc</code>）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// C++ code: main.cpp</span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;sinx_ispc.h&quot;</span> </span>
-<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-type">int</span> terms = <span class="hljs-number">5</span>; 
-<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-type">float</span>* result = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-comment">// initialize x here </span>
-<span class="hljs-comment">// execute ISPC code </span>
+<hr>
+<h3 id="slide-06-ispc-中的-sinx-与-spmd-编程抽象">Slide 06 · ISPC 中的 <code>sin(x)</code> 与 SPMD 编程抽象</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-06.jpg" alt="Slide 06：ISPC 中的 sin(x) 代码与 SPMD 编程抽象" loading="lazy" /><figcaption>Slide 06：ISPC 中的 sin(x) 代码与 SPMD 编程抽象</figcaption></figure>
+<p><strong>ISPC 中的 $\sin(x)$</strong></p>
+<p>使用泰勒级数展开 $\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots$ 计算数组元素的正弦值。</p>
+<p><strong>C++ 宿主代码：<code>main.cpp</code></strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;sinx_ispc.h&quot;</span></span>
+
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> terms = <span class="hljs-number">5</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* result = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+
+<span class="hljs-comment">// initialize x here</span>
+
+<span class="hljs-comment">// execute ISPC code</span>
 <span class="hljs-built_in">sinx</span>(N, terms, x, result);
 </code></pre>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: sinx.ispc (Interleaved assignment)</span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">int</span> terms, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* result)</span> 
-{ 
-   <span class="hljs-comment">// assume N % programCount = 0 </span>
-   <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=programCount) 
-   { 
-    <span class="hljs-type">int</span> idx = i + programIndex; 
-    <span class="hljs-type">float</span> value = x[idx]; 
-    <span class="hljs-type">float</span> numer = x[idx] * x[idx] * x[idx]; 
-    uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom 
-       numer *= x[idx] * x[idx]; 
-       denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[idx] = value; 
-   } 
+<p><strong>ISPC 代码：<code>sinx.ispc</code></strong>（图中以红色高亮显示 <code>export</code>、<code>uniform</code>、<code>programCount</code>、<code>programIndex</code> 等 ISPC 关键字）</p>
+<pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">int</span> terms,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// assume N % programCount = 0</span>
+    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=programCount)
+    {
+        <span class="hljs-type">int</span> idx = i + programIndex;
+        <span class="hljs-type">float</span> value = x[idx];
+        <span class="hljs-type">float</span> numer = x[idx] * x[idx] * x[idx];
+        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[idx] * x[idx];
+            denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[idx] = value;
+    }
 }
 </code></pre>
-<p>（注：原课件代码中 <code>value += sign * numer / denom</code> 行末省略了分号，此处保留原文。）</p>
-<p><strong>ISPC 的 SPMD 编程抽象语义（Slides 6–7）</strong>：</p>
+<p>（注：原课件代码中 <code>value += sign * numer / denom</code> 行末省略了分号，此处忠实保留原貌。）</p>
+<p><strong>SPMD 编程抽象</strong>（SPMD programming abstraction）：</p>
+<ul>
+<li>调用 ISPC 函数会派生出一组称为 <strong>“Gang”</strong>（实例组）的 ISPC <strong>程序实例</strong>（program instances）。</li>
+<li>所有程序实例<strong>并发地</strong>（concurrently）执行同一份 ISPC 代码。</li>
+<li>当函数返回时，所有程序实例均已执行完毕。</li>
+</ul>
+<hr>
+<h3 id="slide-07-ispc-中-sinx-的-spmd-执行流程示意">Slide 07 · ISPC 中 <code>sin(x)</code> 的 SPMD 执行流程示意</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-07.jpg" alt="Slide 07：ISPC 中 sin(x) 的 SPMD 执行流程示意" loading="lazy" /><figcaption>Slide 07：ISPC 中 sin(x) 的 SPMD 执行流程示意</figcaption></figure>
+<p><strong>ISPC 中的 $\sin(x)$</strong>：使用泰勒级数展开 $\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots$ 计算正弦值。</p>
+<p>左侧展示了 <code>main.cpp</code> 的 C++ 宿主代码，其中以红框重点标出了调用 ISPC 代码的语句：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;sinx_ispc.h&quot;</span></span>
+
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> terms = <span class="hljs-number">5</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* result = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+
+<span class="hljs-comment">// initialize x here</span>
+
+<span class="hljs-comment">// execute ISPC code</span>
+<span class="hljs-built_in">sinx</span>(N, terms, x, result);
+</code></pre>
+<p><strong>SPMD 编程抽象</strong>：</p>
+<ul>
+<li>调用 ISPC 函数会派生出一组称为 <strong>“Gang”</strong> 的 ISPC <strong>程序实例</strong>。</li>
+<li>所有实例<strong>并发</strong>执行 ISPC 代码。</li>
+<li>函数返回时，所有实例均已完成执行。</li>
+</ul>
+<p><strong>右侧执行流图解</strong>（在本示意图中 <code>programCount = 8</code>）：</p>
 <ol>
-<li>宿主 C++ 代码处于串行执行状态；</li>
-<li>调用 ISPC 导出函数 <code>sinx()</code> 时，系统派生出一组被称为 <strong>“Gang（实例组）”</strong> 的 ISPC <strong>程序实例（Program Instances）</strong>（例如图示中 <code>programCount = 8</code>，即 1 到 8 共 8 个实例）；</li>
-<li>Gang 中的所有程序实例<strong>并发执行</strong>相同的 ISPC 函数代码；</li>
-<li>当 <code>sinx()</code> 返回时，Gang 中所有程序实例均已执行完毕，程序恢复宿主 C++ 的串行执行。</li>
+<li><strong>串行执行（C 代码）</strong>：上方一条粗黑色向下箭头表示宿主 C/C++ 单线程顺序执行。</li>
+<li><strong>调用 <code>sinx()</code>，开始执行 <code>programCount</code> 个 <code>sinx()</code> 实例（ISPC 代码）</strong>：进入红框区域，控制流分叉为编号 <code>1 2 3 4 5 6 7 8</code> 的 8 条平行灰色向下箭头，表示 Gang 中的 8 个程序实例并发执行。</li>
+<li><strong><code>sinx()</code> 返回，ISPC 程序实例全部完成，恢复串行执行</strong>：离开红框区域，8 条并行流隐式同步汇合。</li>
+<li><strong>串行执行（C 代码）</strong>：下方重新回到一条粗黑色向下箭头，继续执行后续宿主代码。</li>
 </ol>
-<p><strong>ISPC 核心关键字（Slide 8）</strong>：</p>
+<hr>
+<h3 id="slide-08-ispc-核心关键字与交错分配策略">Slide 08 · ISPC 核心关键字与交错分配策略</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-08.jpg" alt="Slide 08：ISPC 核心关键字与交错分配策略" loading="lazy" /><figcaption>Slide 08：ISPC 核心关键字与交错分配策略</figcaption></figure>
+<p><strong>ISPC 中的 $\sin(x)$</strong>
+将数组元素以 <strong>“交错”</strong>（Interleaved）方式分配给各个程序实例。</p>
+<p>左侧为 C++ 调用代码 <code>main.cpp</code>，右侧为采用交错分配的 <code>sinx.ispc</code> 代码（与 Slide 06 相同，注释为 <code>// assumes N % programCount = 0</code>）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// C++ code: main.cpp</span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;sinx_ispc.h&quot;</span></span>
+
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> terms = <span class="hljs-number">5</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* result = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+
+<span class="hljs-comment">// initialize x here</span>
+
+<span class="hljs-comment">// execute ISPC code</span>
+<span class="hljs-built_in">sinx</span>(N, terms, x, result);
+</code></pre>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: sinx.ispc</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">int</span> terms,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// assumes N % programCount = 0</span>
+    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=programCount)
+    {
+        <span class="hljs-type">int</span> idx = i + programIndex;
+        <span class="hljs-type">float</span> value = x[idx];
+        <span class="hljs-type">float</span> numer = x[idx] * x[idx] * x[idx];
+        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[idx] * x[idx];
+            denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[idx] = value;
+    }
+}
+</code></pre>
+<p><strong>ISPC 核心关键字</strong>（ISPC Keywords）：</p>
+<ul>
+<li><code>programCount</code>：当前 Gang 中<strong>同时执行的程序实例数量</strong>（属于 <code>uniform</code> 值，所有实例看到的数值相同）。</li>
+<li><code>programIndex</code>：<strong>当前实例在 Gang 中的编号（ID）</strong>（属于非一致值，即 <code>varying</code> 类型，每个实例各不相同）。</li>
+<li><code>uniform</code>：一种类型修饰符，表明所有程序实例对该变量都持有<strong>完全相同的值</strong>。使用 <code>uniform</code> <strong>纯粹是为了性能优化，并非保证程序正确性所必需</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-09-程序实例到循环迭代的交错分配图示">Slide 09 · 程序实例到循环迭代的交错分配图示</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-09.jpg" alt="Slide 09：程序实例到循环迭代的交错分配图示" loading="lazy" /><figcaption>Slide 09：程序实例到循环迭代的交错分配图示</figcaption></figure>
+<p><strong>程序实例到循环迭代的交错分配</strong>（Interleaved assignment of program instances to loop iterations）</p>
+<p><strong>图示详解</strong>：</p>
+<ul>
+<li>上方展示输出数组 <code>results</code> 的 16 个连续元素，下标从 <code>0</code> 到 <code>15</code>。</li>
+<li>下方灰框表示一个由 ISPC 程序实例组成的 <strong>“Gang”</strong>，本例中包含 4 个实例（<code>programCount = 4</code>）：
+<ul>
+<li><strong>Instance 0</strong>（<code>programIndex = 0</code>）</li>
+<li><strong>Instance 1</strong>（<code>programIndex = 1</code>）</li>
+<li><strong>Instance 2</strong>（<code>programIndex = 2</code>）</li>
+<li><strong>Instance 3</strong>（<code>programIndex = 3</code>）</li>
+</ul>
+</li>
+<li>箭头映射关系显示了步长为 <code>programCount = 4</code> 的交错分配方式：
+<ul>
+<li>红色箭头从 <strong>Instance 0</strong> 指向数组下标 <code>0</code>、<code>4</code>、<code>8</code>、<code>12</code>；</li>
+<li>蓝色箭头从 <strong>Instance 1</strong> 指向数组下标 <code>1</code>、<code>5</code>、<code>9</code>、<code>13</code>；</li>
+<li>同理，<strong>Instance 2</strong> 负责 <code>2</code>、<code>6</code>、<code>10</code>、<code>14</code>，<strong>Instance 3</strong> 负责 <code>3</code>、<code>7</code>、<code>11</code>、<code>15</code>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-10-ispc-如何利用-simd-指令实现-gang-抽象">Slide 10 · ISPC 如何利用 SIMD 指令实现 Gang 抽象</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-10.jpg" alt="Slide 10：ISPC 利用 SIMD 指令实现 Gang 抽象" loading="lazy" /><figcaption>Slide 10：ISPC 利用 SIMD 指令实现 Gang 抽象</figcaption></figure>
+<p><strong>ISPC 使用 SIMD 指令来实现 Gang 抽象</strong>（ISPC <em>implements</em> the gang abstraction using SIMD instructions）</p>
+<p>左侧代码（<code>main.cpp</code>）与右侧 8 实例执行流图与 Slide 07 一致，下方将<strong>抽象</strong>与<strong>实现</strong>并列对比：</p>
+<ul>
+<li><strong>SPMD 编程抽象</strong>（SPMD programming <strong>abstraction</strong>）：
+<ul>
+<li>调用 ISPC 函数会派生出一组称为“Gang”的 ISPC 程序实例；</li>
+<li>所有实例并发运行 ISPC 代码；</li>
+<li>函数返回时，所有实例均已执行完毕。</li>
+</ul>
+</li>
+<li><strong>ISPC 编译器生成 SIMD 实现</strong>（ISPC compiler generates SIMD <strong>implementation</strong>）：
+<ul>
+<li><strong>一个 Gang 中的实例数量等于硬件的 SIMD 宽度</strong>（或硬件 SIMD 宽度的小倍数）；</li>
+<li>ISPC 编译器生成包含 SIMD 向量指令的二进制目标文件（<code>.o</code>）；</li>
+<li>C++ 代码像常规链接一样链接该目标文件即可调用。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-11-ispc-中的-sinx-版本-2分块分配">Slide 11 · ISPC 中的 <code>sin(x)</code> 版本 2：分块分配</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-11.jpg" alt="Slide 11：ISPC 中的 sin(x) 版本 2——分块分配" loading="lazy" /><figcaption>Slide 11：ISPC 中的 sin(x) 版本 2——分块分配</figcaption></figure>
+<p><strong>ISPC 中的 $\sin(x)$：版本 2</strong>
+将数组元素以 <strong>“分块”</strong>（Blocked）方式分配给各个程序实例。</p>
+<p><strong>C++ 代码：<code>main.cpp</code></strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;sinx_ispc.h&quot;</span></span>
+
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> terms = <span class="hljs-number">5</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* result = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+
+<span class="hljs-comment">// initialize x here</span>
+
+<span class="hljs-comment">// execute ISPC code</span>
+<span class="hljs-built_in">sinx</span>(N, terms, x, result);
+</code></pre>
+<p><strong>ISPC 代码：<code>sinx.ispc</code></strong></p>
+<pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">int</span> terms,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// assume N % programCount = 0</span>
+    uniform <span class="hljs-type">int</span> count = N / programCount;
+    <span class="hljs-type">int</span> start = programIndex * count;
+    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;count; i++)
+    {
+        <span class="hljs-type">int</span> idx = start + i;
+        <span class="hljs-type">float</span> value = x[idx];
+        <span class="hljs-type">float</span> numer = x[idx] * x[idx] * x[idx];
+        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[idx] * x[idx];
+            denom *= (j+<span class="hljs-number">3</span>) * (j+<span class="hljs-number">4</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[idx] = value;
+    }
+}
+</code></pre>
+<p>（注：原课件中该页分母更新误写为 <code>denom *= (j+3) * (j+4);</code>，与 Slide 06 正确的 <code>(2*j+2) * (2*j+3)</code> 略有笔误，此处忠实保留原课件代码；关键改动在于外层循环改为每个实例连续处理 <code>count = N / programCount</code> 个元素。）</p>
+<hr>
+<h3 id="slide-12-程序实例到循环迭代的分块分配图示">Slide 12 · 程序实例到循环迭代的分块分配图示</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-12.jpg" alt="Slide 12：程序实例到循环迭代的分块分配图示" loading="lazy" /><figcaption>Slide 12：程序实例到循环迭代的分块分配图示</figcaption></figure>
+<p><strong>程序实例到循环迭代的分块分配</strong>（Blocked assignment of program instances to loop iterations）</p>
+<p><strong>图示详解</strong>：</p>
+<ul>
+<li>上方展示输出数组 <code>results</code> 的 16 个连续元素（下标 <code>0</code> 至 <code>15</code>）。</li>
+<li>下方灰框为包含 4 个实例的 ISPC 程序实例“Gang”（<code>programCount = 4</code>）：<strong>Instance 0</strong> 至 <strong>Instance 3</strong>。</li>
+<li>每个实例分得数组中一段连续的块：
+<ul>
+<li>红色箭头从 <strong>Instance 0</strong>（<code>programIndex = 0</code>）指向下标 <code>0</code>、<code>1</code>、<code>2</code>、<code>3</code>；</li>
+<li>蓝色箭头从 <strong>Instance 1</strong>（<code>programIndex = 1</code>）指向下标 <code>4</code>、<code>5</code>、<code>6</code>、<code>7</code>；</li>
+<li>同理，<strong>Instance 2</strong> 负责 <code>8</code>、<code>9</code>、<code>10</code>、<code>11</code>，<strong>Instance 3</strong> 负责 <code>12</code>、<code>13</code>、<code>14</code>、<code>15</code>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-13-调度分析交错分配与连续向量加载packed-load">Slide 13 · 调度分析：交错分配与连续向量加载（Packed Load）</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-13.jpg" alt="Slide 13：交错分配的 SIMD 调度与打包加载指令" loading="lazy" /><figcaption>Slide 13：交错分配的 SIMD 调度与打包加载指令</figcaption></figure>
+<p><strong>调度方式：交错分配</strong>（Schedule: interleaved assignment）</p>
+<p>上方灰框为包含 4 个实例的 ISPC Gang（<code>programCount = 4</code>），左侧时间轴（<code>time</code>）自上而下依次推进外层循环迭代（图中标注为 <code>i=0</code>、<code>i=1</code>、<code>i=2</code>、<code>i=3</code> 四个时间步）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">关键字</th>
-<th style="text-align:left">语义说明</th>
-<th style="text-align:left">类型属性</th>
+<th style="text-align:left">时间步</th>
+<th style="text-align:center">Instance 0 (<code>programIndex = 0</code>)</th>
+<th style="text-align:center">Instance 1 (<code>programIndex = 1</code>)</th>
+<th style="text-align:center">Instance 2 (<code>programIndex = 2</code>)</th>
+<th style="text-align:center">Instance 3 (<code>programIndex = 3</code>)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><code>programCount</code></td>
-<td style="text-align:left">当前 Gang 中同时执行的程序实例总数</td>
-<td style="text-align:left"><code>uniform</code> 值（所有实例相同）</td>
+<td style="text-align:left"><code>i=0</code>（红框标出，<code>_mm_load_ps1</code>）</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>2</code></td>
+<td style="text-align:center"><code>3</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><code>programIndex</code></td>
-<td style="text-align:left">当前程序实例在 Gang 中的唯一编号（$0, 1, \dots, \text{programCount}-1$）</td>
-<td style="text-align:left"><code>varying</code> 值（非一致，各实例不同）</td>
+<td style="text-align:left"><code>i=1</code></td>
+<td style="text-align:center"><code>4</code></td>
+<td style="text-align:center"><code>5</code></td>
+<td style="text-align:center"><code>6</code></td>
+<td style="text-align:center"><code>7</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><code>uniform</code></td>
-<td style="text-align:left">类型修饰符，声明该变量在 Gang 内所有程序实例中具有完全相同的值</td>
-<td style="text-align:left"><strong>纯性能优化提示</strong>，非正确性必需</td>
+<td style="text-align:left"><code>i=2</code></td>
+<td style="text-align:center"><code>8</code></td>
+<td style="text-align:center"><code>9</code></td>
+<td style="text-align:center"><code>10</code></td>
+<td style="text-align:center"><code>11</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>i=3</code></td>
+<td style="text-align:center"><code>12</code></td>
+<td style="text-align:center"><code>13</code></td>
+<td style="text-align:center"><code>14</code></td>
+<td style="text-align:center"><code>15</code></td>
 </tr>
 </tbody>
 </table></div>
-<p>默认情况下，ISPC 中未加 <code>uniform</code> 修饰的变量均为 <strong><code>varying</code>（各实例独立）</strong> 类型，例如上述代码中的 <code>idx</code>、<code>value</code>、<code>numer</code>。</p>
-<h3 id="23-交错分配与分块分配simd-底层实现剖析slides-914">2.3 交错分配与分块分配：SIMD 底层实现剖析（Slides 9–14）</h3>
-<h4>ISPC 如何实现 Gang 抽象（Slide 10）</h4>
-<p>虽然程序员在抽象层面将 Gang 视为多个并发执行的逻辑程序实例，但在底层实现上，<strong>ISPC 编译器利用单核上的 SIMD 向量指令来实现 Gang 抽象</strong>：</p>
+<p><strong>左下角核心结论</strong>：</p>
 <ul>
-<li>一个 Gang 中的程序实例数（<code>programCount</code>）通常等于目标硬件的 SIMD 宽度（或 SIMD 宽度的小倍数，如 SSE4 的 4-wide 或 AVX 的 8-wide）；</li>
-<li>ISPC 编译器生成包含 SIMD 向量指令的标准目标文件（<code>.o</code>）；</li>
-<li>C++ 代码像链接普通 C 目标文件一样与之链接并调用。</li>
+<li>单条 <strong>“打包加载”</strong>（packed load）SSE 指令（课件标注为 <code>_mm_load_ps1</code>）即可高效地为所有程序实例完成：<pre><code class="hljs language-c"><span class="hljs-type">float</span> value = x[idx];
+</code></pre>
+因为在同一时刻 4 个实例访问的 4 个数值（如 <code>0, 1, 2, 3</code>）在内存中是<strong>连续存放</strong>的。</li>
 </ul>
-<h4>版本 1：交错分配（Interleaved Assignment，Slides 8–9, 13）</h4>
-<p>在前述版本中，外层循环步长为 <code>programCount</code>，第 <code>programIndex</code> 个实例在第 <code>i</code> 轮处理索引 <code>idx = i + programIndex</code>。以 <code>programCount = 4</code>、数组长度为 16 为例：</p>
+<p>（译者注：SSE 中加载 4 个连续单精度浮点数的内联函数实际上是 <code>_mm_load_ps</code> / <code>_mm_loadu_ps</code>，原课件文字写作 <code>_mm_load_ps1</code>。）</p>
+<p><strong>右下角对应代码片段</strong>：</p>
+<pre><code class="hljs language-c">...
+<span class="hljs-comment">// assumes N % programCount = 0</span>
+<span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=programCount)
+{
+    <span class="hljs-type">int</span> idx = i + programIndex;
+    <span class="hljs-type">float</span> value = x[idx];
+...
+</code></pre>
+<hr>
+<h3 id="slide-14-调度分析分块分配与非连续聚集加载gather">Slide 14 · 调度分析：分块分配与非连续聚集加载（Gather）</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-14.jpg" alt="Slide 14：分块分配的 SIMD 调度与 Gather 聚集加载指令" loading="lazy" /><figcaption>Slide 14：分块分配的 SIMD 调度与 Gather 聚集加载指令</figcaption></figure>
+<p><strong>调度方式：分块分配</strong>（Schedule: blocked assignment）</p>
+<p>同样是包含 4 个实例的 ISPC Gang（<code>programCount = 4</code>），左侧时间轴（<code>time</code>）自上而下推进 <code>i=0</code> 至 <code>i=3</code> 四个时间步：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">程序实例</th>
-<th style="text-align:left">分配到的输出数组元素索引</th>
+<th style="text-align:left">时间步</th>
+<th style="text-align:center">Instance 0 (<code>programIndex = 0</code>)</th>
+<th style="text-align:center">Instance 1 (<code>programIndex = 1</code>)</th>
+<th style="text-align:center">Instance 2 (<code>programIndex = 2</code>)</th>
+<th style="text-align:center">Instance 3 (<code>programIndex = 3</code>)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">Instance 0 (<code>programIndex = 0</code>)</td>
-<td style="text-align:left"><code>0, 4, 8, 12</code></td>
+<td style="text-align:left"><code>i=0</code>（红框标出，<code>_mm_i32gather</code>）</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>4</code></td>
+<td style="text-align:center"><code>8</code></td>
+<td style="text-align:center"><code>12</code></td>
 </tr>
 <tr>
-<td style="text-align:left">Instance 1 (<code>programIndex = 1</code>)</td>
-<td style="text-align:left"><code>1, 5, 9, 13</code></td>
+<td style="text-align:left"><code>i=1</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>5</code></td>
+<td style="text-align:center"><code>9</code></td>
+<td style="text-align:center"><code>13</code></td>
 </tr>
 <tr>
-<td style="text-align:left">Instance 2 (<code>programIndex = 2</code>)</td>
-<td style="text-align:left"><code>2, 6, 10, 14</code></td>
+<td style="text-align:left"><code>i=2</code></td>
+<td style="text-align:center"><code>2</code></td>
+<td style="text-align:center"><code>6</code></td>
+<td style="text-align:center"><code>10</code></td>
+<td style="text-align:center"><code>14</code></td>
 </tr>
 <tr>
-<td style="text-align:left">Instance 3 (<code>programIndex = 3</code>)</td>
-<td style="text-align:left"><code>3, 7, 11, 15</code></td>
+<td style="text-align:left"><code>i=3</code></td>
+<td style="text-align:center"><code>3</code></td>
+<td style="text-align:center"><code>7</code></td>
+<td style="text-align:center"><code>11</code></td>
+<td style="text-align:center"><code>15</code></td>
 </tr>
 </tbody>
 </table></div>
-<p>观察按时间步推进的执行调度（Slide 13）：</p>
+<p><strong>左下角核心结论</strong>：</p>
 <ul>
-<li><code>i = 0</code> 时，4 个实例同时访问元素 <code>[0, 1, 2, 3]</code>；</li>
-<li><code>i = 4</code>（第 2 轮）时，4 个实例同时访问元素 <code>[4, 5, 6, 7]</code>；</li>
-<li><code>i = 8</code>（第 3 轮）时，访问 <code>[8, 9, 10, 11]</code>；</li>
-<li><code>i = 12</code>（第 4 轮）时，访问 <code>[12, 13, 14, 15]</code>。</li>
+<li>此时 <code>float value = x[idx];</code> 在同一时钟步访问的是内存中 <strong>4 个不连续的地址</strong>（例如 <code>i=0</code> 时为 <code>0, 4, 8, 12</code>）。</li>
+<li>因此底层需要借助 <strong>“gather”</strong>（聚集）指令（如红框右侧标注的 <code>_mm_i32gather</code>）来实现该加载操作。</li>
+<li><code>gather</code> 是一条结构更复杂、执行代价更高的 SIMD 指令（在 x86 平台上直到 2013 年才作为 <strong>AVX2</strong> 指令集的一部分引入）。</li>
 </ul>
-<p>由于同一时刻 4 个程序实例访问的 4 个浮点数值在内存中<strong>完全连续</strong>，语句 <code>float value = x[idx];</code> 可由单条高效的<strong>打包向量加载（Packed Load）</strong> SSE/AVX 指令完成（原课件标注为 <code>_mm_load_ps1</code> 示意，实际连续向量加载对应 <code>_mm_load_ps</code> / <code>_mm_loadu_ps</code>）。</p>
-<h4>版本 2：分块分配（Blocked Assignment，Slides 11–12, 14）</h4>
-<p>若改用分块分配方式，每个程序实例负责一段连续区间：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: sinx.ispc (Blocked assignment)</span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">int</span> terms, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* result)</span> 
-{ 
-   <span class="hljs-comment">// assume N % programCount = 0 </span>
-   uniform <span class="hljs-type">int</span> count = N / programCount; 
-   <span class="hljs-type">int</span> start = programIndex * count; 
-   <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;count; i++) 
-   { 
-    <span class="hljs-type">int</span> idx = start + i; 
-    <span class="hljs-type">float</span> value = x[idx]; 
-    <span class="hljs-type">float</span> numer = x[idx] * x[idx] * x[idx]; 
-    uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom 
-       numer *= x[idx] * x[idx]; 
-       denom *= (j+<span class="hljs-number">3</span>) * (j+<span class="hljs-number">4</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[idx] = value; 
-   } 
+<p><strong>右下角对应代码片段</strong>：</p>
+<pre><code class="hljs language-c">uniform <span class="hljs-type">int</span> count = N / programCount;
+<span class="hljs-type">int</span> start = programIndex * count;
+<span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;count; i++) {
+    <span class="hljs-type">int</span> idx = start + i;
+    <span class="hljs-type">float</span> value = x[idx];
+...
+</code></pre>
+<hr>
+<h3 id="slide-15-使用-foreach-提升抽象层级">Slide 15 · 使用 <code>foreach</code> 提升抽象层级</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-15.jpg" alt="Slide 15：使用 foreach 提升抽象层级" loading="lazy" /><figcaption>Slide 15：使用 foreach 提升抽象层级</figcaption></figure>
+<p><strong>借助 <code>foreach</code> 提升抽象层级</strong>（Raising level of abstraction with <code>foreach</code>）</p>
+<p>使用泰勒级数展开 $\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots$ 计算数组元素的正弦值。</p>
+<p><strong>C++ 代码：<code>main.cpp</code></strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;sinx_ispc.h&quot;</span></span>
+
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> terms = <span class="hljs-number">5</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* result = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+
+<span class="hljs-comment">// initialize x here</span>
+
+<span class="hljs-comment">// execute ISPC code</span>
+<span class="hljs-built_in">sinx</span>(N, terms, x, result);
+</code></pre>
+<p><strong>ISPC 代码：<code>sinx.ispc</code></strong>（图中以红框突出标出 <code>foreach (i = 0 ... N)</code> 一行）</p>
+<pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">int</span> terms,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* result)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[idx] = value;
+    }
 }
 </code></pre>
-<p>（注：原课件 Slide 11 中 <code>denom *= (j+3) * (j+4);</code> 为笔误，泰勒级数奇次阶乘递推应与 Slide 6 一致为 <code>denom *= (2*j+2) * (2*j+3);</code>，此处按原课件逐字保留并注明。）</p>
-<p>以 <code>programCount = 4</code>、数组长度为 16 为例，各实例负责的数组元素为：</p>
+<p>（注：原课件中末行遗留笔误写作 <code>result[idx] = value;</code>，实际应为 <code>result[i] = value;</code>。）</p>
+<p><strong><code>foreach</code>：ISPC 的核心语言构造</strong></p>
 <ul>
-<li>Instance 0：<code>0, 1, 2, 3</code></li>
-<li>Instance 1：<code>4, 5, 6, 7</code></li>
-<li>Instance 2：<code>8, 9, 10, 11</code></li>
-<li>Instance 3：<code>12, 13, 14, 15</code></li>
-</ul>
-<p>但在按时间步同步推进的 SIMD 执行调度中（Slide 14）：</p>
+<li><strong><code>foreach</code> 用于声明并行循环迭代</strong>：
 <ul>
-<li><code>i = 0</code> 时，4 个实例同时访问 <code>[0, 4, 8, 12]</code>；</li>
-<li><code>i = 1</code> 时，同时访问 <code>[1, 5, 9, 13]</code>；</li>
-<li><code>i = 2</code> 时，同时访问 <code>[2, 6, 10, 14]</code>；</li>
-<li><code>i = 3</code> 时，同时访问 <code>[3, 7, 11, 15]</code>。</li>
+<li>程序员通过它表达的是：这些迭代需要由<strong>一个 Gang 中的所有实例协作完成</strong>。</li>
 </ul>
-<p>此时 <code>float value = x[idx];</code> 在每一拍触及的 4 个内存地址<strong>彼此不连续（跨步访问）</strong>，无法使用单条连续向量加载指令，必须借助 <strong>Gather（聚集加载）</strong> 指令（如 <code>_mm_i32gather</code>）。Gather 是一条更复杂、硬件代价显著更高的 SIMD 指令，且直到 2013 年随 AVX2 指令集才引入 x86 处理器。</p>
-<h3 id="24-利用-foreach-提升抽象层级slides-1516">2.4 利用 <code>foreach</code> 提升抽象层级（Slides 15–16）</h3>
-<p>为了避免程序员手动编码迭代映射逻辑，ISPC 提供了核心语言构造 <code>foreach</code>：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: sinx.ispc (using foreach)</span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">int</span> terms, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* result)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-    <span class="hljs-type">float</span> value = x[i]; 
-    <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i]; 
-    uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom 
-       numer *= x[i] * x[i]; 
-       denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[idx] = value; 
-   } 
+</li>
+<li><strong>由 ISPC 实现来决定如何将迭代分配给 Gang 中的程序实例</strong>：
+<ul>
+<li>当前的 ISPC <strong>实现</strong>采用静态交错分配（static interleaved assignment），但该<strong>抽象本身允许采用其他不同的分配方式</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-16-ispc-总结抽象-vs-实现">Slide 16 · ISPC 总结：抽象 vs. 实现</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-16.jpg" alt="Slide 16：ISPC 总结——抽象与实现" loading="lazy" /><figcaption>Slide 16：ISPC 总结——抽象与实现</figcaption></figure>
+<p><strong>ISPC：抽象 vs. 实现</strong></p>
+<ul>
+<li><strong>单程序多数据（SPMD）编程模型</strong>：
+<ul>
+<li>程序员的“心智模型”是：运行一个 Gang 等价于派生出 <code>programCount</code> 个逻辑指令流（每个指令流拥有各自不同的 <code>programIndex</code> 值）。</li>
+<li>这就是<strong>编程抽象</strong>。</li>
+<li>程序是围绕这一抽象编写的。</li>
+</ul>
+</li>
+<li><strong>单指令多数据（SIMD）底层实现</strong>：
+<ul>
+<li>ISPC 编译器生成向量指令（如 SSE4 或 AVX），用以执行一个 ISPC Gang 所描述的计算逻辑。</li>
+<li>ISPC 编译器自动处理条件控制流到向量指令的映射（例如通过向量通道掩码 masking vector lanes 等机制）。</li>
+</ul>
+</li>
+<li><strong>ISPC 的语义有时会显得微妙而棘手</strong>：
+<ul>
+<li>SPMD 抽象 + <code>uniform</code> 值机制（这让底层实现细节在一定程度上透过抽象“显露”了出来）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-17-ispc-讨论求和归约reduction与类型检查">Slide 17 · ISPC 讨论：求和“归约”（Reduction）与类型检查</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-17.jpg" alt="Slide 17：ISPC 讨论——数组求和归约与类型错误" loading="lazy" /><figcaption>Slide 17：ISPC 讨论——数组求和归约与类型错误</figcaption></figure>
+<p><strong>ISPC 讨论：求和“归约”（sum “reduction”）</strong>
+任务：并行计算数组中所有元素的总和。</p>
+<p><strong>左侧错误写法：<code>sumall1</code></strong>（图中红框标出 <code>sum += x[i];</code> 并以红色箭头指向下方报错解释）</p>
+<pre><code class="hljs language-c">export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall1</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x)</span>
+{
+    uniform <span class="hljs-type">float</span> sum = <span class="hljs-number">0.0f</span>;
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        sum += x[i];
+    }
+
+    <span class="hljs-keyword">return</span> sum;
 }
 </code></pre>
-<p>（注：原课件 Slide 15 末行 <code>result[idx] = value;</code> 沿用了前页变量名，语义上应为 <code>result[i] = value;</code>。）</p>
-<p><strong><code>foreach</code> 的抽象语义（Slide 15）</strong>：</p>
+<p><strong>错误原因分析</strong>：</p>
 <ul>
-<li><code>foreach</code> 声明了一组可并行执行的循环迭代，程序员仅表达：“这些迭代由 Gang 内的程序实例协同完成”；</li>
-<li>具体将哪些迭代分配给哪个程序实例，完全交由 ISPC 实现决定；</li>
-<li>当前 ISPC 编译器实现采用<strong>静态交错分配</strong>（从而天然获得连续向量加载优势），但该抽象本身允许未来采用其他分配策略。</li>
+<li><code>sum</code> 的类型是 <code>uniform float</code>（所有程序实例共享同一份变量副本）。</li>
+<li><code>x[i]</code> <strong>不是</strong>一个 <code>uniform</code> 表达式（每个程序实例读取的数值互不相同，属于 <code>varying</code>）。</li>
+<li><strong>结果</strong>：触发<strong>编译期类型错误</strong>（compile-time type error）。</li>
 </ul>
-<p><strong>总结：ISPC 的抽象 vs. 实现（Slide 16）</strong>：</p>
-<ul>
-<li><strong>SPMD 编程模型（抽象）</strong>：程序员在心智模型中将运行一个 Gang 理解为派生 <code>programCount</code> 条逻辑指令流（各自拥有不同的 <code>programIndex</code>），并据此编写程序。</li>
-<li><strong>SIMD 实现</strong>：ISPC 编译器生成 SSE4 或 AVX 向量指令来承载 Gang 逻辑，并自动通过<strong>向量通道掩码（Masking Vector Lanes）</strong>将条件控制流映射为向量指令。</li>
-<li><strong>语义微妙之处</strong>：ISPC 在 SPMD 抽象中混合了 <code>uniform</code> 关键字，使得底层 SIMD 实现细节一定程度上透过抽象层显露出来。</li>
-</ul>
-<h3 id="25-ispc-讨论求和归约sum-reductionslides-1718">2.5 ISPC 讨论：求和归约（Sum Reduction，Slides 17–18）</h3>
-<p>考虑并行计算数组所有元素之和。以下是两种写法对比：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// 版本 1：编译期类型错误！</span>
-export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall1</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">float</span>* x)</span> 
-{ 
-   uniform <span class="hljs-type">float</span> sum = <span class="hljs-number">0.0f</span>; 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-      sum += x[i]; 
-   } 
-    
-   <span class="hljs-keyword">return</span> sum; 
+<p><strong>右侧正确的 ISPC 解法：<code>sumall2</code></strong>（Correct ISPC solution）</p>
+<pre><code class="hljs language-c">export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall2</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x)</span>
+{
+    uniform <span class="hljs-type">float</span> sum;
+    <span class="hljs-type">float</span> partial = <span class="hljs-number">0.0f</span>;
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        partial += x[i];
+    }
+
+    <span class="hljs-comment">// from ISPC math library</span>
+    sum = reduce_add(partial);
+
+    <span class="hljs-keyword">return</span> sum;
 }
 </code></pre>
-<p>在 <code>sumall1</code> 中，<code>sum</code> 的类型为 <code>uniform float</code>（所有程序实例共享唯一一份拷贝），而 <code>x[i]</code> 是非一致（<code>varying</code>）表达式（每个程序实例读取不同的数组元素值）。将 <code>varying</code> 值累加到 <code>uniform</code> 变量上会导致<strong>编译期类型错误（compile-time type error）</strong>。</p>
-<p>正确的 ISPC 实现如下：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// 版本 2：正确的 ISPC 实现</span>
-export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall2</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">float</span>* x)</span> 
-{ 
-   uniform <span class="hljs-type">float</span> sum; 
-   <span class="hljs-type">float</span> partial = <span class="hljs-number">0.0f</span>; 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-      partial += x[i]; 
-   } 
-   <span class="hljs-comment">// from ISPC math library </span>
-   sum = reduce_add(partial); 
-    
-   <span class="hljs-keyword">return</span> sum; 
+<hr>
+<h3 id="slide-18-ispc-求和归约的底层-avx-内联函数等价实现">Slide 18 · ISPC 求和归约的底层 AVX 内联函数等价实现</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-18.jpg" alt="Slide 18：ISPC 求和归约与手写 C + AVX 内联函数实现对比" loading="lazy" /><figcaption>Slide 18：ISPC 求和归约与手写 C + AVX 内联函数实现对比</figcaption></figure>
+<p><strong>ISPC 讨论：求和“归约”</strong>
+任务：并行计算数组中所有元素的总和。</p>
+<p><strong>工作原理说明</strong>：</p>
+<ul>
+<li>每个程序实例在本地累加一个<strong>私有的部分和</strong> <code>partial</code>（无需跨实例通信）。</li>
+<li>循环结束后，使用跨实例通信原语 <code>reduce_add()</code> 将所有部分和相加汇总。对所有程序实例而言，最终得到的总和完全一致（<code>reduce_add()</code> 返回 <code>uniform float</code> 类型）。</li>
+<li>右侧的 ISPC 代码在底层的执行方式，类似于下方手写的 <strong>C + AVX 内联函数（intrinsics）</strong> 实现：*</li>
+</ul>
+<p><strong>右侧 ISPC 代码</strong>：</p>
+<pre><code class="hljs language-c">export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall2</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x)</span>
+{
+    uniform <span class="hljs-type">float</span> sum;
+    <span class="hljs-type">float</span> partial = <span class="hljs-number">0.0f</span>;
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        partial += x[i];
+    }
+
+    <span class="hljs-comment">// from ISPC math library</span>
+    sum = reduce_add(partial);
+
+    <span class="hljs-keyword">return</span> sum;
 }
 </code></pre>
+<p><strong>左下角等价 C + AVX 内联函数实现</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">float</span> <span class="hljs-title function_">sumall2</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span>* x)</span> {
+    <span class="hljs-type">float</span> tmp[<span class="hljs-number">8</span>]; <span class="hljs-comment">// assume 16-byte alignment</span>
+    __mm256 partial = _mm256_broadcast_ss(<span class="hljs-number">0.0f</span>);
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=<span class="hljs-number">8</span>)
+        partial = _mm256_add_ps(partial, _mm256_load_ps(&amp;x[i]));
+
+    _mm256_store_ps(tmp, partial);
+
+    <span class="hljs-type">float</span> sum = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">8</span>; i++)
+        sum += tmp[i];
+
+    <span class="hljs-keyword">return</span> sum;
+}
+</code></pre>
+<p>（译者注：原课件手写伪代码中类型写作 <code>__mm256</code>、注释写作 16 字节对齐；标准 AVX 内联函数类型名为 <code>__m256</code>，且对齐加载 <code>_mm256_load_ps</code> 实际要求 32 字节对齐。）</p>
+<blockquote>
+<p><strong>* 自我检测（Self-test）</strong>：如果你能彻底理解为什么下方这段 AVX 实现完全符合 ISPC Gang 抽象的语义，那么你对 ISPC 就已经掌握得非常扎实了。</p>
+</blockquote>
+<hr>
+<h3 id="slide-19-ispc-任务tasks与多核并行">Slide 19 · ISPC 任务（Tasks）与多核并行</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-19.jpg" alt="Slide 19：ISPC 任务与多核并行" loading="lazy" /><figcaption>Slide 19：ISPC 任务与多核并行</figcaption></figure>
+<p><strong>ISPC 任务（ISPC tasks）</strong></p>
 <ul>
-<li>每个程序实例在各自的私有 <code>varying</code> 变量 <code>partial</code> 中累加部分和（<strong>零通信开销</strong>）；</li>
-<li>循环结束后，通过跨实例通信原语 <code>reduce_add(partial)</code> 将各实例的部分和相加，所有实例得到相同的总和（<code>reduce_add()</code> 返回 <code>uniform float</code>）。</li>
+<li>ISPC 的 <strong>Gang 抽象</strong>是在<strong>单个 CPU 核心</strong>上通过 SIMD 指令实现的。</li>
+<li>因此……前面所有幻灯片里展示的代码，在 GHC 机房的四核机器上实际都<strong>只会运行在四个核心中的某一个核心上</strong>。</li>
+<li>ISPC 还提供了另一种抽象——<strong>“task”（任务）</strong>，专门用于实现<strong>多核并行执行</strong>。具体用法留待同学们课后自行阅读文档了解。</li>
 </ul>
-<p>上述 ISPC 代码的执行方式等价于以下手写 C + AVX 内建函数（Intrinsics）实现（Slide 18）：</p>
-<pre><code class="hljs language-c"><span class="hljs-type">float</span> <span class="hljs-title function_">sumall2</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span>* x)</span> { 
-  <span class="hljs-type">float</span> tmp[<span class="hljs-number">8</span>];  <span class="hljs-comment">// assume 16-byte alignment </span>
-  __mm256 partial = _mm256_broadcast_ss(<span class="hljs-number">0.0f</span>); 
-  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=<span class="hljs-number">8</span>) 
-    partial = _mm256_add_ps(partial, _mm256_load_ps(&amp;x[i])); 
-  _mm256_store_ps(tmp, partial); 
-  <span class="hljs-type">float</span> sum = <span class="hljs-number">0.f</span>; 
-  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">8</span>; i++) 
-    sum += tmp[i]; 
-  <span class="hljs-keyword">return</span> sum; 
+<hr>
+<h2 id="3-系统分层与三大通信抽象总览slides-2024">3. 系统分层与三大通信抽象总览（Slides 20–24）</h2>
+<h3 id="slide-20-后半讲导览三大并行编程模型与三大机器体系结构">Slide 20 · 后半讲导览：三大并行编程模型与三大机器体系结构</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-20.jpg" alt="Slide 20：后半讲导览——三大编程模型与三大机器体系结构" loading="lazy" /><figcaption>Slide 20：后半讲导览——三大编程模型与三大机器体系结构</figcaption></figure>
+<p><strong>本讲的后半部分</strong></p>
+<ul>
+<li><strong>三种并行编程模型</strong>（Three parallel programming models）：
+<ul>
+<li>它们之间的核心区别在于向程序员呈现的<strong>通信抽象</strong>（communication abstractions）不同。</li>
+<li>编程模型深刻影响程序员在编写并行程序时的思维方式。</li>
+</ul>
+</li>
+<li><strong>三种机器体系结构</strong>（Three machine architectures）：
+<ul>
+<li>即硬件向底层软件暴露的抽象接口。</li>
+<li>通常直接反映了硬件底层实现所具备的能力。</li>
+</ul>
+</li>
+<li>接下来我们将重点关注它们在<strong>通信与协作</strong>机制上的差异。</li>
+</ul>
+<hr>
+<h3 id="slide-21-系统分层结构接口实现接口">Slide 21 · 系统分层结构：接口、实现、接口……</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-21.jpg" alt="Slide 21：系统分层结构——接口与实现交替堆叠" loading="lazy" /><figcaption>Slide 21：系统分层结构——接口与实现交替堆叠</figcaption></figure>
+<p><strong>系统分层：接口、实现、接口……</strong>（System layers: interface, implementation, interface, ...）</p>
+<p>图示自上而下展示了并行计算系统的完整层次结构，并用颜色与字体区分三类要素：</p>
+<ul>
+<li><strong>蓝色斜体文字</strong>：抽象 / 概念（abstraction / concept）</li>
+<li><strong>红色斜体文字</strong>：系统接口（system interface）</li>
+<li><strong>黑色正体文字</strong>：系统实现（system implementation）</li>
+</ul>
+<p><strong>自顶向下的层级解析</strong>：</p>
+<ol>
+<li><strong>并行应用程序（Parallel Applications）</strong>（黑色实现层）</li>
+<li>虚线框内为 <strong>“编程模型”（Programming model，提供思考程序结构的思维框架）</strong>（蓝色抽象层），包含两大核心抽象：
+<ul>
+<li>描述并发、并行或独立计算的抽象（Abstractions for describing concurrent, parallel, or independent computation）</li>
+<li>描述通信的抽象（Abstractions for describing communication）</li>
+</ul>
+</li>
+<li><em>红色分界线接口</em>：<strong>语言或库提供的原语 / 机制</strong>（Language or library primitives/mechanisms）</li>
+<li><strong>编译器和/或并行运行时</strong>（Compiler and/or parallel runtime）（浅灰实现层）</li>
+<li><em>红色分界线接口</em>：<strong>操作系统系统调用 API</strong>（OS system call API）</li>
+<li><strong>操作系统</strong>（Operating system）（浅灰实现层）</li>
+<li><em>加粗红色分界线接口</em>：<strong>硬件体系结构（软硬件边界）</strong>（Hardware Architecture, HW/SW boundary）</li>
+<li><strong>微架构（硬件实现）</strong>（Micro-architecture, hardware implementation）（深灰实现层）</li>
+</ol>
+<hr>
+<h3 id="slide-22-实例使用-pthreads-表达并行性">Slide 22 · 实例：使用 pthreads 表达并行性</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-22.jpg" alt="Slide 22：使用 pthreads 表达并行性的系统分层映射" loading="lazy" /><figcaption>Slide 22：使用 pthreads 表达并行性的系统分层映射</figcaption></figure>
+<p><strong>实例：使用 pthreads 表达并行性</strong>（Example: expressing parallelism with pthreads）</p>
+<p>同样沿用三色图例（蓝色斜体：抽象/概念；红色斜体：系统接口；黑色正体：系统实现），图示以向下箭头勾勒出 pthreads 程序的完整调用链：</p>
+<ol>
+<li><strong>并行应用（Parallel Application）</strong></li>
+<li>虚线框（<strong>线程编程模型</strong>，Thread Programming model）：<strong>并发计算抽象——线程（a thread）</strong></li>
+<li>↓ 通过红色接口 <strong><code>pthread_create()</code></strong></li>
+<li>↓ 进入 <strong><code>pthread</code> 库实现</strong>（pthread library implementation）</li>
+<li>↓ 通过红色接口 <strong>系统调用 API（System call API）</strong> 进入 <strong>操作系统支持：内核线程管理</strong>（OS support: kernel thread management）</li>
+<li>↓ 跨越加粗红色软硬件边界 <strong><code>x86-64</code></strong></li>
+<li>落地到最底层的 <strong>现代多核 CPU</strong>（modern multi-core CPU）</li>
+</ol>
+<hr>
+<h3 id="slide-23-实例使用-ispc-表达并行性">Slide 23 · 实例：使用 ISPC 表达并行性</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-23.jpg" alt="Slide 23：使用 ISPC 表达并行性的系统分层映射" loading="lazy" /><figcaption>Slide 23：使用 ISPC 表达并行性的系统分层映射</figcaption></figure>
+<p><strong>实例：使用 ISPC 表达并行性</strong>（Example: expressing parallelism with ISPC）</p>
+<p>图示清晰对比了 ISPC Gang 模型与 pthreads 在系统分层路径上的本质差异：</p>
+<ol>
+<li><strong>并行应用（Parallel Applications）</strong></li>
+<li>虚线框（<strong>ISPC 编程模型</strong>，ISPC Programming model）：<strong>描述并行计算的抽象</strong>：
+<ul>
+<li>
+<ol>
+<li>用于显式指定<strong>同时执行</strong>（真并行，true parallelism）的抽象（即调用 ISPC 函数派生 Gang）</li>
+</ol>
+</li>
+<li>
+<ol start="2">
+<li>用于指定<strong>独立工作</strong>（潜在并行，potentially parallel）的抽象（即 <code>foreach</code> 迭代）</li>
+</ol>
+</li>
+</ul>
+</li>
+<li>↓ 通过红色接口 <strong>ISPC 语言（调用 ISPC 函数、<code>foreach</code> 构造）</strong></li>
+<li>↓ 进入 <strong>ISPC 编译器</strong>（ISPC compiler）</li>
+<li>↓ <strong>关键视觉特征</strong>：向下箭头<strong>完全绕过了</strong>右侧的 <strong>系统调用 API / 操作系统支持</strong>（OS support），直接穿透到加粗红色软硬件边界 <strong><code>x86-64</code>（包含 AVX 向量指令）</strong>！</li>
+<li>落地到最底层的 <strong>CPU 单个核心</strong>（single-core of CPU）。</li>
+</ol>
+<blockquote>
+<p><strong>底部说明（Note）</strong>：本图仅针对 ISPC 的 <strong>Gang 抽象</strong>。ISPC 同时也提供了用于多核执行的 <strong>“task”</strong> 语言原语。这里没有画出对应的分层图，但思考一下加入 <code>task</code> 后的系统分层图会长什么样会非常有意思（例如需要借助运行时线程池并经由 OS 线程调度映射到多核 CPU）。</p>
+</blockquote>
+<hr>
+<h3 id="slide-24-三大通信抽象模型总览">Slide 24 · 三大通信抽象模型总览</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-24.jpg" alt="Slide 24：三大通信抽象模型" loading="lazy" /><figcaption>Slide 24：三大通信抽象模型</figcaption></figure>
+<p><strong>三种通信模型（抽象）</strong>（Three models of communication (abstractions)）</p>
+<ol>
+<li><strong>共享地址空间</strong>（Shared address space）</li>
+<li><strong>消息传递</strong>（Message passing）</li>
+<li><strong>数据并行</strong>（Data parallel）</li>
+</ol>
+<hr>
+<h2 id="4-共享地址空间模型与硬件实现slides-2537">4. 共享地址空间模型与硬件实现（Slides 25–37）</h2>
+<h3 id="slide-25-章节导引共享地址空间通信模型">Slide 25 · 章节导引：共享地址空间通信模型</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-25.jpg" alt="Slide 25：共享地址空间通信模型" loading="lazy" /><figcaption>Slide 25：共享地址空间通信模型</figcaption></figure>
+<p><strong>共享地址空间通信模型</strong>（Shared address space model of communication）</p>
+<hr>
+<h3 id="slide-26-共享地址空间模型抽象共享变量读写通信">Slide 26 · 共享地址空间模型（抽象）：共享变量读写通信</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-26.jpg" alt="Slide 26：共享地址空间模型——通过共享变量读写通信" loading="lazy" /><figcaption>Slide 26：共享地址空间模型——通过共享变量读写通信</figcaption></figure>
+<p><strong>共享地址空间模型（抽象）</strong></p>
+<ul>
+<li>线程通过<strong>读/写共享变量</strong>进行通信。</li>
+<li>共享变量就像一块<strong>巨大的公告板（a big bulletin board）</strong>：
+<ul>
+<li>任何线程都可以读取或写入共享变量。</li>
+</ul>
+</li>
+</ul>
+<p><strong>类 C 伪代码示例</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1:</span>
+<span class="hljs-type">int</span> x = <span class="hljs-number">0</span>;
+spawn_thread(foo, &amp;x);
+x = <span class="hljs-number">1</span>;
+</code></pre>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 2:</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">foo</span><span class="hljs-params">(<span class="hljs-type">int</span>* x)</span> {
+    <span class="hljs-keyword">while</span> (x == <span class="hljs-number">0</span>) {}
+    print x;
+}
+</code></pre>
+<p><strong>下方通信示意图解析</strong>（通信操作以红色标出）：</p>
+<ul>
+<li>右侧黄色方框代表 <strong>共享地址空间</strong>（Shared address space），其中存放着变量 <strong><code>x</code></strong>。</li>
+<li>左侧 <strong>Thread 1</strong> 发出一条红色箭头指向 <code>x</code>，标注为 <strong><code>Store to x</code></strong>（写入 <code>x</code>）。</li>
+<li>从 <code>x</code> 发出一条红色箭头指向左侧 <strong>Thread 2</strong>，标注为 <strong><code>Load from x</code></strong>（读取 <code>x</code>）。</li>
+</ul>
+<blockquote>
+<p>底部脚注：为求简明，伪代码采用类 C 风格的示意语法（实际 C 语言中 Thread 2 需解引用 <code>*x</code>）。</p>
+</blockquote>
+<hr>
+<h3 id="slide-27-共享地址空间模型抽象作为共享变量的同步原语">Slide 27 · 共享地址空间模型（抽象）：作为共享变量的同步原语</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-27.jpg" alt="Slide 27：共享地址空间模型——同步原语也是共享变量" loading="lazy" /><figcaption>Slide 27：共享地址空间模型——同步原语也是共享变量</figcaption></figure>
+<p><strong>共享地址空间模型（抽象）</strong></p>
+<p><strong>同步原语（Synchronization primitives）同样也是共享变量</strong>：例如<strong>锁（locks）</strong>。</p>
+<p><strong>类 C 伪代码示例</strong>（图中 <code>lock()</code> 与 <code>unlock()</code> 以红色标出）：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1:</span>
+<span class="hljs-type">int</span> x = <span class="hljs-number">0</span>;
+Lock my_lock;
+
+spawn_thread(foo, &amp;x, &amp;my_lock);
+
+mylock.lock();
+x++;
+mylock.unlock();
+</code></pre>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 2:</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">foo</span><span class="hljs-params">(<span class="hljs-type">int</span>* x, lock* my_lock)</span>
+{
+    my_lock-&gt;lock();
+    x++;
+    my_lock-&gt;unlock();
+
+    print x;
 }
 </code></pre>
 <blockquote>
-<p><strong>自测检验（Slide 18）</strong>：如果你能彻底理解为何上述手写 AVX 实现严格满足 ISPC Gang 抽象的语义，就说明你已经掌握了 ISPC 的核心机制。</p>
+<p>底部脚注：为求简明，伪代码采用类 C 风格的示意语法。</p>
 </blockquote>
-<h3 id="26-ispc-多核抽象taskslide-19">2.6 ISPC 多核抽象：<code>task</code>（Slide 19）</h3>
+<hr>
+<h3 id="slide-28-共享地址空间模型抽象核心特征总结">Slide 28 · 共享地址空间模型（抽象）核心特征总结</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-28.jpg" alt="Slide 28：共享地址空间模型核心特征总结" loading="lazy" /><figcaption>Slide 28：共享地址空间模型核心特征总结</figcaption></figure>
+<p><strong>共享地址空间模型（抽象）</strong></p>
 <ul>
-<li>ISPC 的 <strong>Gang 抽象</strong> 仅通过<strong>单个处理器核心上的 SIMD 指令</strong>实现。</li>
-<li>因此，前面所有示例代码在 CMU GHC 机房的 4 核处理器上运行时，<strong>都只利用了 4 个核心中的 1 个</strong>。</li>
-<li>为实现跨多核并行，ISPC 提供了另一层抽象——<strong><code>task</code>（任务）</strong>（通过 <code>task</code> 关键字定义、<code>launch</code> 派发给多线程运行时调度到多核执行，具体语法由学生延伸阅读）。</li>
+<li><strong>线程通过以下两种方式进行通信</strong>：
+<ul>
+<li><strong>读/写共享变量</strong>：
+<ul>
+<li>线程间通信<strong>隐含在内存读写操作之中</strong>；</li>
+<li>线程 1 向 <code>X</code> 写入（store）；</li>
+<li>随后线程 2 读取 <code>X</code>（并观察到线程 1 对其值的更新）。</li>
+</ul>
+</li>
+<li><strong>操作同步原语</strong>：
+<ul>
+<li>例如使用锁（locks）来确保临界区的互斥访问。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>这是串行编程的自然延伸</strong>：
+<ul>
+<li>事实上，到目前为止我们在课堂上的所有讨论都默认假设了共享地址空间！</li>
+</ul>
+</li>
+<li><strong>直观类比</strong>：共享变量就像一块<strong>巨大的公告板</strong>——任何线程都可以自由读取或写入上面的共享变量。</li>
 </ul>
 <hr>
-<h2 id="3-系统分层视图与三大通信抽象slides-2024">3. 系统分层视图与三大通信抽象（Slides 20–24）</h2>
-<p>本讲下半部分将视野扩展到整个并行计算栈：</p>
+<h3 id="slide-29-共享地址空间的硬件实现smp-与舞厅式互连组织">Slide 29 · 共享地址空间的硬件实现：SMP 与“舞厅式”互连组织</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-29.jpg" alt="Slide 29：共享地址空间的硬件实现——SMP 架构与互连网络" loading="lazy" /><figcaption>Slide 29：共享地址空间的硬件实现——SMP 架构与互连网络</figcaption></figure>
+<p><strong>共享地址空间的硬件实现</strong>（HW implementation of a shared address space）</p>
+<p><strong>核心思想</strong>：<strong>任何处理器都可以直接引用（directly reference）任何内存地址。</strong></p>
+<p><strong>左侧图解：“舞厅式”组织结构（“Dance-hall” organization）</strong>：</p>
 <ul>
-<li><strong>三大并行编程模型</strong>：区别在于向程序员呈现的<strong>通信抽象</strong>不同，从而深刻影响程序员构思程序结构的方式；</li>
-<li><strong>三大机器体系结构</strong>：硬件向底层软件呈现的抽象，通常反映底层硬件实现的能力边界；</li>
-<li>讨论重点聚焦于<strong>通信与协作（Communication and Cooperation）</strong>的差异。</li>
+<li>上排并列放置 4 个 <strong>处理器（Processor）</strong>，每个处理器自带一个 <strong>本地缓存（Local Cache）</strong>；</li>
+<li>中间是一条贯穿全局的 <strong>互连网络（Interconnect）</strong>；</li>
+<li>下排连接共享的 <strong>内存（Memory）</strong> 与 <strong>I/O</strong> 子系统；</li>
+<li>所有处理器与内存分列“舞池（互连网络）”两侧，彼此距离相等，故形象地称为“舞厅式”架构。</li>
 </ul>
-<h3 id="31-系统分层接口实现接口slides-2123">3.1 系统分层：接口、实现、接口……（Slides 21–23）</h3>
-<p>并行计算系统由多层交替嵌套的“抽象概念—系统接口—具体实现”构成（Slide 21）：</p>
-<pre><code class="hljs language-text">+-------------------------------------------------------------------+
-|                     Parallel Applications                         |
-+-------------------------------------------------------------------+
-|  [编程模型 / 抽象概念]                                              |
-|  · 描述并发/并行/独立计算的抽象     · 描述通信的抽象                  |
-+-------------------------------------------------------------------+
-|  [系统接口] Language or Library Primitives / Mechanisms            |
-+-------------------------------------------------------------------+
-|  [系统实现] Compiler and/or Parallel Runtime                       |
-+-------------------------------------------------------------------+
-|  [系统接口] OS System Call API                                     |
-+-------------------------------------------------------------------+
-|  [系统实现] Operating System                                       |
-+-------------------------------------------------------------------+
-|  [系统接口] Hardware Architecture (HW/SW Boundary / ISA)           |
-+-------------------------------------------------------------------+
-|  [系统实现] Micro-architecture (Hardware Implementation)           |
-+-------------------------------------------------------------------+
-</code></pre>
-<p><strong>示例 1：使用 Pthreads 表达并行（Slide 22）</strong></p>
-<ul>
-<li><strong>编程模型抽象</strong>：线程（Thread，用于表达并发计算）；</li>
-<li><strong>语言/库接口</strong>：<code>pthread_create()</code>；</li>
-<li><strong>运行时实现</strong>：pthread 库实现；</li>
-<li><strong>系统接口与 OS</strong>：系统调用 API → 操作系统内核线程管理；</li>
-<li><strong>硬件接口与微架构</strong>：x86-64 指令集 → 现代多核 CPU。</li>
-</ul>
-<p><strong>示例 2：使用 ISPC 表达并行（Slide 23）</strong></p>
-<ul>
-<li><strong>编程模型抽象</strong>：(1) 描述同时执行（真并行，Gang）；(2) 描述独立工作（潜在并行，<code>foreach</code>）；</li>
-<li><strong>语言接口</strong>：ISPC 语言（调用 ISPC 函数、<code>foreach</code> 构造）；</li>
-<li><strong>编译器实现</strong>：ISPC 编译器；</li>
-<li><strong>OS 支持</strong>：系统调用 API → 操作系统支持；</li>
-<li><strong>硬件接口与微架构</strong>：x86-64（含 AVX 向量指令）→ <strong>单个 CPU 核心</strong>。</li>
-<li>（注：此分层图仅针对 ISPC Gang 抽象；若引入多核 <code>task</code> 原语，则会涉及多线程并行运行时与多核 CPU 调度。）</li>
-</ul>
-<h3 id="32-三大通信抽象模型slide-24">3.2 三大通信抽象模型（Slide 24）</h3>
+<p><strong>右侧图解：典型互连网络实例（Interconnect examples）</strong>：</p>
 <ol>
-<li><strong>共享地址空间（Shared Address Space）</strong></li>
-<li><strong>消息传递（Message Passing）</strong></li>
-<li><strong>数据并行（Data Parallel）</strong></li>
+<li><strong>共享总线（Shared Bus）</strong>：4 个处理器与 2 个内存模块共同挂接在一条双向共享总线上。</li>
+<li><strong>交叉开关（Crossbar）</strong>：4 个处理器与 2 个内存模块构成全交叉矩阵网格，提供点对点直连通路。</li>
+<li><strong>多级互连网络（Multi-stage network）</strong>：4 个处理器与 4 个内存模块之间通过多层交换节点（图中为两级 $2\times 2$ 开关构成的网络）相连。</li>
 </ol>
+<p><strong>对称（共享内存）多处理器（Symmetric (shared-memory) multi-processor, SMP）</strong>：</p>
+<ul>
+<li><strong>统一内存访问时间（Uniform memory access time, UMA）</strong>：对所有处理器而言，访问任意未缓存*内存地址的开销都是相同的。</li>
+</ul>
+<blockquote>
+<p>底部脚注：* 缓存（caching）本身会引入非一致的访问时间，但这一问题我们将在后续课程中讨论。</p>
+</blockquote>
 <hr>
-<h2 id="4-共享地址空间模型slides-2537">4. 共享地址空间模型（Slides 25–37）</h2>
-<h3 id="41-编程抽象隐式通信与共享同步原语slides-2528">4.1 编程抽象：隐式通信与共享同步原语（Slides 25–28）</h3>
-<p>在共享地址空间模型中，所有线程共同访问同一个逻辑地址空间，通过<strong>读写共享变量</strong>完成通信。以下伪代码（类 C 简写语法）展示了两个线程间的隐式通信与同步（Slides 26–27）：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// 示例 1：通过共享变量读写实现隐式通信（Slide 26）</span>
-<span class="hljs-comment">// Thread 1:</span>
-<span class="hljs-type">int</span> x = <span class="hljs-number">0</span>; 
-spawn_thread(foo, &amp;x); 
-x = <span class="hljs-number">1</span>;                <span class="hljs-comment">// Store to x（通信操作）</span>
-
-<span class="hljs-comment">// Thread 2:</span>
-<span class="hljs-type">void</span> <span class="hljs-title function_">foo</span><span class="hljs-params">(<span class="hljs-type">int</span>* x)</span> { 
-  <span class="hljs-keyword">while</span> (x == <span class="hljs-number">0</span>) {}   <span class="hljs-comment">// Load from x（通信操作；伪代码省略解引用 *x）</span>
-  print x; 
+<h3 id="slide-30-共享地址空间硬件架构商用-x86-多核处理器实例">Slide 30 · 共享地址空间硬件架构：商用 x86 多核处理器实例</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-30.jpg" alt="Slide 30：商用 x86 共享地址空间硬件架构实例" loading="lazy" /><figcaption>Slide 30：商用 x86 共享地址空间硬件架构实例</figcaption></figure>
+<p><strong>共享地址空间硬件体系结构——商用 x86 实例</strong>（Commodity x86 examples）</p>
+<p><strong>左侧两张芯片内核照片（Die Shots）</strong>：</p>
+<ol>
+<li><strong>Intel Core i7（四核）</strong>：标注为 <strong>片上互连采用环形总线（interconnect is a ring）</strong>。芯片平面图清晰标出了顶部的 <code>Memory Controller</code>（内存控制器）、中间排布的 4 个 <code>Core</code> 与中央 <code>Queue</code>、左右两侧的 <code>Misc IO</code> 及 <code>QPI 0</code> / <code>QPI 1</code> 接口，以及下方大面积的 <code>Shared L3 Cache</code>（共享三级缓存）。</li>
+<li><strong>AMD Phenom II（六核）</strong>：黄框标出了芯片上对称分布的 6 个处理器核心。</li>
+</ol>
+<p><strong>右侧抽象结构图</strong>：</p>
+<ul>
+<li>片内包含 <code>Core 1</code>、<code>Core 2</code>、<code>Core 3</code>、<code>Core 4</code> 四个核心，通过 <strong>片上网络（On chip network）</strong> 汇聚到集成的 <strong>内存控制器（Memory Controller）</strong>，再向外连接片外的 <strong>内存（Memory）</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-31-sun-niagara-2ultrasparc-t2八核交叉开关架构">Slide 31 · SUN Niagara 2（UltraSPARC T2）八核交叉开关架构</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-31.jpg" alt="Slide 31：SUN Niagara 2 八核交叉开关架构与芯片布局" loading="lazy" /><figcaption>Slide 31：SUN Niagara 2 八核交叉开关架构与芯片布局</figcaption></figure>
+<p><strong>SUN Niagara 2（UltraSPARC T2）</strong></p>
+<p><strong>左侧芯片平面图（八核，Eight cores）</strong>：</p>
+<ul>
+<li>芯片上下各排布 4 个 SPARC 核心（<code>SPARC Core 0, 1, 5, 4</code> 位于上方，<code>SPARC Core 2, 3, 7, 6</code> 位于下方），两侧分布 8 个 L2 缓存数据体（<code>L2 Data Bank 0–7</code>）和 4 个内存控制单元（<code>MCU0–MCU3</code>），以及 L2 Tag 阵列和 I/O 模块。</li>
+<li>红色箭头直接指向芯片正中央的 <strong><code>CCX</code>（CPU-Cache Crossbar）</strong>，并注明：
+<blockquote>
+<p><strong>注意交叉开关的芯片面积：大约相当于一个完整处理器核心的硅片面积！</strong>（Note area of crossbar: about die area of one core）</p>
+</blockquote>
+</li>
+</ul>
+<p><strong>右侧逻辑拓扑图</strong>：</p>
+<ul>
+<li>左侧 8 个 <strong>处理器（Processor）</strong> 全部接入中央的 <strong>交叉开关（Crossbar Switch）</strong>；</li>
+<li>右侧通过交叉开关连接到 4 组 <strong>L2 缓存（L2 cache）— 内存（Memory）</strong> 通路。</li>
+</ul>
+<hr>
+<h3 id="slide-32-非统一内存访问numa原理与可扩展性权衡">Slide 32 · 非统一内存访问（NUMA）原理与可扩展性权衡</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-32.jpg" alt="Slide 32：非统一内存访问 NUMA 架构与可扩展性分析" loading="lazy" /><figcaption>Slide 32：非统一内存访问 NUMA 架构与可扩展性分析</figcaption></figure>
+<p><strong>非统一内存访问（Non-uniform memory access, NUMA）</strong></p>
+<p>所有处理器依然可以访问系统中的任意内存位置，但是……<strong>不同处理器访问同一内存位置的开销（延迟和/或带宽）是不同的。</strong></p>
+<p><strong>架构图示</strong>：</p>
+<ul>
+<li>系统中有 4 个 <strong>处理器（Processor）</strong>，各自带有 <strong>本地缓存（Local Cache）</strong>，且<strong>直接挂接了一块本地内存（Memory）</strong>；</li>
+<li>4 个“处理器 + 本地内存”节点再通过底部的 <strong>互连网络（Interconnect）</strong> 相互连接。</li>
+<li>访问本地直连内存无需经过互连网络，而访问其他节点上的远端内存则必须跨越互连网络。</li>
+</ul>
+<p><strong>核心权衡要点</strong>：</p>
+<ul>
+<li><strong>在系统中维持统一访问时间（UMA）的根本难题：可扩展性（scalability）</strong>：
+<ul>
+<li><strong>好的一面</strong>：访存开销处处一致；</li>
+<li><strong>坏的一面</strong>：访存开销<strong>处处一样糟糕</strong>（内存对所有处理器而言都同样遥远）。</li>
+</ul>
+</li>
+<li><strong>NUMA 设计具有更好的可扩展性</strong>：
+<ul>
+<li>对<strong>本地内存（local memory）</strong>具备<strong>低延迟</strong>与<strong>高带宽</strong>。</li>
+</ul>
+</li>
+<li><strong>付出的代价是增加了程序员性能调优的工作量</strong>：
+<ul>
+<li>发现并充分利用<strong>数据局部性</strong>（locality）对性能至关重要（希望绝大多数内存访问都落在本地内存中）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-33-numa-实例现代双路插槽dual-socket服务器配置">Slide 33 · NUMA 实例：现代双路插槽（Dual-Socket）服务器配置</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-33.jpg" alt="Slide 33：现代双路服务器 NUMA 配置示意图" loading="lazy" /><figcaption>Slide 33：现代双路服务器 NUMA 配置示意图</figcaption></figure>
+<p><strong>非统一内存访问（NUMA）</strong></p>
+<p><strong>示例</strong>：从 <strong>Core 5–8</strong> 访问内存地址 <strong><code>X</code></strong> 的延迟，高于从 <strong>Core 1–4</strong> 访问 <strong><code>X</code></strong> 的延迟。</p>
+<p><strong>实例：现代双路插槽配置（modern dual-socket configuration）</strong></p>
+<ul>
+<li>左侧配图展示了带有两个 CPU 插槽和两组独立内存条插槽的双路服务器主板实物图。</li>
+<li>右侧结构图展示了两颗四核 CPU 插槽的互连关系：
+<ul>
+<li><strong>左侧插槽</strong>：包含 <code>Core 1–4</code>，经片上网络连至左侧 <code>Memory Controller</code> 与左侧 <code>Memory</code>（变量 <strong><code>X</code></strong> 位于左侧内存中，以黄框标出）；</li>
+<li><strong>右侧插槽</strong>：包含 <code>Core 5–8</code>，经片上网络（红箭头标出 <strong>On chip network</strong>）连至右侧 <code>Memory Controller</code> 与右侧 <code>Memory</code>；</li>
+<li>两颗 CPU 的内存控制器之间通过跨插槽高速总线互联，红箭头标注为 <strong>AMD Hyper-transport / Intel QuickPath (QPI)</strong>。</li>
+</ul>
+</li>
+<li>因此，Core 1–4 可直接经本地内存控制器访问 <code>X</code>，而 Core 5–8 访问 <code>X</code> 必须多跨一跳 QPI / HyperTransport 链路，导致访存延迟升高。</li>
+</ul>
+<hr>
+<h3 id="slide-34-nvidia-b200-gpu2025架构实例">Slide 34 · NVIDIA B200 GPU（2025）架构实例</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-34.jpg" alt="Slide 34：NVIDIA B200 GPU 2025 架构图" loading="lazy" /><figcaption>Slide 34：NVIDIA B200 GPU 2025 架构图</figcaption></figure>
+<p><strong>NVIDIA B200 GPU（2025）</strong></p>
+<ul>
+<li><strong>144 个流式多处理器（SMs）</strong>（144 streaming multiprocessors）</li>
+<li><strong>18,944 个“CUDA 核心”</strong>（18944 “CUDA cores”）</li>
+</ul>
+<p><strong>Blackwell 双裸片（Dual-Die）架构图细节标注</strong>：</p>
+<ul>
+<li><strong>裸片间高速互连</strong>：中央纵向贯通 <strong><code>NV-HBI</code></strong>，标注为 <strong>High Bandwidth Interface：10 TB/s Die-to-Die</strong>（10 TB/s 裸片间高带宽接口），将左右两颗对称裸片无缝统一为单一共享地址空间的 GPU。</li>
+<li><strong>计算与缓存阵列</strong>：左右两片共包含 8 个 <strong>图形处理集群（GPC，Graphics Processor Cluster）</strong>、4 块 <strong>L2 缓存（L2 Cache）</strong>，以及 2 个带多实例 GPU 控制的 <strong>GigaThread 引擎（GigaThread Engine with MIG Control）</strong> 与 <strong><code>NVDEC</code></strong> 视频解码器；满血架构标注为 <strong>160 SMs per GPU：640 Tensor Cores*，15 PetaFLOPS Dense NVFP4</strong>（B200 商用规格启用其中 144 个 SM）。</li>
+<li><strong>高带宽显存子系统</strong>：芯片上下两侧分布 8 个 <strong>HBM 控制器（HBM CTRL）</strong>，标注 <strong>288 GB HBM3E 显存*（12-Hi 堆叠，带宽高达 8 TB/s）</strong>。</li>
+<li><strong>外部高速接口与安全特性</strong>：
+<ul>
+<li>左上角：<strong>x16 PCIe Gen 6</strong>（256 GB/s CPU 宿主接口）；</li>
+<li>左侧：<strong>NVLink v5</strong>（1,800 GB/s 至 NVLink Switch）；</li>
+<li>右侧：<strong>NVLink-C2C</strong>（900 GB/s 一致性 CPU-GPU 接口）；</li>
+<li>左下角：<strong>机密计算（Confidential Computing，支持 TEE-I/O）</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-35-sgi-altix-uv-10004096-核单一共享地址空间与胖树互连">Slide 35 · SGI Altix UV 1000：4096 核单一共享地址空间与胖树互连</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-35.jpg" alt="Slide 35：SGI Altix UV 1000 4096 核共享地址空间与胖树拓扑" loading="lazy" /><figcaption>Slide 35：SGI Altix UV 1000 4096 核共享地址空间与胖树拓扑</figcaption></figure>
+<p><strong>SGI Altix UV 1000</strong></p>
+<ul>
+<li><strong>256 个刀片节点，每个刀片 2 颗 CPU，每颗 CPU 8 个核心 = 4,096 个核心</strong></li>
+<li><strong>单一共享地址空间</strong>（Single shared address space）</li>
+<li><strong>互连网络：胖树（fat tree）</strong></li>
+</ul>
+<p><strong>配图说明</strong>：</p>
+<ul>
+<li>左侧示意图展示了 <strong>胖树拓扑（Fat tree topology）</strong> 的高维度多路径互连结构；</li>
+<li>右侧实景照片展示了部署于匹兹堡超级计算中心（Image credit: Pittsburgh Supercomputing Center）的 SGI Altix UV 1000 机柜阵列。</li>
+</ul>
+<hr>
+<h3 id="slide-36-劳伦斯利弗莫尔国家实验室-el-capitan-超算与蜻蜓拓扑">Slide 36 · 劳伦斯利弗莫尔国家实验室 El Capitan 超算与蜻蜓拓扑</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-36.jpg" alt="Slide 36：LLNL El Capitan 超算节点互连与蜻蜓拓扑" loading="lazy" /><figcaption>Slide 36：LLNL El Capitan 超算节点互连与蜻蜓拓扑</figcaption></figure>
+<p><strong>劳伦斯利弗莫尔国家实验室：El Capitan</strong>（Lawrence Livermore National Laboratory: El Capitan）</p>
+<ul>
+<li><strong>11,424 节点集群（CPU + GPU）</strong></li>
+</ul>
+<p><strong>图解详解</strong>：</p>
+<ul>
+<li><strong>右上角</strong>：El Capitan 超级计算机机柜实景照片（机柜面板印有优胜美地酋长岩全景图）。</li>
+<li><strong>左侧单节点互连图</strong>：
+<ul>
+<li>顶部为 <strong>近节点本地存储（Near Node Local Storage）</strong>，通过紫色连线 <strong><code>PCIe-G4 (x4)</code></strong>（单向 <code>8 GB/s/direction</code>）接入节点；</li>
+<li>中部为 <strong>4 颗 <code>MI300A</code> APU</strong>，彼此之间通过黄色全互连链路 <strong><code>xGMI3</code></strong> 相连（单向 <code>2 × 64 GB/s/direction</code>）；</li>
+<li>下方通过红色连线 <strong><code>PCIe-G4 ESM (x16)</code></strong>（单向 <code>50 GB/s/direction</code>）连接到两张双口 <strong><code>CASSINI</code></strong> 网卡（共 4 个 <code>NIC</code>）；</li>
+<li>每张网卡向下伸出两条蓝色链路 <strong><code>200G Slingshot</code></strong>（每通道单向 <code>25 GB/s/direction</code>）接入全局集群网络。</li>
+</ul>
+</li>
+<li><strong>右下角：蜻蜓拓扑（Dragonfly Topology）</strong>：
+<ul>
+<li>引用自 ISCA 经典论文 <em>Technology-Driven, Highly-Scalable Dragonfly Topology</em>（作者：John Kim、William J. Dally、Steve Scott、Dennis Abts）；</li>
+<li>拓扑图展示了分组全互连的层级思想：末端为 <strong>端点（Endpoints）</strong>，组内通过 <strong>组内链路（Intra-group links）</strong> 紧密相连，各组之间通过全局 <strong>组间链路（Inter-group links）</strong> 全互连，从而在超大规模节点下保持极低网络直径。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-37-共享地址空间模型总结">Slide 37 · 共享地址空间模型总结</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-37.jpg" alt="Slide 37：共享地址空间模型总结" loading="lazy" /><figcaption>Slide 37：共享地址空间模型总结</figcaption></figure>
+<p><strong>总结：共享地址空间模型</strong>（Summary: shared address space model）</p>
+<ul>
+<li><strong>通信抽象</strong>：
+<ul>
+<li>线程通过读写共享变量交换数据；</li>
+<li>线程通过操作同步原语进行协调：如锁（locks）、信号量（semaphores）等；</li>
+<li>是单处理器顺序编程的逻辑自然延伸。*</li>
+</ul>
+</li>
+<li><strong>需要硬件支持才能高效实现</strong>：
+<ul>
+<li>任何处理器都可以对任意地址执行加载（load）和存储（store）操作（这正是它的共享地址空间！）；</li>
+<li>即使采用 NUMA 架构，大规模扩展的成本依然十分高昂（这也是超级计算机造价昂贵的重要原因之一）。</li>
+</ul>
+</li>
+</ul>
+<blockquote>
+<p>底部脚注：* 但在 NUMA 实现下，为了获得理想性能，程序员必须显式思考并优化数据局部性。</p>
+</blockquote>
+<hr>
+<h2 id="5-消息传递模型与模型硬件映射关系slides-3841">5. 消息传递模型与模型—硬件映射关系（Slides 38–41）</h2>
+<h3 id="slide-38-章节导引消息传递通信模型">Slide 38 · 章节导引：消息传递通信模型</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-38.jpg" alt="Slide 38：消息传递通信模型" loading="lazy" /><figcaption>Slide 38：消息传递通信模型</figcaption></figure>
+<p><strong>消息传递通信模型</strong>（Message passing model of communication）</p>
+<hr>
+<h3 id="slide-39-消息传递模型抽象私有地址空间与显式收发">Slide 39 · 消息传递模型（抽象）：私有地址空间与显式收发</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-39.jpg" alt="Slide 39：消息传递模型抽象与收发原语示意图" loading="lazy" /><figcaption>Slide 39：消息传递模型抽象与收发原语示意图</figcaption></figure>
+<p><strong>消息传递模型（抽象）</strong>（Message passing model (abstraction)）</p>
+<ul>
+<li>线程运行在<strong>各自私有的地址空间</strong>（private address spaces）中。</li>
+<li>线程通过<strong>发送与接收消息</strong>（sending/receiving messages）进行通信：
+<ul>
+<li><strong><code>send</code></strong>：指定接收方、待传输的数据缓冲区，以及可选的消息标识符（“标签”，tag）；</li>
+<li><strong><code>receive</code></strong>：指定发送方、用于存放接收数据的缓冲区，以及可选的消息标识符；</li>
+<li><strong>发送消息是线程 1 与线程 2 之间交换数据的唯一途径</strong>。</li>
+</ul>
+</li>
+</ul>
+<p><strong>下方通信示意图解析</strong>（通信操作以红色标出；插图改编自 Culler、Singh、Gupta 教材）：</p>
+<ul>
+<li>左侧灰框为 <strong>线程 1 地址空间（Thread 1 address space）</strong>，包含本地变量 <strong><code>X</code></strong>（Variable X）。线程 1 执行：
+<ul>
+<li><code>send(X, 2, my_msg_id)</code></li>
+<li>语义：将本地变量 <code>X</code> 的内容作为消息发送给线程 2，并为该消息打上标识符标签 <code>&quot;my_msg_id&quot;</code>。</li>
+</ul>
+</li>
+<li>右侧灰框为 <strong>线程 2 地址空间（Thread 2 address space）</strong>，包含本地变量 <strong><code>Y</code></strong>（注：原图框下文字误沿用了 <code>Variable X</code>，实际变量名为 <code>Y</code>）。线程 2 执行：
+<ul>
+<li><code>recv(Y, 1, my_msg_id)</code></li>
+<li>语义：接收来自线程 1 且标签为 <code>&quot;my_msg_id&quot;</code> 的消息，并将其内容存入本地变量 <code>Y</code> 中。</li>
+</ul>
+</li>
+<li>两条红色曲线箭头分别从两侧指向中央的红色圆点，形象表示消息通过显式的 <code>send</code>/<code>recv</code> 配对完成跨地址空间传递。</li>
+</ul>
+<hr>
+<h3 id="slide-40-消息传递实现mpi-与集群超算系统实例">Slide 40 · 消息传递（实现）：MPI 与集群/超算系统实例</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-40.jpg" alt="Slide 40：消息传递的软件实现 MPI 与硬件系统实例" loading="lazy" /><figcaption>Slide 40：消息传递的软件实现 MPI 与硬件系统实例</figcaption></figure>
+<p><strong>消息传递（实现）</strong>（Message passing (implementation)）</p>
+<ul>
+<li>最流行的软件库：<strong>MPI</strong>（Message Passing Interface，消息传递接口）。</li>
+<li><strong>硬件无需实现全系统范围的 Load/Store 指令</strong>即可运行消息传递程序（只需具备收发消息的通信能力即可）：
+<ul>
+<li>可以将大量商用通用计算机互联，构建出超大规模并行机器（消息传递正是<strong>计算集群</strong>的主流编程模型）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>配图详解</strong>：</p>
+<ul>
+<li><strong>左侧：IBM Blue Gene/P 超级计算机层级结构</strong>（Image credit: IBM）：
+<ul>
+<li><strong>Chip（芯片）</strong>：4 颗处理器，13.6 GF/s，8 MB EDRAM；</li>
+<li><strong>Compute Card（计算卡）</strong>：1 颗芯片、40 颗 DRAM，13.6 GF/s，2 或 4 GB DDR；</li>
+<li><strong>Node Card（节点板）</strong>：32 颗芯片（$4\times 4\times 2$）、32 张计算卡、0–2 张 I/O 卡，435 GF/s，高达 128 GB 内存；</li>
+<li><strong>Rack（机柜）</strong>：32 块节点板，14 TF/s，高达 4 TB 内存；</li>
+<li><strong>Cabled（线缆互连）</strong>：$8\times 8\times 16$ 拓扑；</li>
+<li><strong>System（整机系统）</strong>：72 个机柜，峰值 1 PF/s，总内存高达 288 TB。</li>
+</ul>
+</li>
+<li><strong>右侧</strong>：<strong>工作站集群（InfiniBand 网络）</strong>（Cluster of workstations, Infiniband network）的机架线缆实景图与 Blue Gene/P 机房照片。</li>
+</ul>
+<hr>
+<h3 id="slide-41-编程模型与机器类型之间的对应关系是模糊的">Slide 41 · 编程模型与机器类型之间的对应关系是模糊的</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-41.jpg" alt="Slide 41：编程模型与机器类型之间的灵活对应关系" loading="lazy" /><figcaption>Slide 41：编程模型与机器类型之间的灵活对应关系</figcaption></figure>
+<p><strong>编程模型与机器类型之间的对应关系并不是一一锁死的</strong>（The correspondence between programming models and machine types is fuzzy）</p>
+<ul>
+<li><strong>在硬件支持共享地址空间的机器上实现消息传递抽象非常常见</strong>：
+<ul>
+<li>“发送消息” = 将数据拷贝到消息库的内存缓冲区中；</li>
+<li>“接收消息” = 从消息库的内存缓冲区中把数据拷贝出来。</li>
+</ul>
+</li>
+<li><strong>在硬件不支持共享地址空间的机器上，也可以（通过效率较低的软件方案）实现共享地址空间抽象</strong>（即分布式共享内存 DSM）：
+<ul>
+<li>将包含共享变量的所有虚拟内存页标记为无效（invalid）；</li>
+<li>当线程访问这些页面触发缺页异常时，<strong>缺页处理程序（page-fault handler）</strong> 自动发起相应的网络请求，从远端节点拉取页面数据。</li>
+</ul>
+</li>
+<li><strong>请时刻牢记区分两个问题</strong>：
+<ol>
+<li>什么是<strong>编程模型</strong>（用于描述程序的抽象）？</li>
+<li>什么是<strong>硬件实现</strong>？</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h2 id="6-数据并行模型与流式编程slides-4253">6. 数据并行模型与流式编程（Slides 42–53）</h2>
+<h3 id="slide-42-章节导引数据并行模型">Slide 42 · 章节导引：数据并行模型</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-42.jpg" alt="Slide 42：数据并行模型" loading="lazy" /><figcaption>Slide 42：数据并行模型</figcaption></figure>
+<p><strong>数据并行模型</strong>（The data-parallel model）</p>
+<hr>
+<h3 id="slide-43-回顾不同编程模型对程序施加的结构约束">Slide 43 · 回顾：不同编程模型对程序施加的结构约束</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-43.jpg" alt="Slide 43：不同编程模型对程序施加的结构约束对比" loading="lazy" /><figcaption>Slide 43：不同编程模型对程序施加的结构约束对比</figcaption></figure>
+<p><strong>回顾：编程模型为程序施加结构</strong>（Recall: programming models impose structure on programs）</p>
+<ul>
+<li><strong>共享地址空间：几乎没有结构约束</strong>
+<ul>
+<li>所有线程都可以读取和写入所有共享变量。</li>
+<li><strong>陷阱</strong>：由于底层实现的原因，并非所有读写操作的开销都相同（且这种开销差异在程序源代码文本中根本看不出来）。</li>
+</ul>
+</li>
+<li><strong>消息传递：高度结构化的通信</strong>
+<ul>
+<li>一切通信都必须以显式消息的形式发生（阅读程序源码就能一眼看出通信发生在哪里）。</li>
+</ul>
+</li>
+<li><strong>数据并行：非常严格的计算结构</strong>
+<ul>
+<li>程序对数据集合中的不同元素执行<strong>完全相同的函数</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-44-数据并行模型的历史演进与现代形式">Slide 44 · 数据并行模型的历史演进与现代形式</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-44.jpg" alt="Slide 44：数据并行模型的历史演进与现代形式" loading="lazy" /><figcaption>Slide 44：数据并行模型的历史演进与现代形式</figcaption></figure>
+<p><strong>数据并行模型</strong>（Data-parallel model）</p>
+<ul>
+<li><strong>历史形态</strong>：对数组中的每个元素执行相同的单一操作
+<ul>
+<li>与 20 世纪 80 年代的 SIMD 超级计算机硬件能力高度契合：
+<ul>
+<li><strong>Connection Machine（CM-1、CM-2）</strong>：成千上万个处理器共享同一个指令译码单元；</li>
+<li><strong>Cray 超级计算机</strong>：向量处理器（vector processors）；</li>
+<li><code>add(A, B, n)</code> ← 这在硬件上直接就是一条作用于长度为 $n$ 的向量 $A$ 和 $B$ 的单条指令。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>MATLAB 是另一个很好的例子</strong>：<code>C = A + B</code>（其中 <code>A</code>、<code>B</code>、<code>C</code> 是等长向量）。</li>
+<li><strong>现代形态</strong>：通常表现为 <strong>SPMD 编程</strong>
+<ul>
+<li><code>map(function, collection)</code></li>
+<li>将 <code>function</code> 独立地作用于 <code>collection</code> 中的每一个元素；</li>
+<li><code>function</code> 可以是一段相当复杂的逻辑序列（例如整个循环体）；</li>
+<li>同步在 <code>map</code> 结束时<strong>隐式完成</strong>（当 <code>function</code> 已作用于集合中所有元素后，<code>map</code> 返回）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-45-ispc-中的数据并行absolutevalue-示例">Slide 45 · ISPC 中的数据并行：<code>absolute_value</code> 示例</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-45.jpg" alt="Slide 45：ISPC 中的数据并行——absolute_value 示例" loading="lazy" /><figcaption>Slide 45：ISPC 中的数据并行——absolute_value 示例</figcaption></figure>
+<p><strong>ISPC 中的数据并行</strong>（Data parallelism in ISPC）</p>
+<p><strong>ISPC 代码</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code:</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_value</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* y)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>)
+            y[i] = -x[i];
+        <span class="hljs-keyword">else</span>
+            y[i] = x[i];
+    }
 }
 </code></pre>
-<p>同步原语（如互斥锁 Lock、信号量 Semaphore）本身也作为共享变量存在于共享地址空间中：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// 示例 2：通过共享锁原语实现互斥（Slide 27）</span>
-<span class="hljs-comment">// Thread 1:</span>
-<span class="hljs-type">int</span> x = <span class="hljs-number">0</span>; 
-Lock my_lock; 
-spawn_thread(foo, &amp;x, &amp;my_lock); 
-mylock.lock(); 
-x++; 
-mylock.unlock();
-
-<span class="hljs-comment">// Thread 2:</span>
-<span class="hljs-type">void</span> <span class="hljs-title function_">foo</span><span class="hljs-params">(<span class="hljs-type">int</span>* x, lock* my_lock)</span> 
-{ 
-  my_lock-&gt;lock(); 
-  x++; 
-  my_lock-&gt;unlock(); 
-   
-  print x; 
-}
-</code></pre>
-<p><strong>共享地址空间抽象特征总结（Slide 28）</strong>：</p>
-<ul>
-<li><strong>隐式通信</strong>：线程间通信隐含在普通的内存读写指令（Load/Store）之中——线程 1 向 <code>X</code> 写入，随后线程 2 读取 <code>X</code> 并观测到该更新。</li>
-<li><strong>同步操作</strong>：通过操作共享的同步原语（如锁、信号量）确保互斥与顺序。</li>
-<li><strong>与串行编程的自然衔接</strong>：是单核顺序编程模型的自然延伸（本课程此前所有讨论均默认采用共享地址空间）。</li>
-<li><strong>核心视图</strong>：共享地址空间相当于一块所有线程均可任意读写的全局共享状态表（原课件称为全局公共信息板视角）。</li>
-</ul>
-<h3 id="42-硬件实现-i对称多处理器smp-umaslides-2931">4.2 硬件实现 I：对称多处理器（SMP / UMA）（Slides 29–31）</h3>
-<p>共享地址空间的硬件核心思想是：<strong>任何处理器都可以直接寻址并引用内存中的任意位置</strong>。</p>
-<h4>对称（共享内存）多处理器（SMP，Slide 29）</h4>
-<ul>
-<li><strong>一致内存访问时间（Uniform Memory Access, UMA）</strong>：对于未缓存（Uncached）的内存地址，所有处理器访问该地址的代价相同（注：缓存机制本身会引入命中与缺失的非一致访存延迟，后续章节展开）。</li>
-<li><strong>“舞厅式（Dance-hall）”组织结构</strong>：一侧排列所有处理器及其本地缓存，另一侧排列共享内存与 I/O，中间通过互连网络相连。</li>
-<li><strong>典型互连拓扑</strong>：
-<ol>
-<li><strong>共享总线（Shared Bus）</strong>：所有处理器与内存挂接在同一条总线上；</li>
-<li><strong>多级互连网络（Multi-stage Network）</strong>：通过多级交换节点连接处理器与内存体；</li>
-<li><strong>交叉开关（Crossbar）</strong>：提供处理器与多个内存体之间的全连接无阻塞直连通路。</li>
-</ol>
-</li>
-</ul>
-<h4>商用多核处理器实例（Slides 30–31）</h4>
-<ul>
-<li><strong>Intel Core i7（四核）</strong>：片上核心、共享缓存与内存控制器通过<strong>环形总线（Ring Interconnect）</strong>互连；</li>
-<li><strong>AMD Phenom II（六核）</strong>：六核通过片上互连网络共享内存控制器与主存；</li>
-<li><strong>SUN Niagara 2（UltraSPARC T2，Slide 31）</strong>：8 个处理器核心通过中央 <strong>Crossbar Switch（交叉开关）</strong> 连接 4 个 L2 Cache 体与 4 个内存控制器。值得注意的是，该芯片中<strong>交叉开关本身占据的硅片面积约等于一个完整处理器核心的面积</strong>，直观体现了全互连开关在核心数增长时的面积扩展瓶颈。</li>
-</ul>
-<h3 id="43-硬件实现-ii非一致内存访问numa与大规模共享内存系统slides-3237">4.3 硬件实现 II：非一致内存访问（NUMA）与大规模共享内存系统（Slides 32–37）</h3>
-<h4>非一致内存访问（NUMA，Slides 32–33）</h4>
-<p>在 NUMA 架构中，<strong>所有处理器仍可访问任意内存位置，但不同处理器访问同一内存地址的代价（延迟和/或带宽）不同</strong>。每个处理器节点拥有自己的本地缓存与本地内存，多个节点通过互连网络相连：</p>
-<ul>
-<li><strong>维持 UMA 的瓶颈在于可扩展性</strong>：一致访存的优点是代价均匀，但缺点是随着规模扩大，代价会变成<strong>“一致地差（uniformly bad）”</strong>——因为所有内存都被迫推到同样遥远的距离之外。</li>
-<li><strong>NUMA 设计更具可扩展性</strong>：处理器访问<strong>本地内存</strong>时享有低延迟和高带宽。</li>
-<li><strong>代价在于增加程序员的性能调优负担</strong>：为了获得高性能，程序员必须显式发掘并利用<strong>数据局部性（Locality）</strong>，尽量使绝大多数访存落在本地内存中。</li>
-</ul>
-<p><strong>现代双路服务器（Dual-Socket）NUMA 示例（Slide 33）</strong>：</p>
-<ul>
-<li>Socket 0 包含 Core 1–4、片上网络、内存控制器 0 及本地内存 0；</li>
-<li>Socket 1 包含 Core 5–8、片上网络、内存控制器 1 及本地内存 1；</li>
-<li>两个 Socket 之间通过 <strong>AMD HyperTransport</strong> 或 <strong>Intel QuickPath Interconnect（QPI）</strong>（现演进为 UPI/Infinity Fabric）互连。</li>
-<li>若变量 <code>X</code> 分配在 Socket 0 的本地内存中，则 <strong>Core 5–8 访问地址 <code>X</code> 的延迟显著高于 Core 1–4</strong>。</li>
-</ul>
-<h4>大规模硬件实例（Slides 34–36）</h4>
-<ul>
-<li><strong>NVIDIA B200 GPU（2025，Slide 34）</strong>：包含 <strong>144 个流式多处理器（SMs）</strong>，共计 <strong>18,944 个“CUDA 核心”</strong>。</li>
-<li><strong>SGI Altix UV 1000（Slide 35）</strong>：256 块刀片 × 每刀片 2 颗 CPU × 每颗 CPU 8 核心 = <strong>4,096 核心</strong>，硬件提供单一全局共享地址空间，互连网络采用<strong>胖树（Fat-tree）拓扑</strong>（图片来源：Pittsburgh Supercomputing Center）。</li>
-<li><strong>劳伦斯利弗莫尔国家实验室（LLNL）El Capitan（Slide 36）</strong>：11,424 节点（CPU + GPU 异构）超级计算机集群，节点内通过高带宽 xGMI3 互连 4 颗 MI300A APU，节点间采用 <strong>Dragonfly（蜻蜓）拓扑</strong> 网络连接。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/04_progmodels_s36.png" alt="CMU 15-418 Slide 36：LLNL El Capitan 11,424 节点超算架构——左侧展示单节点内 4 颗 MI300A APU 间的 2×64 GB/s xGMI3 全互连、PCIe-G4 ESM x16（50 GB/s/方向）直连两张双端口 Cassini 200G Slingshot 网卡及本地存储；右下展示组内全连与组间直连的 Dragonfly 网络拓扑" loading="lazy" /><figcaption>CMU 15-418 Slide 36：LLNL El Capitan 11,424 节点超算架构——左侧展示单节点内 4 颗 MI300A APU 间的 2×64 GB/s xGMI3 全互连、PCIe-G4 ESM x16（50 GB/s/方向）直连两张双端口 Cassini 200G Slingshot 网卡及本地存储；右下展示组内全连与组间直连的 Dragonfly 网络拓扑</figcaption></figure>
-<h4>共享地址空间模型总结（Slide 37）</h4>
-<ul>
-<li><strong>通信抽象</strong>：线程读写共享变量，操作锁、信号量等同步原语，是单处理器编程的逻辑延伸（但 NUMA 实现要求程序员为性能而推理局部性）。</li>
-<li><strong>硬件依赖与成本</strong>：高效实现需要强大的硬件支持（任意处理器都能 Load/Store 任意地址）；即便采用 NUMA，跨大规模节点维护全局共享地址空间的硬件代价仍极为高昂——这也是超大型共享内存超级计算机极其昂贵的原因之一。</li>
-</ul>
-<hr>
-<h2 id="5-消息传递模型slides-3841">5. 消息传递模型（Slides 38–41）</h2>
-<h3 id="51-编程抽象私有地址空间与显式收发slides-3839">5.1 编程抽象：私有地址空间与显式收发（Slides 38–39）</h3>
-<p>在消息传递模型中（图示改绘自 Culler, Singh, Gupta 经典教材）：</p>
-<ul>
-<li>每个线程/进程仅在<strong>各自的私有地址空间</strong>内运行（例如 Thread 1 与 Thread 2 各自拥有独立的局部地址空间）；</li>
-<li>线程之间<strong>唯一的数据交换途径</strong>是通过显式发送和接收消息：
-<ul>
-<li><strong><code>send(X, 2, my_msg_id)</code></strong>：指定待发送的本地缓冲区/变量 <code>X</code>、接收方标识 <code>2</code> 以及可选的消息标签（tag）<code>my_msg_id</code>，将本地 <code>X</code> 的内容作为消息发送给线程 2；</li>
-<li><strong><code>recv(Y, 1, my_msg_id)</code></strong>：指定发送方 <code>1</code>、用于存放接收数据的本地缓冲区/变量 <code>Y</code> 以及可选的消息标签 <code>my_msg_id</code>，接收来自线程 1 且标签匹配的消息并存入本地变量 <code>Y</code>。</li>
-</ul>
-</li>
-</ul>
-<h3 id="52-硬件实现与-mpi-集群slide-40">5.2 硬件实现与 MPI 集群（Slide 40）</h3>
-<ul>
-<li><strong>主流软件库</strong>：<strong>MPI（Message Passing Interface，消息传递接口）</strong>。</li>
-<li><strong>硬件需求极低</strong>：底层硬件<strong>无需实现系统级全局 Load/Store</strong>，只需能够通过网络收发消息即可运行消息传递程序。</li>
-<li><strong>商用集群扩展能力</strong>：可直接用高速网络（如 InfiniBand）将大量商用工作站/服务器互联组成大规模并行机——消息传递正是集群（Cluster）架构的标准编程模型。典型案例包括 <strong>IBM Blue Gene/P 超级计算机</strong>（从单芯片 4 核、计算卡、节点卡、机柜到 72 机柜 1 PF/s、288 TB 内存系统）以及基于 InfiniBand 互联的商用工作站集群。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/04_progmodels_s40.png" alt="CMU 15-418 Slide 40：消息传递模型的硬件实现——左下展示 IBM Blue Gene/P 超级计算机从单芯片（4 处理器、13.6 GF/s）到 72 机柜（1 PF/s、288 TB）的层级扩展；右侧展示基于 InfiniBand 高速互连网络组建的商用工作站集群" loading="lazy" /><figcaption>CMU 15-418 Slide 40：消息传递模型的硬件实现——左下展示 IBM Blue Gene/P 超级计算机从单芯片（4 处理器、13.6 GF/s）到 72 机柜（1 PF/s、288 TB）的层级扩展；右侧展示基于 InfiniBand 高速互连网络组建的商用工作站集群</figcaption></figure>
-<h3 id="53-编程模型与硬件机器类型的模糊对应slide-41">5.3 编程模型与硬件机器类型的模糊对应（Slide 41）</h3>
-<p>必须牢记：<strong>编程模型（抽象）与机器架构（硬件实现）之间并非一一绑定</strong>：</p>
-<ol>
-<li><strong>在硬件支持共享地址空间的机器上实现消息传递抽象</strong>（工程中极为常见）：
-<ul>
-<li>“发送消息”在底层实现为将数据拷贝至消息库缓冲区；</li>
-<li>“接收消息”实现为从消息库缓冲区将数据拷贝至目标地址。</li>
-</ul>
-</li>
-<li><strong>在硬件不支持全局共享地址空间的分布式机器上实现共享地址空间抽象</strong>（软件分布式共享内存，Software DSM，效率较低）：
-<ul>
-<li>利用虚拟内存页表机制，将包含共享变量的内存页标记为无效（Invalid）；</li>
-<li>当处理器访问这些地址触发<strong>缺页异常（Page Fault）</strong>时，由缺页处理程序向远端节点发起网络请求取回对应页面。</li>
-</ul>
-</li>
-</ol>
-<p>因此，在分析任何系统时，都要清晰区分两个问题：<strong>程序所采用的编程模型（抽象）是什么？底层硬件实现又是什么？</strong></p>
-<hr>
-<h2 id="6-数据并行模型slides-4253">6. 数据并行模型（Slides 42–53）</h2>
-<h3 id="61-程序结构约束对比与数据并行演进slides-4244">6.1 程序结构约束对比与数据并行演进（Slides 42–44）</h3>
-<p>不同的编程模型对程序施加了不同程度的结构约束（Slide 43）：</p>
-<ul>
-<li><strong>共享地址空间</strong>：几乎不施加结构约束——任何线程均可读写任何共享变量。<strong>陷阱</strong>：受底层实现（缓存、NUMA 等）影响，并非所有读写的开销都相同，而这种开销差异<strong>在程序源码中完全不可见</strong>。</li>
-<li><strong>消息传递</strong>：高度结构化的通信——所有通信都以显式消息收发的形式存在，阅读源码即可清晰识别通信发生的位置。</li>
-<li><strong>数据并行</strong>：高度刚性的计算结构——程序对数据集合中的不同元素执行相同的函数操作。</li>
-</ul>
-<p><strong>数据并行模型的演进（Slide 44）</strong>：</p>
-<ul>
-<li><strong>历史形态</strong>：对数组中的每个元素执行完全相同的操作，精准匹配 20 世纪 80 年代 SIMD 超级计算机的硬件能力：
-<ul>
-<li><strong>Connection Machine（CM-1、CM-2）</strong>：数千个简单处理器共享单一指令译码单元；</li>
-<li><strong>Cray 向量超级计算机</strong>：向量处理器，单条指令 <code>add(A, B, n)</code> 即可完成长度为 $n$ 的向量 $A$、$B$ 相加；</li>
-<li><strong>Matlab</strong>：向量运算 <code>C = A + B</code>（$A$、$B$、$C$ 为等长向量）也是典型代表。</li>
-</ul>
-</li>
-<li><strong>现代形态</strong>：通常表现为 SPMD 编程形式 <strong><code>map(function, collection)</code></strong>：
-<ul>
-<li>将 <code>function</code> 独立地作用于 <code>collection</code> 中的每个元素；</li>
-<li><code>function</code> 可以是一段相当复杂的逻辑（例如完整循环体）；</li>
-<li><strong><code>map</code> 结束处存在隐式同步</strong>（仅当函数已作用于集合中的所有元素后，<code>map</code> 才返回）。</li>
-</ul>
-</li>
-</ul>
-<h3 id="62-ispc-中的数据并行与隐式集合的局限slides-4547">6.2 ISPC 中的数据并行与隐式集合的局限（Slides 45–47）</h3>
-<h4>示例 1：<code>absolute_value</code>（Slide 45）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// main C++ code: </span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-type">float</span>* y = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-comment">// initialize N elements of x here </span>
+<p><strong>主程序 C++ 代码</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// main C++ code:</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* y = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-comment">// initialize N elements of x here</span>
 <span class="hljs-built_in">absolute_value</span>(N, x, y);
 </code></pre>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: </span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_value</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* y)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-     <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>) 
-        y[i] = -x[i]; 
-     <span class="hljs-keyword">else</span> 
-        y[i] = x[i]; 
- } 
+<p><strong>概念对应与精确辨析</strong>：</p>
+<ul>
+<li>将循环体视作上一页中的 <strong><code>function</code></strong>；</li>
+<li>将 <code>foreach</code> 构造视作 <strong><code>map</code></strong>；</li>
+<li>针对这段程序，将其理解为“把循环体映射到数组 <code>x</code> 和 <code>y</code> 的每一个元素上”是合情合理的；</li>
+<li><strong>但如果追求更精确的表述</strong>：<strong>“集合（collection）”并不是 ISPC 中的一等（first-class）语言概念</strong>，它是由程序自身编写的数组索引逻辑隐式定义的。（ISPC 中并不存在语义为“把这段代码映射到该数组的所有元素上”的原生操作。）</li>
+</ul>
+<hr>
+<h3 id="slide-46-ispc-中的数据并行absoluterepeat-示例">Slide 46 · ISPC 中的数据并行：<code>absolute_repeat</code> 示例</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-46.jpg" alt="Slide 46：ISPC 中的数据并行——absolute_repeat 示例" loading="lazy" /><figcaption>Slide 46：ISPC 中的数据并行——absolute_repeat 示例</figcaption></figure>
+<p><strong>ISPC 中的数据并行</strong>（Data parallelism in ISPC）</p>
+<p><strong>ISPC 代码</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code:</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_repeat</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* y)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>)
+            y[<span class="hljs-number">2</span>*i] = -x[i];
+        <span class="hljs-keyword">else</span>
+            y[<span class="hljs-number">2</span>*i] = x[i];
+        y[<span class="hljs-number">2</span>*i+<span class="hljs-number">1</span>] = y[<span class="hljs-number">2</span>*i];
+    }
 }
 </code></pre>
-<p>这里可以把循环体看作 <code>function</code>，把 <code>foreach</code> 看作 <code>map</code>，仿佛是在将循环体映射到数组 <code>x</code> 和 <code>y</code> 的每个元素上。但严格来说：<strong>“集合（collection）”在 ISPC 中并不是一等语言概念（first-class concept）</strong>，它仅是通过程序员编写的数组索引逻辑隐式定义的（ISPC 中并没有语义为“将此代码映射到该数组全部元素”的原语）。</p>
-<h4>示例 2：<code>absolute_repeat</code>（Slide 46）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// main C++ code: </span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N/<span class="hljs-number">2</span>]; 
-<span class="hljs-type">float</span>* y = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-comment">// initialize N/2 elements of x here </span>
+<p><strong>主程序 C++ 代码</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// main C++ code:</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N/<span class="hljs-number">2</span>];
+<span class="hljs-type">float</span>* y = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-comment">// initialize N/2 elements of x here</span>
 <span class="hljs-built_in">absolute_repeat</span>(N/<span class="hljs-number">2</span>, x, y);
 </code></pre>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: </span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_repeat</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* y)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-     <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>) 
-        y[<span class="hljs-number">2</span>*i] = -x[i]; 
-     <span class="hljs-keyword">else</span> 
-        y[<span class="hljs-number">2</span>*i] = x[i]; 
-     y[<span class="hljs-number">2</span>*i+<span class="hljs-number">1</span>] = y[<span class="hljs-number">2</span>*i]; 
- } 
+<p><strong>语义分析</strong>：</p>
+<ul>
+<li>将循环体视作 <code>function</code>，将 <code>foreach</code> 构造视作 <code>map</code>，集合则由数组索引逻辑隐式定义。</li>
+<li><strong>这也是一段完全合法的 ISPC 程序！</strong></li>
+<li>它对 <code>x</code> 中的每个元素取绝对值，然后在输出数组 <code>y</code> 中连续重复写入两次（<code>y[2*i]</code> 与 <code>y[2*i+1]</code>）。</li>
+<li>（此时就不再那么容易把这段代码直观理解成“把循环体逐一映射到已有的等长集合上”了。）</li>
+</ul>
+<hr>
+<h3 id="slide-47-ispc-中的数据并行shiftnegative-与非确定性竞争">Slide 47 · ISPC 中的数据并行：<code>shift_negative</code> 与非确定性竞争</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-47.jpg" alt="Slide 47：ISPC 中的数据并行——shift_negative 的非确定性竞争问题" loading="lazy" /><figcaption>Slide 47：ISPC 中的数据并行——shift_negative 的非确定性竞争问题</figcaption></figure>
+<p><strong>ISPC 中的数据并行</strong>（Data parallelism in ISPC）</p>
+<p><strong>ISPC 代码</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code:</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">shift_negative</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* y)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        <span class="hljs-keyword">if</span> (i &gt;= <span class="hljs-number">1</span> &amp;&amp; x[i] &lt; <span class="hljs-number">0</span>)
+            y[i<span class="hljs-number">-1</span>] = x[i];
+        <span class="hljs-keyword">else</span>
+            y[i] = x[i];
+    }
 }
 </code></pre>
-<p>这是一段完全合法的 ISPC 程序：计算 <code>x</code> 各元素的绝对值，并在输出数组 <code>y</code> 中重复写入两次。此时已经很难将其直观理解为对既有集合的纯 1 对 1 <code>map</code>。</p>
-<h4>示例 3：<code>shift_negative</code>——非确定性风险（Slide 47）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// main C++ code: </span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-type">float</span>* y = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N]; 
-<span class="hljs-comment">// initialize N elements of x </span>
+<p><strong>主程序 C++ 代码</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// main C++ code:</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-type">float</span>* y = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
+<span class="hljs-comment">// initialize N elements of x</span>
 <span class="hljs-built_in">shift_negative</span>(N, x, y);
 </code></pre>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: </span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">shift_negative</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* y)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-       <span class="hljs-keyword">if</span> (i &gt;= <span class="hljs-number">1</span> &amp;&amp; x[i] &lt; <span class="hljs-number">0</span>) 
-       y[i<span class="hljs-number">-1</span>] = x[i]; 
-     <span class="hljs-keyword">else</span> 
-       y[i] = x[i]; 
- } 
-}
-</code></pre>
-<p><strong>这段程序是非确定性的（Non-deterministic）！</strong> 例如当 <code>x[k] &gt;= 0</code> 且 <code>x[k+1] &lt; 0</code> 时，迭代 <code>i = k</code> 会写入 <code>y[k]</code>，而迭代 <code>i = k+1</code> 也会写入 <code>y[k]</code>，多个循环迭代竞争写入同一内存位置。由于数据并行模型（<code>foreach</code>）<strong>不规定各迭代的执行顺序</strong>，也不提供细粒度互斥/同步原语，因此该模型本就不适合编写具有此类跨迭代写冲突结构的程序。</p>
-<h3 id="63-严格的流编程模型stream-programming及其优缺点slides-4850">6.3 严格的流编程模型（Stream Programming）及其优缺点（Slides 48–50）</h3>
-<h4>更“规范”的函数式数据并行写法（Slide 48）</h4>
-<p>以一种示意性的函数式流编程语法表达数据并行：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Main program (conceptual stream syntax, not ISPC):</span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">x</span><span class="hljs-params">(N)</span></span>;  <span class="hljs-comment">// define collection </span>
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">y</span><span class="hljs-params">(N)</span></span>;  <span class="hljs-comment">// define collection </span>
-<span class="hljs-comment">// initialize N elements of x here </span>
-<span class="hljs-comment">// map function absolute_value onto  </span>
-<span class="hljs-comment">// streams (collections) x, y </span>
-<span class="hljs-built_in">absolute_value</span>(x, y);
-
-<span class="hljs-comment">// &quot;Kernel&quot; definition:</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">absolute_value</span><span class="hljs-params">(<span class="hljs-type">float</span> x, <span class="hljs-type">float</span> y)</span> 
-</span>{ 
-   <span class="hljs-keyword">if</span> (x &lt; <span class="hljs-number">0</span>) 
-    y = -x; 
- <span class="hljs-keyword">else</span> 
-    y = x; 
-}
-</code></pre>
-<p>这种函数式形态的数据并行通常被称为<strong>流编程模型（Stream Programming Model）</strong>：</p>
+<p><strong>问题剖析</strong>：</p>
 <ul>
-<li><strong>流（Streams）</strong>：数据元素的集合，各元素可彼此独立处理；</li>
-<li><strong>核函数（Kernels）</strong>：<strong>无副作用（side-effect-free）</strong> 的函数，按元素作用于输入/输出集合；</li>
-<li>每次核函数调用的输入、输出与临时变量可视为处于独立的私有地址空间中。</li>
+<li>将循环体视作 <code>function</code>，<code>foreach</code> 视作 <code>map</code>，集合由数组索引逻辑隐式定义。</li>
+<li><strong>这段程序是非确定性的（non-deterministic）！</strong>
+<ul>
+<li>多个循环迭代可能同时向同一个内存位置写入数据（例如当 <code>x[i] &lt; 0</code> 时，迭代 <code>i</code> 写入 <code>y[i-1]</code>，而迭代 <code>i-1</code> 若 <code>x[i-1] &gt;= 0</code> 也会写入 <code>y[i-1]</code>）。</li>
+<li>数据并行模型（<code>foreach</code>）<strong>并未规定各次迭代之间的执行顺序</strong>。</li>
+<li>该模型也<strong>不提供细粒度互斥/同步原语</strong>，它本就不是为帮助程序员编写带有此类跨迭代竞争结构的程序而设计的。</li>
 </ul>
-<h4>流编程的优势（Slide 49）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Stream pipeline: input -&gt; foo -&gt; tmp -&gt; bar -&gt; output</span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N)</span></span>;   
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp</span><span class="hljs-params">(N)</span></span>; 
-<span class="hljs-built_in">foo</span>(input, tmp); 
+</li>
+</ul>
+<hr>
+<h3 id="slide-48-更规范的数据并行流式编程模型stream-programming">Slide 48 · 更“规范”的数据并行：流式编程模型（Stream Programming）</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-48.jpg" alt="Slide 48：更规范的数据并行——流式编程模型" loading="lazy" /><figcaption>Slide 48：更规范的数据并行——流式编程模型</figcaption></figure>
+<p><strong>数据并行：一种更“规范”的表达方式</strong>（Data parallelism: a more “proper” way）</p>
+<p><strong>主程序（Main program）</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">x</span><span class="hljs-params">(N)</span></span>; <span class="hljs-comment">// define collection</span>
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">y</span><span class="hljs-params">(N)</span></span>; <span class="hljs-comment">// define collection</span>
+<span class="hljs-comment">// initialize N elements of x here</span>
+
+<span class="hljs-comment">// map function absolute_value onto</span>
+<span class="hljs-comment">// streams (collections) x, y</span>
+<span class="hljs-built_in">absolute_value</span>(x, y);
+</code></pre>
+<p><strong>“核函数”定义（“Kernel” definition）</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">absolute_value</span><span class="hljs-params">(<span class="hljs-type">float</span> x, <span class="hljs-type">float</span> y)</span>
+</span>{
+    <span class="hljs-keyword">if</span> (x &lt; <span class="hljs-number">0</span>)
+        y = -x;
+    <span class="hljs-keyword">else</span>
+        y = x;
+}
+</code></pre>
+<blockquote>
+<p>注：以上并非 ISPC 语法，而是课程中为阐述概念而虚构的示意语法。</p>
+</blockquote>
+<p><strong>流式编程模型（Stream programming model）核心概念</strong>：</p>
+<ul>
+<li>以这种函数式形式表达的数据并行，有时被称为 <strong>流式编程模型</strong>。</li>
+<li><strong>流（Streams）</strong>：元素的集合；集合中的各个元素可以被独立处理。</li>
+<li><strong>核函数（Kernels）</strong>：<strong>无副作用（side-effect-free）</strong> 的函数，按元素粒度作用于集合之上。</li>
+<li>可以把每次核函数调用的输入、输出与临时变量视为处于一个<strong>完全私有的地址空间</strong>之中。</li>
+</ul>
+<hr>
+<h3 id="slide-49-流式编程的优势无副作用预取与核融合">Slide 49 · 流式编程的优势：无副作用、预取与核融合</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-49.jpg" alt="Slide 49：流式编程的优势——无副作用、数据预取与核融合" loading="lazy" /><figcaption>Slide 49：流式编程的优势——无副作用、数据预取与核融合</figcaption></figure>
+<p><strong>流式编程的优势</strong>（Stream programming benefits）</p>
+<p><strong>左侧代码与核融合变换示意图</strong>：</p>
+<p>上方源程序先调用 <code>foo</code> 将 <code>input</code> 流转换为中间流 <code>tmp</code>，再调用 <code>bar</code> 将 <code>tmp</code> 转换为 <code>output</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N)</span></span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp</span><span class="hljs-params">(N)</span></span>;
+
+<span class="hljs-built_in">foo</span>(input, tmp);
 <span class="hljs-built_in">bar</span>(tmp, output);
 </code></pre>
-<p>由于核函数真正无副作用（无法写出非确定性数据竞争程序），编译器在编译期即可完全掌握程序的<strong>全局数据流</strong>：</p>
-<ol>
-<li><strong>数据预取隐藏延迟</strong>：每次核函数调用的输入和输出地址提前确定，可主动实施预取（Prefetching）隐藏访存延迟；</li>
-<li><strong>生产者—消费者局部性优化（算子融合 / Kernel Fusion）</strong>：编译器可自动将 <code>foo</code> 与 <code>bar</code> 融合为单一循环：</li>
-</ol>
-<pre><code class="hljs language-cpp"><span class="hljs-built_in">parallel_for</span>(<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) 
-{ 
-   output[i] = <span class="hljs-built_in">bar</span>(<span class="hljs-built_in">foo</span>(input[i])); 
+<p>中部数据流图展示了 <code>input</code> → 蓝色方块 <code>foo</code> → 中间流 <code>tmp</code> → 橙色方块 <code>bar</code> → <code>output</code> 的流水线；经粗黑色向下箭头（编译器优化）变换后，融合为单层并行循环：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">parallel_for</span>(<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+{
+    output[i] = <span class="hljs-built_in">bar</span>(<span class="hljs-built_in">foo</span>(input[x]));
 }
 </code></pre>
-<p>（注：原课件 Slide 49 示意代码写作 <code>input[x]</code>，语义为当前迭代元素 <code>input[i]</code>。）融合后，第一个核函数 <code>foo</code> 的输出 <code>tmp</code> 立即留在片上寄存器或缓存中交给 <code>bar</code> 处理，<strong>完全无需写回片外主存</strong>，极大节省内存带宽。上述优化由流编译器通过全局程序分析自动完成。</p>
-<h4>流编程的局限性（Slide 50）</h4>
-<p>为了表达稍微复杂一点的数据重排（如前文的 <code>absolute_repeat</code>），流编程必须引入专门的数据流算子库（例如 <code>stream_repeat</code>）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Stream version:</span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N/<span class="hljs-number">2</span>)</span></span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp</span><span class="hljs-params">(N)</span></span>;   
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>; 
-<span class="hljs-comment">// double length of stream by replicating </span>
-<span class="hljs-comment">// all elements 2x </span>
-<span class="hljs-built_in">stream_repeat</span>(<span class="hljs-number">2</span>, input, tmp); 
+<p>（注：原课件图中此处笔误写作 <code>input[x]</code>，语义上即 <code>input[i]</code>。）</p>
+<p><strong>右侧四大优势总结</strong>：</p>
+<ol>
+<li><strong>函数真正做到无副作用！</strong>（不可能写出非确定性的竞态程序。）</li>
+<li><strong>编译器完全掌握程序的数据流</strong>：
+<ul>
+<li>每次核函数调用的输入与输出均可预先确定：编译器可部署<strong>数据预取（prefetching）</strong>来<strong>隐藏访存延迟（hide latency）</strong>。</li>
+</ul>
+</li>
+<li><strong>生产者—消费者局部性（Producer-consumer locality）预先可知</strong>：
+<ul>
+<li>实现层可以将执行结构组织为：第一个核函数（<code>foo</code>）的输出<strong>立即交由</strong>第二个核函数（<code>bar</code>）处理。</li>
+<li>（中间值 <code>tmp</code> 仅暂存在片上缓冲区/缓存中，<strong>永远不必写回主存！大幅节省内存带宽！</strong>）</li>
+</ul>
+</li>
+<li><strong>这些优化均由流式程序编译器负责完成</strong>，需要依赖<strong>全局程序分析（global program analysis）</strong>。</li>
+</ol>
+<hr>
+<h3 id="slide-50-流式编程的缺陷算子库膨胀与编译器优化难题">Slide 50 · 流式编程的缺陷：算子库膨胀与编译器优化难题</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-50.jpg" alt="Slide 50：流式编程的缺陷——算子库依赖与编译器优化困境" loading="lazy" /><figcaption>Slide 50：流式编程的缺陷——算子库依赖与编译器优化困境</figcaption></figure>
+<p><strong>流式编程的缺陷</strong>（Stream programming drawbacks）</p>
+<p><strong>左上角流式代码</strong>：为了实现与右下角索引代码相同的行为，必须引入专门的 <code>stream_repeat</code> 算子：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N/<span class="hljs-number">2</span>)</span></span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp</span><span class="hljs-params">(N)</span></span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>;
+
+<span class="hljs-comment">// double length of stream by replicating</span>
+<span class="hljs-comment">// all elements 2x</span>
+<span class="hljs-built_in">stream_repeat</span>(<span class="hljs-number">2</span>, input, tmp);
+
 <span class="hljs-built_in">absolute_value</span>(tmp, output);
 </code></pre>
-<p>对比直接编写索引的 ISPC 代码：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code: </span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_repeat</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">int</span> N, 
-   uniform <span class="hljs-type">float</span>* x, 
-   uniform <span class="hljs-type">float</span>* y)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... N) 
-   { 
-       <span class="hljs-type">float</span> result; 
-     <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>) 
-        result = -x[i]; 
-     <span class="hljs-keyword">else</span> 
-        result = x[i]; 
-     y[<span class="hljs-number">2</span>*i+<span class="hljs-number">1</span>] = y[<span class="hljs-number">2</span>*i] = result; 
- } 
+<p><strong>右侧说明与对比 ISPC 代码</strong>：</p>
+<ul>
+<li><strong>需要庞大的算子库（library of operators）来描述复杂的数据流</strong>（见左侧使用 <code>repeat</code> 算子以获得与下方索引代码相同的行为）。</li>
+<li><strong>我们的经验</strong>：只能“祈祷（cross fingers）”编译器足够聪明，能够从左侧的流式程序自动优化生成下方这样高效的代码：</li>
+</ul>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC code:</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_repeat</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N,
+    uniform <span class="hljs-type">float</span>* x,
+    uniform <span class="hljs-type">float</span>* y)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... N)
+    {
+        <span class="hljs-type">float</span> result;
+        <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>)
+            result = -x[i];
+        <span class="hljs-keyword">else</span>
+            result = x[i];
+        y[<span class="hljs-number">2</span>*i+<span class="hljs-number">1</span>] = y[<span class="hljs-number">2</span>*i] = result;
+    }
 }
 </code></pre>
-<p>在工程实践中，流编程往往不得不“祈祷编译器足够聪明”，能把 <code>stream_repeat</code> + <code>absolute_value</code> 融合优化为与手写 ISPC 等效的高效代码（甚至避免重复计算两遍 <code>absolute_value</code>）。这正是所有严格数据并行/流编程系统的“阿喀琉斯之踵”——程序员总在感叹：<strong>“要是再多一个内置算子就好了……”（“If I just had one more operator”...）</strong>。</p>
-<h3 id="64-关键数据并行通信原语gather-与-scatterslides-5152">6.4 关键数据并行通信原语：Gather 与 Scatter（Slides 51–52）</h3>
-<p>在数据并行系统中，不规则数据重排主要依靠两个核心通信原语：<strong>Gather（聚集读取）</strong>与 <strong>Scatter（分散写入）</strong>。</p>
-<h4>Gather：按索引流聚集输入后再执行核函数（Slide 51 左）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Stream version:</span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N)</span></span>; 
-stream&lt;<span class="hljs-type">int</span>&gt; indices; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp_input</span><span class="hljs-params">(N)</span></span>;   
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>; 
-<span class="hljs-built_in">stream_gather</span>(input, indices, tmp_input); 
+<p><strong>左下角切身总结</strong>：</p>
+<ul>
+<li><strong>根据我们的实践经验</strong>：这是所有“纯正（proper）”数据并行 / 流式编程系统的<strong>阿喀琉斯之踵（致命软肋）</strong>——</li>
+<li><strong>“要是再多给我一个算子就好了”……</strong>（“If I just had one more operator”...）</li>
+</ul>
+<hr>
+<h3 id="slide-51-聚集与散射gather-scatter两大关键数据并行通信原语">Slide 51 · 聚集与散射（Gather / Scatter）：两大关键数据并行通信原语</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-51.jpg" alt="Slide 51：Gather 与 Scatter 两大关键数据并行通信原语" loading="lazy" /><figcaption>Slide 51：Gather 与 Scatter 两大关键数据并行通信原语</figcaption></figure>
+<p><strong>Gather / Scatter：两大关键的数据并行通信原语</strong>（Gather/scatter: two key data-parallel communication primitives）</p>
+<p>本页左右对照展示了 <strong>聚集（Gather）</strong> 与 <strong>散射（Scatter）</strong> 在流式模型和 ISPC 中的等价写法：</p>
+<p><strong>左侧：将 <code>absolute_value</code> 映射到由 <code>gather</code> 生成的流上</strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 流式模型写法</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N)</span></span>;
+stream&lt;<span class="hljs-type">int</span>&gt; indices;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp_input</span><span class="hljs-params">(N)</span></span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>;
+
+<span class="hljs-built_in">stream_gather</span>(input, indices, tmp_input);
 <span class="hljs-built_in">absolute_value</span>(tmp_input, output);
 </code></pre>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC equivalent: </span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_value</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">float</span> N, 
-   uniform <span class="hljs-type">float</span>* input, 
-   uniform <span class="hljs-type">float</span>* output, 
-   uniform <span class="hljs-type">int</span>* indices)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... n) 
-   { 
-      <span class="hljs-type">float</span> tmp = input[indices[i]]; 
-      <span class="hljs-keyword">if</span> (tmp &lt; <span class="hljs-number">0</span>) 
-         output[i] = -tmp; 
-      <span class="hljs-keyword">else</span> 
-         output[i] = tmp; 
-   } 
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC 等价写法（ISPC equivalent）</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_value</span><span class="hljs-params">(
+    uniform <span class="hljs-type">float</span> N,
+    uniform <span class="hljs-type">float</span>* input,
+    uniform <span class="hljs-type">float</span>* output,
+    uniform <span class="hljs-type">int</span>* indices)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... n)
+    {
+        <span class="hljs-type">float</span> tmp = input[indices[i]];
+        <span class="hljs-keyword">if</span> (tmp &lt; <span class="hljs-number">0</span>)
+            output[i] = -tmp;
+        <span class="hljs-keyword">else</span>
+            output[i] = tmp;
+    }
 }
 </code></pre>
-<h4>Scatter：执行核函数后再按索引流分散写回（Slide 51 右）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Stream version:</span>
-<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N)</span></span>; 
-stream&lt;<span class="hljs-type">int</span>&gt; indices; 
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp_output</span><span class="hljs-params">(N)</span></span>;   
-<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>; 
-<span class="hljs-built_in">absolute_value</span>(input, tmp_output); 
+<p><strong>右侧：先将 <code>absolute_value</code> 映射到输入流，再将结果 <code>scatter</code> 写出</strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 流式模型写法</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">input</span><span class="hljs-params">(N)</span></span>;
+stream&lt;<span class="hljs-type">int</span>&gt; indices;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">tmp_output</span><span class="hljs-params">(N)</span></span>;
+<span class="hljs-function">stream&lt;<span class="hljs-type">float</span>&gt; <span class="hljs-title">output</span><span class="hljs-params">(N)</span></span>;
+
+<span class="hljs-built_in">absolute_value</span>(input, tmp_output);
 <span class="hljs-built_in">stream_scatter</span>(tmp_output, indices, output);
 </code></pre>
-<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC equivalent: </span>
-export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_value</span><span class="hljs-params">( 
-   uniform <span class="hljs-type">float</span> N, 
-   uniform <span class="hljs-type">float</span>* input, 
-   uniform <span class="hljs-type">float</span>* output, 
-   uniform <span class="hljs-type">int</span>* indices)</span> 
-{ 
-   foreach (i = <span class="hljs-number">0</span> ... n) 
-   { 
-      <span class="hljs-keyword">if</span> (input[i] &lt; <span class="hljs-number">0</span>) 
-         output[indices[i]] = -input[i]; 
-      <span class="hljs-keyword">else</span> 
-         output[indices[i]] = input[i]; 
-   } 
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC 等价写法（ISPC equivalent）</span>
+export <span class="hljs-type">void</span> <span class="hljs-title function_">absolute_value</span><span class="hljs-params">(
+    uniform <span class="hljs-type">float</span> N,
+    uniform <span class="hljs-type">float</span>* input,
+    uniform <span class="hljs-type">float</span>* output,
+    uniform <span class="hljs-type">int</span>* indices)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... n)
+    {
+        <span class="hljs-keyword">if</span> (input[i] &lt; <span class="hljs-number">0</span>)
+            output[indices[i]] = -input[i];
+        <span class="hljs-keyword">else</span>
+            output[indices[i]] = input[i];
+    }
 }
 </code></pre>
-<p>（注：原课件 Slide 51 中 <code>uniform float N</code> 及循环边界 <code>0 ... n</code> 系幻灯片简写，实际应为 <code>uniform int N</code> 与 <code>0 ... N</code>，此处保留原文。）</p>
-<h4>Gather / Scatter 的硬件指令支持（Slide 52）</h4>
-<p>硬件指令 <code>gather(R1, R0, mem_base)</code> 的语义是：“以 <code>mem_base</code> 为基址，依据索引向量寄存器 <code>R0</code> 中的各个偏移量，从内存数组中读取对应元素并装入结果向量寄存器 <code>R1</code>。”例如当 8 宽索引向量 <code>R0 = [3, 12, 4, 9, 9, 15, 13, 0]</code> 时，8 条向量通道分别从 <code>mem_base[3], mem_base[12], ..., mem_base[0]</code> 取数（注意允许多个通道读取同一索引如 <code>9</code>）。</p>
+<p>（注：原课件下方两段 ISPC 代码中存在小笔误，将 <code>uniform int N</code> 写作了 <code>uniform float N</code>，循环上界写作了小写 <code>n</code>，此处忠实保留原貌。）</p>
+<hr>
+<h3 id="slide-52-gather-向量指令的硬件机制与演进">Slide 52 · Gather 向量指令的硬件机制与演进</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-52.jpg" alt="Slide 52：Gather 向量指令执行机制与硬件支持演进" loading="lazy" /><figcaption>Slide 52：Gather 向量指令执行机制与硬件支持演进</figcaption></figure>
+<p><strong>Gather 指令</strong>（Gather instruction）</p>
+<pre><code class="hljs language-c">gather(R1, R0, mem_base);
+</code></pre>
+<p>语义：<strong>“根据索引向量 <code>R0</code> 指定的下标，从以 <code>mem_base</code> 为基地址的缓冲区中收集元素并存入结果向量 <code>R1</code>。”</strong></p>
+<p><strong>图示详解</strong>：</p>
 <ul>
-<li><strong>AVX2（2013）</strong>：支持硬件 SIMD <strong>Gather</strong>，但<strong>不支持 SIMD Scatter</strong>（Scatter 必须退化为标量循环逐元素写回）；</li>
-<li><strong>AVX-512</strong>：新增硬件 SIMD <strong>Scatter</strong> 指令；</li>
-<li><strong>GPU</strong>：硬件原生支持 Gather 与 Scatter，但与连续向量 Load/Store 相比，<strong>仍然属于高开销操作</strong>。</li>
+<li>上排为内存中基地址为 <code>mem_base</code> 的数组，共 16 个槽位（下标 <code>0</code> 至 <code>15</code>），箭头标注 <code>mem_base</code> 指向元素 <code>0</code>。</li>
+<li>下排左侧为 8 宽 <strong>索引向量 <code>R0</code></strong>，内容依次为：<code>[3, 12, 4, 9, 9, 15, 13, 0]</code>。</li>
+<li>下排右侧为 8 宽 <strong>结果向量 <code>R1</code></strong>，黑色箭头展示了每个通道如何按 <code>R0</code> 索引从内存不连续位置抓取数据：
+<ul>
+<li><code>R1[0] ← mem[3]</code>、<code>R1[1] ← mem[12]</code>、<code>R1[2] ← mem[4]</code>、<code>R1[3] ← mem[9]</code>、<code>R1[4] ← mem[9]</code>（注意 <code>mem[9]</code> 被两条箭头同时读入两个通道）、<code>R1[5] ← mem[15]</code>、<code>R1[6] ← mem[13]</code>、<code>R1[7] ← mem[0]</code>。</li>
 </ul>
-<h3 id="65-数据并行模型总结slide-53">6.5 数据并行模型总结（Slide 53）</h3>
+</li>
+</ul>
+<p><strong>硬件支持现状与演进</strong>：</p>
 <ul>
-<li>数据并行的本质是通过施加刚性程序结构，简化并行编程并释放深度编译优化潜力；</li>
-<li>基本范式是将无副作用函数 <code>map</code> 到大规模数据集合上，不同函数调用之间无通信，从而可按任意顺序（含完全并行）调度；</li>
-<li>然而在工程实践中，许多追求极致性能的现代数据并行语言（如 <strong>ISPC、OpenCL、CUDA</strong>）并未严格强制函数式结构，而是选择了更灵活、程序员更熟悉的<strong>命令式 C 风格语法</strong>——这正是它们获得广泛采用的关键；</li>
-<li>课程核心观点：函数式思维固然优秀，但编程系统施加的结构应当<strong>助力实现高性能，而非成为阻碍高性能的桎梏</strong>。</li>
+<li><strong>Gather</strong> 指令自 <strong>2013 年随 AVX2</strong> 开始得到硬件支持；</li>
+<li>但 <strong>AVX2 并不支持 SIMD Scatter</strong>（必须退化为标量循环逐个写出）；</li>
+<li><strong>Scatter</strong> 指令在 <strong>AVX-512</strong> 中正式引入；</li>
+<li><strong>GPU</strong> 上提供硬件级 Gather / Scatter 支持（但与连续向量的 Load/Store 相比，Gather/Scatter 依然是代价高昂的操作）。</li>
 </ul>
 <hr>
-<h2 id="7-混合编程模型与现代异构超算实践slides-5458">7. 混合编程模型与现代异构超算实践（Slides 54–58）</h2>
-<h3 id="71-三大并行编程模型对比回顾slide-54">7.1 三大并行编程模型对比回顾（Slide 54）</h3>
+<h3 id="slide-53-数据并行模型总结">Slide 53 · 数据并行模型总结</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-53.jpg" alt="Slide 53：数据并行模型总结" loading="lazy" /><figcaption>Slide 53：数据并行模型总结</figcaption></figure>
+<p><strong>总结：数据并行模型</strong>（Summary: data-parallel model）</p>
 <ul>
-<li><strong>共享地址空间</strong>：通信无结构约束，隐含在普通 Load/Store 中；编程最自然，但极易踩坑（程序功能正确却性能低下）。</li>
-<li><strong>消息传递</strong>：所有通信都结构化为显式消息；写出第一个能正确运行的程序通常比共享地址空间更难，但这种显式结构往往有助于更快获得第一个<strong>正确且可扩展</strong>的高性能程序。</li>
-<li><strong>数据并行</strong>：将计算组织为覆盖数据集合的大型 <code>map</code>；假设存在用于读取输入和写回结果的共享地址空间，但严格限制 <code>map</code> 各迭代间的通信以保持独立性；现代主流实现（ISPC/CUDA/OpenCL）鼓励但不强制这一结构。</li>
-</ul>
-<h3 id="72-现代工程实践混合编程模型slide-55">7.2 现代工程实践：混合编程模型（Slide 55）</h3>
-<p>真实高性能系统普遍采用<strong>混合编程模型（Mixed Programming Models）</strong>：</p>
-<ol>
-<li><strong>节点内共享地址空间 + 节点间消息传递</strong>：在集群单节点内部（硬件可高效支持共享内存）享受共享地址空间的便利，跨节点则强制使用显式消息传递（MPI）。这是工业界和超算领域最普遍的组合范式。</li>
-<li><strong>类数据并行模型 + 局部共享内存同步原语</strong>：在核函数内部允许有限形式的跨迭代通信。正如后续 CUDA/OpenCL 课程所示：使用数据并行模型横向扩展至大量核心，同时在同一核心（SM）内执行的线程块之间采用共享地址空间模型进行高速通信与同步。</li>
-</ol>
-<h3 id="73-异构超级计算机演进案例slides-5657">7.3 异构超级计算机演进案例（Slides 56–57）</h3>
-<h4>历史标杆：LANL Roadrunner（2008 年世界第一，Slide 56）</h4>
+<li>数据并行的本质在于<strong>施加严格的程序结构</strong>，以简化编程并支持高级编译器优化。</li>
+<li><strong>基本结构</strong>：将一个函数映射到庞大的数据集合上：
 <ul>
-<li>规模：<strong>3,240 个异构集群节点</strong>通过网络互联；</li>
-<li>单节点结构：
-<ul>
-<li>2 颗双核 AMD CPU（共 4 核），共享 <strong>16 GB 主存地址空间</strong>；</li>
-<li>4 颗 8 核 IBM Cell 处理器（每颗 8 核），每颗 Cell 各自拥有独立的 <strong>4 GB 地址空间</strong>（与宿主内存分离）。</li>
+<li><strong>函数式特征</strong>：无副作用执行；</li>
+<li><strong>不同函数调用之间无通信</strong>（从而允许运行时以任意顺序调度各次调用，包括完全并行调度）。</li>
 </ul>
 </li>
-</ul>
-<h4>现代标杆：LLNL El Capitan（2025 年世界第一，现次于 LineShine，Slide 57）</h4>
+<li>在实践中，许多简单程序确实遵循这一模式。</li>
+<li><strong>但是……许多现代面向高性能的数据并行语言并不严格强制执行这一纯函数结构</strong>：
 <ul>
-<li>规模：<strong>11,424 节点</strong>（HPE Cray EX255a 架构，总配置 11,520 节点）异构集群，每节点搭载 <strong>AMD Instinct MI300A APU</strong>；</li>
-<li><strong>单节点硬件配置</strong>：
-<ul>
-<li><strong>4 × AMD Instinct MI300A APU</strong>，合计 <strong>96 个 Zen 4 CPU 核心</strong>、<strong>912 个 CDNA 3 GPU 计算单元（CU）</strong>、<strong>512 GB 统一 HBM3 内存</strong>、<strong>4 × HPE Slingshot 200 Gb/s NIC</strong>（总注入带宽 <strong>100 GB/s</strong>）；</li>
-<li><strong>单颗 MI300A APU 内部</strong>：
-<ul>
-<li>Zen 4 CPU：24 核心（3 个 CCD）；</li>
-<li>CDNA 3 GPU：228 个 CU（6 个 XCD × 每 XCD 38 个 CU）；</li>
-<li><strong>128 GB HBM3</strong>，提供 <strong>CPU + GPU 统一地址空间</strong>，单 APU 带宽高达 <strong>5.3 TB/s</strong>；</li>
+<li>例如 <strong>ISPC、OpenCL、CUDA</strong> 等；</li>
+<li>它们选择了<strong>命令式 C 风格语法的灵活性与熟悉度</strong>，而非更函数式形式的安全性——这正是它们获得广泛普及的关键所在；</li>
+<li><strong>课程观点（Opinion）</strong>：函数式思维固然很好，但编程系统施加结构的初衷应当是<strong>促进高性能实现，而不是束缚高性能实现</strong>。</li>
 </ul>
 </li>
-<li><strong>节点内互连</strong>：4 颗 APU 之间通过 <strong>AMD Infinity Fabric</strong> 实现全互连（all-to-all）<strong>缓存一致性统一节点地址空间</strong>；</li>
-<li><strong>节点间互连</strong>：4 张 HPE Slingshot 200 Gb/s 网卡接入 <strong>HPE Slingshot-11 Dragonfly 网络</strong>。</li>
-</ul>
-</li>
-</ul>
-<p>对比 Roadrunner 与 El Capitan 可见：近二十年来，节点内 CPU 与加速器正不断走向<strong>统一共享地址空间与缓存一致性</strong>，而跨万级节点的集群尺度仍坚定依托高速消息传递网络。</p>
-<h3 id="74-抽象距离与本讲总结slide-58">7.4 抽象距离与本讲总结（Slide 58）</h3>
-<ul>
-<li>编程模型提供组织并行程序的思维框架，其抽象允许存在多种底层实现；</li>
-<li>各编程模型施加的限制本质上反映了并行化与通信成本的物理现实：
-<ul>
-<li>共享地址空间机器由硬件支撑任意处理器访问任意地址；</li>
-<li>消息传递机器可配备专用硬件加速消息收发与缓冲；</li>
-</ul>
-</li>
-<li><strong>抽象距离（Abstraction Distance）权衡</strong>：我们希望抽象距离<strong>足够低</strong>以保证性能可预测，同时又<strong>足够高</strong>以保持代码灵活性与可移植性；</li>
-<li><strong>多尺度思维</strong>：现代计算机在不同硬件尺度上提供不同类型的通信能力，不同尺度需匹配最契合的编程模型；而深度性能优化往往要求工程师穿透抽象层，直接思考底层实现。</li>
 </ul>
 <hr>
-<h2 id="8-处理器微架构回顾与-os-线程映射思考题slides-5963">8. 处理器微架构回顾与 OS 线程映射思考题（Slides 59–63）</h2>
-<p>课程最后回归上一讲构造的现代多核处理器模型，将软件编程抽象与硬件执行资源无缝衔接。</p>
-<h3 id="81-回顾四核-8-宽-simd-处理器slide-59">8.1 回顾：四核 8 宽 SIMD 处理器（Slide 59）</h3>
-<p>观察到程序需重复执行同一循环体的大量迭代，可通过<strong>在多个迭代间共享指令流（SIMD）</strong>提升吞吐量。四核 8 宽 SIMD 处理器在每个核心上每周期可执行一条 8 宽 SIMD 指令：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-</span>{ 
-   <span class="hljs-comment">// declare independent loop iterations </span>
-   forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)  
-   { 
-    <span class="hljs-type">float</span> value = x[i]; 
-    <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i]; 
-    <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom 
-       numer *= x[i] * x[i]; 
-       denom *= (<span class="hljs-number">2</span>*j<span class="hljs-number">+2</span>) * (<span class="hljs-number">2</span>*j<span class="hljs-number">+3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[i] = value; 
-   } 
+<h2 id="7-三大模型对比混合实践与异构超算架构slides-5458">7. 三大模型对比、混合实践与异构超算架构（Slides 54–58）</h2>
+<h3 id="slide-54-三大并行编程模型全景对比">Slide 54 · 三大并行编程模型全景对比</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-54.jpg" alt="Slide 54：三大并行编程模型核心特性对比" loading="lazy" /><figcaption>Slide 54：三大并行编程模型核心特性对比</figcaption></figure>
+<p><strong>三种并行编程模型</strong>（Three parallel programming models）</p>
+<ul>
+<li><strong>共享地址空间（Shared address space）</strong>：
+<ul>
+<li>通信是<strong>非结构化</strong>的，隐含在内存加载与存储指令之中；</li>
+<li>编程方式非常自然，但也极易“搬起石头砸自己的脚（shoot yourself in the foot）”；</li>
+<li>程序可能功能正确，但性能表现却很差。</li>
+</ul>
+</li>
+<li><strong>消息传递（Message passing）</strong>：
+<ul>
+<li>将一切通信结构化为显式的<strong>消息</strong>；</li>
+<li>写出第一个能正确运行的程序通常比共享地址空间更费力；</li>
+<li>但这种显式结构往往非常有助于你写出<strong>第一个既正确又具备良好可扩展性的程序</strong>。</li>
+</ul>
+</li>
+<li><strong>数据并行（Data parallel）</strong>：
+<ul>
+<li>将计算组织为对一个数据集合执行的庞大 <strong>“map”</strong> 操作；</li>
+<li>假设存在一个用于读取输入和写回结果的共享地址空间，但模型<strong>严格限制 <code>map</code> 各次迭代之间的通信</strong>（目标：保持各迭代的独立处理能力）；</li>
+<li>现代具体实现（如 ISPC/CUDA）通常<strong>鼓励而非强制</strong>这一结构。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-55-现代工程实践混合编程模型">Slide 55 · 现代工程实践：混合编程模型</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-55.jpg" alt="Slide 55：现代工程实践——混合编程模型" loading="lazy" /><figcaption>Slide 55：现代工程实践——混合编程模型</figcaption></figure>
+<p><strong>现代实践：混合编程模型</strong>（Modern practice: mixed programming models）</p>
+<ul>
+<li><strong>在集群的单个多核节点内部使用共享地址空间编程，而在节点之间使用消息传递</strong>：
+<ul>
+<li>这在工程实践中<strong>非常、非常常见</strong>；</li>
+<li>在能够高效实现共享地址空间的尺度（单节点内）享受其编程便利性，在跨节点尺度则要求显式通信。</li>
+</ul>
+</li>
+<li><strong>类数据并行编程模型在核函数（kernels）内部也支持共享内存风格的同步原语</strong>：
+<ul>
+<li>允许受限形式的迭代间通信（例如 <strong>CUDA、OpenCL</strong>）。</li>
+</ul>
+</li>
+<li><strong>后续课程预告</strong>：CUDA / OpenCL 利用<strong>数据并行模型</strong>扩展到海量核心，同时在运行于同一核心上的线程之间采用<strong>共享地址空间模型</strong>以便彼此通信。</li>
+</ul>
+<hr>
+<h3 id="slide-56-洛斯阿拉莫斯国家实验室-roadrunner-异构节点架构">Slide 56 · 洛斯阿拉莫斯国家实验室 Roadrunner 异构节点架构</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-56.jpg" alt="Slide 56：LANL Roadrunner 异构超算节点架构图" loading="lazy" /><figcaption>Slide 56：LANL Roadrunner 异构超算节点架构图</figcaption></figure>
+<p><strong>洛斯阿拉莫斯国家实验室：Roadrunner</strong>（Los Alamos National Laboratory: Roadrunner）</p>
+<ul>
+<li>2008 年全球最快的超级计算机（如今早已不是）。</li>
+<li><strong>3,240 个节点构成的集群，采用异构节点设计</strong>（Heterogeneous nodes）。</li>
+</ul>
+<p><strong>单集群节点（Cluster Node）内部架构详解</strong>：</p>
+<ul>
+<li><strong>右侧通用宿主机部分</strong>：2 颗双核 <strong>AMD CPU</strong>（每颗含 <code>Core 1</code>、<code>Core 2</code>），共享一块 <strong>16 GB 内存（地址空间）</strong>。</li>
+<li><strong>左侧异构加速部分</strong>：4 颗 <strong>IBM Cell CPU</strong>，每颗包含 8 个核心（<code>Core 1</code> 至 <code>Core 8</code>），且<strong>每颗 Cell CPU 各自挂接一块独立的 4 GB 内存（地址空间）</strong>。</li>
+<li>4 颗 Cell CPU 的内存总线与右侧 AMD CPU 的内存互连相连，整个节点再通过底部接口连入全局 <strong>网络（Network）</strong>。</li>
+<li>这种多层次、多独立地址空间的异构硬件架构，迫使程序员在不同层级组合使用多种编程模型。</li>
+</ul>
+<hr>
+<h3 id="slide-57-劳伦斯利弗莫尔国家实验室-el-capitan-异构计算节点深度解析">Slide 57 · 劳伦斯利弗莫尔国家实验室 El Capitan 异构计算节点深度解析</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-57.jpg" alt="Slide 57：LLNL El Capitan 计算节点（HPE Cray EX255a）详细架构图" loading="lazy" /><figcaption>Slide 57：LLNL El Capitan 计算节点（HPE Cray EX255a）详细架构图</figcaption></figure>
+<p><strong>劳伦斯利弗莫尔国家实验室：El Capitan</strong></p>
+<ul>
+<li>2025 年全球最快的超级计算机（现居 LineShine 之后位列第二）。</li>
+<li><strong>11,424 节点集群，采用异构节点（AMD MI300A + EPYC）</strong>。</li>
+</ul>
+<p><strong>El Capitan 计算节点架构详解（HPE Cray EX255a — 共 11,520 个节点中的 1 个）</strong>：</p>
+<blockquote>
+<p>节点总览：<strong>4 × AMD Instinct MI300A APU · 96 个 Zen 4 核心 · 912 个计算单元（CUs） · 512 GB 统一 HBM3 内存 · 4 × Slingshot 网卡（100 GB/s 注入带宽）</strong></p>
+</blockquote>
+<ul>
+<li><strong>4 颗完全对称的 AMD Instinct MI300A APU</strong>，每颗内部集成了：
+<ul>
+<li><strong>Zen 4 CPU</strong>：24 核心 / 3 个 CCD（<code>CCD 1</code>、<code>CCD 2</code>、<code>CCD 3</code>，每个 CCD 含 8 个核心方块）；</li>
+<li><strong>CDNA 3 GPU</strong>：6 个 XCD / 共 228 个 CU（每个 <code>XCD</code> 含 <code>38 CU</code>）；</li>
+<li><strong>128 GB HBM3</strong>：<strong>CPU 与 GPU 共享统一地址空间（Unified Address Space）</strong>，显存带宽高达 <strong>5.3 TB/s</strong>。</li>
+</ul>
+</li>
+<li><strong>节点内全互连</strong>：4 颗 APU 底部接入 <strong>AMD Infinity Fabric</strong>——支持<strong>缓存一致性（cache-coherent）</strong>的 4 路全互连（all-to-all），构成<strong>整个计算节点的统一地址空间（unified node address space）</strong>。</li>
+<li><strong>节点间网络</strong>：4 颗 APU 各自连接 1 张 <strong>HPE Slingshot 200 Gb/s NIC</strong>（共 4 张网卡），统一汇入外部 <strong>HPE Slingshot-11 网络（蜻蜓拓扑，dragonfly）</strong>。</li>
+</ul>
+<blockquote>
+<p>来源标注：<em>Source: LLNL, Using El Capitan Systems — Hardware Overview</em>。</p>
+</blockquote>
+<hr>
+<h3 id="slide-58-编程模型与体系结构总结">Slide 58 · 编程模型与体系结构总结</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-58.jpg" alt="Slide 58：编程模型与硬件体系结构总结" loading="lazy" /><figcaption>Slide 58：编程模型与硬件体系结构总结</figcaption></figure>
+<p><strong>总结</strong>（Summary）</p>
+<ul>
+<li><strong>编程模型提供了思考并行程序组织方式的框架</strong>，它们提供的抽象可以容纳多种不同的底层实现。</li>
+<li><strong>这些抽象所施加的限制，旨在反映并行化与通信开销的客观硬件现实</strong>：
+<ul>
+<li><strong>共享地址空间机器</strong>：硬件支持任意处理器访问任意内存地址；</li>
+<li><strong>消息传递机器</strong>：可能具备专门用于加速消息发送、接收与缓冲的硬件支持；</li>
+<li>我们希望将 <strong>“抽象距离（abstraction distance）”</strong> 保持在较低水平，以使程序具备<strong>可预测的性能</strong>，同时又要保持足够高的抽象层级，以换取代码的<strong>灵活性与可移植性</strong>。</li>
+</ul>
+</li>
+<li><strong>在工程实践中，你需要具备用多种视角思考问题的能力</strong>：
+<ul>
+<li>现代机器在不同尺度上提供不同类型的通信机制；</li>
+<li>不同尺度下最契合硬件的编程模型各不相同；</li>
+<li>进行深度性能优化时，往往要求你深入思考<strong>底层实现</strong>，而不仅仅停留在<strong>抽象层面</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="8-硬件微架构回顾与操作系统线程调度思考实验slides-5963">8. 硬件微架构回顾与操作系统线程调度思考实验（Slides 59–63）</h2>
+<h3 id="slide-59-回顾四核-8-宽-simd-处理器">Slide 59 · 回顾：四核 8 宽 SIMD 处理器</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-59.jpg" alt="Slide 59：回顾——四核 8 宽 SIMD 处理器" loading="lazy" /><figcaption>Slide 59：回顾——四核 8 宽 SIMD 处理器</figcaption></figure>
+<p><strong>回顾：四个 8 宽 SIMD 核心</strong>（Review: four, 8-wide SIMD cores）</p>
+<ul>
+<li><strong>观察</strong>：程序必须执行大量<strong>相同循环体</strong>的迭代。</li>
+<li><strong>优化</strong>：在多个循环迭代的执行过程中<strong>共享同一条指令流</strong>（单指令多数据 = <strong>SIMD</strong>）。</li>
+</ul>
+<p><strong>左侧 <code>forall</code> 伪代码</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+</span>{
+    <span class="hljs-comment">// declare independent loop iterations</span>
+    forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span>*j<span class="hljs-number">+2</span>) * (<span class="hljs-number">2</span>*j<span class="hljs-number">+3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+
+        result[i] = value;
+    }
 }
 </code></pre>
-<figure class="book-figure"><img src="../assets/images/04_progmodels_s59.png" alt="CMU 15-418 Slide 59：四核 8 宽 SIMD 处理器回顾——左侧为声明独立循环迭代的 sinx 伪代码，右侧展示 4 个独立核心，每个核心包含 1 套取指/译码（Fetch/Decode）单元、8 宽 SIMD 算术执行单元及 1 套执行上下文" loading="lazy" /><figcaption>CMU 15-418 Slide 59：四核 8 宽 SIMD 处理器回顾——左侧为声明独立循环迭代的 sinx 伪代码，右侧展示 4 个独立核心，每个核心包含 1 套取指/译码（Fetch/Decode）单元、8 宽 SIMD 算术执行单元及 1 套执行上下文</figcaption></figure>
-<h3 id="82-四核多线程与超标量-simd-处理器slides-6062">8.2 四核多线程与超标量 SIMD 处理器（Slides 60–62）</h3>
+<p><strong>右侧处理器微架构图解</strong>：</p>
+<blockquote>
+<p><strong>我的四核 SIMD 处理器</strong>：在<strong>每个核心</strong>上，每个时钟周期从一条指令流中执行 <strong>1 条 8 宽 SIMD 指令</strong>。</p>
+</blockquote>
 <ul>
-<li><strong>引入硬件多线程（Slide 60）</strong>：由于内存访问延迟极长，在每个核心内增加第 2 套<strong>执行上下文（Execution Context）</strong>。当一个指令流因访存停顿（Stall）时，核心可迅速切换至另一条指令流继续执行算术指令，从而隐藏访存延迟。</li>
-<li><strong>引入超标量发射（Slide 61）</strong>：每个核心配置两套 Fetch/Decode 单元、1 个标量执行单元（Exec 1）与 1 个 8 宽 SIMD 执行单元（SIMD Exec 2）。每核心每周期最多从同一条指令流发射执行 <strong>2 条指令</strong>（1 条标量指令 + 1 条 8 宽 SIMD 指令），遇到停顿则切换至另一条硬件线程上下文。</li>
-<li><strong>完整四核芯片整合（Slide 62）</strong>：4 个超标量双路多线程 8 宽 SIMD 核心（全芯片最多 <strong>8 条活跃硬件线程</strong>），每核私有 L1/L2 Cache，经片上互连网络共享 L3 Cache 与内存控制器，通过内存总线连接 DRAM。</li>
+<li>芯片包含 <strong>4 个核心</strong>，每个核心内部由以下部件组成：
+<ul>
+<li>1 个橙色 <strong>取指/译码单元（Fetch/Decode）</strong>；</li>
+<li>8 个黄色算术逻辑单元（排成 $2\times 4$ 阵列，构成 8 宽 SIMD 执行通道）；</li>
+<li>1 个蓝灰色 <strong>执行上下文（Execution Context）</strong>（保存该指令流的寄存器状态等）。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/04_progmodels_s62.png" alt="CMU 15-418 Slide 62：现代四核处理器完整架构整合——4 个核心各自具备 2 套取指/译码、1 个标量执行单元与 1 个 8 宽 SIMD 执行单元、2 套硬件线程执行上下文以及私有 L1/L2 缓存，通过片上互连共享 L3 缓存与 DRAM 内存控制器" loading="lazy" /><figcaption>CMU 15-418 Slide 62：现代四核处理器完整架构整合——4 个核心各自具备 2 套取指/译码、1 个标量执行单元与 1 个 8 宽 SIMD 执行单元、2 套硬件线程执行上下文以及私有 L1/L2 缓存，通过片上互连共享 L3 缓存与 DRAM 内存控制器</figcaption></figure>
-<h3 id="83-思想实验pthreads-到硬件执行上下文的映射slide-63">8.3 思想实验：Pthreads 到硬件执行上下文的映射（Slide 63）</h3>
-<p>假设你编写了一个 C 应用程序，在如下处理器上运行：<strong>2 个核心、每核 2 套执行上下文（共 4 个硬件执行上下文）、每核每周期最多 2 条指令（含 1 条 8 宽 SIMD 指令）</strong>。</p>
+</li>
+</ul>
+<hr>
+<h3 id="slide-60-回顾四核多线程-simd-处理器">Slide 60 · 回顾：四核多线程 SIMD 处理器</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-60.jpg" alt="Slide 60：回顾——四核多线程 SIMD 处理器" loading="lazy" /><figcaption>Slide 60：回顾——四核多线程 SIMD 处理器</figcaption></figure>
+<p><strong>回顾：四个多线程 SIMD 核心</strong>（Review: four SIMD, multi-threaded cores）</p>
+<ul>
+<li><strong>观察</strong>：内存访问操作具有极长的延迟（very long latency）。</li>
+<li><strong>解决方案</strong>：在等待某次迭代加载数据的过程中，通过<strong>执行其他迭代的算术指令来隐藏访存延迟</strong>。</li>
+</ul>
+<p><strong>左侧代码高亮标注</strong>：</p>
+<ul>
+<li>红圈标出 <code>x[i]</code>，箭头指向 <strong><code>Memory load</code></strong>（内存加载）；</li>
+<li>红圈标出 <code>result[i]</code>，箭头指向 <strong><code>Memory store</code></strong>（内存存储）。</li>
+<li>完整代码结构与 Slide 59 相同。</li>
+</ul>
+<p><strong>右侧处理器微架构图解</strong>：</p>
+<blockquote>
+<p><strong>我的多线程、四核 SIMD 处理器</strong>：在<strong>每个核心</strong>上，每个时钟周期从一条指令流中执行 1 条 SIMD 指令；但当遇到停顿（stall）时，<strong>可以切换到另一条指令流继续执行</strong>。</p>
+</blockquote>
+<ul>
+<li>与 Slide 59 相比，4 个核心中每个核心依然只有 1 个 <strong>取指/译码单元</strong> 和 8 个黄色 SIMD 执行单元，但底部配备了 <strong>2 个独立的蓝灰色执行上下文（Execution Context）</strong>，支持硬件级 2 路多线程快速切换以掩盖长延迟访存停顿。</li>
+</ul>
+<hr>
+<h3 id="slide-61-总结四核超标量多线程-simd-处理器">Slide 61 · 总结：四核超标量多线程 SIMD 处理器</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-61.jpg" alt="Slide 61：总结——四核超标量、多线程、SIMD 处理器" loading="lazy" /><figcaption>Slide 61：总结——四核超标量、多线程、SIMD 处理器</figcaption></figure>
+<p><strong>总结：四个超标量、SIMD、多线程核心</strong>（Summary: four superscalar, SIMD, multi-threaded cores）</p>
+<blockquote>
+<p><strong>我的多线程、超标量、四核 SIMD 处理器</strong>：在<strong>每个核心</strong>上，每个时钟周期可从同一条指令流中<strong>最多执行两条指令</strong>（本例中为：<strong>1 条 SIMD 指令 + 1 条标量指令</strong>）。当遇到停顿时，处理器可切换去执行另一条指令流。</p>
+</blockquote>
+<p><strong>四核微架构图解</strong>：</p>
+<ul>
+<li>芯片包含 <strong>4 个完全相同的核心</strong>，每个核心内部包含：
+<ul>
+<li><strong>2 个</strong>橙色 <strong>取指/译码单元（Fetch/Decode）</strong>（支持双发射超标量）；</li>
+<li>左侧 1 个标量执行单元 <strong><code>Exec 1</code></strong> + 右侧 8 宽向量执行单元 <strong><code>SIMD Exec 2</code></strong>（8 个黄色 ALU 方块）；</li>
+<li>底部 <strong>2 个</strong>蓝灰色 <strong>执行上下文（Execution Context）</strong>（2 路硬件多线程）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-62-融会贯通完整四核处理器的片上缓存与互连架构">Slide 62 · 融会贯通：完整四核处理器的片上缓存与互连架构</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-62.jpg" alt="Slide 62：融会贯通——带多级缓存、片上互连与内存控制器的完整四核处理器" loading="lazy" /><figcaption>Slide 62：融会贯通——带多级缓存、片上互连与内存控制器的完整四核处理器</figcaption></figure>
+<p><strong>融会贯通</strong>（Connecting it all together）</p>
+<p><strong>我们的简化四核处理器规格</strong>：</p>
+<blockquote>
+<p><strong>4 个核心，每核 2 路多线程（片上同一时刻最多 8 个活跃线程），每核每时钟周期最多发射 2 条指令（其中 1 条为 8 宽 SIMD 指令）。</strong></p>
+</blockquote>
+<p><strong>完整芯片微架构图解（虚线框表示单颗处理器芯片边界）</strong>：</p>
+<ul>
+<li><strong>4 个对称核心</strong>：每个核心除包含 Slide 61 中的双 Fetch/Decode、<code>Exec 1</code>、8 宽 <code>SIMD Exec 2</code> 及 2 个 <code>Execution Context</code> 外，下方还集成了私有 <strong><code>L1 Cache</code></strong> 与私有 <strong><code>L2 Cache</code></strong>；</li>
+<li><strong>片上互连（On-chip interconnect）</strong>：粗黑总线将 4 个核心的私有缓存连接在一起；</li>
+<li><strong>片上共享缓存与内存接口</strong>：互连网络下方接入大容量共享 <strong><code>L3 Cache</code></strong> 以及集成 <strong><code>Memory Controller</code></strong>（内存控制器）；</li>
+<li><strong>片外通道</strong>：内存控制器向下伸出黑色箭头，标注为 <strong>内存总线（Memory Bus，通往 DRAM）</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-63-思考实验操作系统如何将-pthreads-映射到硬件执行上下文">Slide 63 · 思考实验：操作系统如何将 pthreads 映射到硬件执行上下文</h3>
+<figure class="book-figure"><img src="../assets/slides/04_progmodels/slide-63.jpg" alt="Slide 63：思考实验——操作系统将 pthreads 映射到处理器执行上下文" loading="lazy" /><figcaption>Slide 63：思考实验——操作系统将 pthreads 映射到处理器执行上下文</figcaption></figure>
+<p><strong>思考实验</strong>（Thought experiment）</p>
+<ul>
+<li>假设你编写了一个 C 语言应用程序，派生了 <strong>2 个 <code>pthread</code></strong>。</li>
+<li>该程序运行在下图所示的处理器上：
+<ul>
+<li><strong>2 个核心</strong>，每核 <strong>2 个执行上下文</strong>（全芯片共 4 个硬件执行上下文），每核每时钟周期最多执行 2 条指令（原课件漏印“two”一词），其中 1 条为 <strong>8 宽 SIMD 指令</strong>。</li>
+<li>（右下角示意图展示了两核处理器，每核含 2 个 Fetch/Decode、<code>Exec 1</code>、8 宽 <code>SIMD Exec 2</code> 及 2 个 <code>Execution Context</code>。）</li>
+</ul>
+</li>
+</ul>
+<p><strong>三个递进思考题</strong>：</p>
 <ol>
-<li><strong>问题 1：当程序派生 2 个 pthreads 时，“谁”负责将你的 pthreads 映射到处理器的硬件线程执行上下文？</strong>
+<li><strong>问题</strong>：“谁”负责将你创建的 pthreads 映射到处理器的硬件线程执行上下文上？
 <ul>
-<li><strong>答案</strong>：<strong>操作系统（Operating System）</strong> 的线程调度器。</li>
+<li><strong>答案（红字标出）</strong>：<strong>操作系统（the operating system）</strong>。</li>
 </ul>
 </li>
-<li><strong>问题 2：如果你是操作系统，你会如何将这 2 个 pthreads 分配到 4 个可用执行上下文上？</strong>
+<li><strong>问题</strong>：如果你是操作系统，你会如何把这 <strong>2 个线程</strong> 分配到 <strong>4 个可用的执行上下文</strong> 中？
 <ul>
-<li>应将两个线程分别放置到<strong>两个不同的物理核心</strong>（例如 Core 0 的 Context 0 与 Core 1 的 Context 0），使每个线程独享一个物理核心的全部取指/译码带宽、标量/SIMD 执行单元及 L1/L2 缓存，避免同核争抢执行资源。</li>
+<li><em>要点提示</em>：应将两个线程分别调度到 <strong>2 个不同的物理核心</strong>（每核各放 1 个），而非挤在同一个核心的两个上下文中——这样两个线程才能独占各自的取指/译码与执行单元，获得双倍真实算力，而不必竞争同一核心的流水线资源。</li>
 </ul>
 </li>
-<li><strong>问题 3：如果你的 C 程序派生了 5 个 pthreads，你又该如何将其分配到 4 个硬件执行上下文上？</strong>
+<li><strong>延伸问题</strong>：如果你的 C 程序派生了 <strong>5 个 <code>pthread</code></strong>，你又会如何将它们分配到这 4 个执行上下文中？
 <ul>
-<li>此时发生<strong>硬件线程超订（Oversubscription）</strong>：同一时刻最多只有 4 个 pthread 能驻留在 4 套硬件执行上下文上并发运行，第 5 个线程只能在操作系统就绪队列中等待；OS 必须通过<strong>分时抢占（Time-slicing）</strong>与<strong>上下文切换（Context Switch）</strong>轮流调度这 5 个线程，进而引入寄存器状态保存/恢复开销与缓存局部性抖动。</li>
+<li><em>要点提示</em>：由于软件线程数（5）超过了芯片硬件执行上下文总数（4），操作系统必须通过<strong>时间片轮转与上下文切换（time-slicing / context switching）</strong> 在 4 个硬件上下文上分时复用这 5 个线程（例如先将 4 个线程分别映射到 4 个硬件上下文，待时间片到期或某线程阻塞时，将其寄存器状态换出到内存并换入第 5 个线程），从而在抽象层面维持 5 个并发线程同时推进的假象。</li>
 </ul>
 </li>
 </ol>
@@ -915,7 +1769,7 @@ export <span class="hljs-type">void</span> <span class="hljs-title function_">ab
         <a class="pager-card next" href="../05_cuda_programming/"><span class="pager-dir">下一节 (Lec 05) →</span><span class="pager-title">L05 GPU 架构与 CUDA 编程</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-核心主题抽象与实现的边界slides-12">1. 核心主题：抽象与实现的边界（Slides 1–2）</a></li><li class="toc-h2"><a href="#2-实例剖析使用-ispc-编程slides-319">2. 实例剖析：使用 ISPC 编程（Slides 3–19）</a></li><li class="toc-h3"><a href="#21-ispc-简介与-sinx-串行基准slides-35">2.1 ISPC 简介与 sinx 串行基准（Slides 3–5）</a></li><li class="toc-h3"><a href="#22-ispc-中的-sinx-与-spmd-编程抽象slides-68">2.2 ISPC 中的 sinx 与 SPMD 编程抽象（Slides 6–8）</a></li><li class="toc-h3"><a href="#23-交错分配与分块分配simd-底层实现剖析slides-914">2.3 交错分配与分块分配：SIMD 底层实现剖析（Slides 9–14）</a></li><li class="toc-h3"><a href="#24-利用-foreach-提升抽象层级slides-1516">2.4 利用 foreach 提升抽象层级（Slides 15–16）</a></li><li class="toc-h3"><a href="#25-ispc-讨论求和归约sum-reductionslides-1718">2.5 ISPC 讨论：求和归约（Sum Reduction，Slides 17–18）</a></li><li class="toc-h3"><a href="#26-ispc-多核抽象taskslide-19">2.6 ISPC 多核抽象：task（Slide 19）</a></li><li class="toc-h2"><a href="#3-系统分层视图与三大通信抽象slides-2024">3. 系统分层视图与三大通信抽象（Slides 20–24）</a></li><li class="toc-h3"><a href="#31-系统分层接口实现接口slides-2123">3.1 系统分层：接口、实现、接口……（Slides 21–23）</a></li><li class="toc-h3"><a href="#32-三大通信抽象模型slide-24">3.2 三大通信抽象模型（Slide 24）</a></li><li class="toc-h2"><a href="#4-共享地址空间模型slides-2537">4. 共享地址空间模型（Slides 25–37）</a></li><li class="toc-h3"><a href="#41-编程抽象隐式通信与共享同步原语slides-2528">4.1 编程抽象：隐式通信与共享同步原语（Slides 25–28）</a></li><li class="toc-h3"><a href="#42-硬件实现-i对称多处理器smp-umaslides-2931">4.2 硬件实现 I：对称多处理器（SMP / UMA）（Slides 29–31）</a></li><li class="toc-h3"><a href="#43-硬件实现-ii非一致内存访问numa与大规模共享内存系统slides-3237">4.3 硬件实现 II：非一致内存访问（NUMA）与大规模共享内存系统（Slides 32–37）</a></li><li class="toc-h2"><a href="#5-消息传递模型slides-3841">5. 消息传递模型（Slides 38–41）</a></li><li class="toc-h3"><a href="#51-编程抽象私有地址空间与显式收发slides-3839">5.1 编程抽象：私有地址空间与显式收发（Slides 38–39）</a></li><li class="toc-h3"><a href="#52-硬件实现与-mpi-集群slide-40">5.2 硬件实现与 MPI 集群（Slide 40）</a></li><li class="toc-h3"><a href="#53-编程模型与硬件机器类型的模糊对应slide-41">5.3 编程模型与硬件机器类型的模糊对应（Slide 41）</a></li><li class="toc-h2"><a href="#6-数据并行模型slides-4253">6. 数据并行模型（Slides 42–53）</a></li><li class="toc-h3"><a href="#61-程序结构约束对比与数据并行演进slides-4244">6.1 程序结构约束对比与数据并行演进（Slides 42–44）</a></li><li class="toc-h3"><a href="#62-ispc-中的数据并行与隐式集合的局限slides-4547">6.2 ISPC 中的数据并行与隐式集合的局限（Slides 45–47）</a></li><li class="toc-h3"><a href="#63-严格的流编程模型stream-programming及其优缺点slides-4850">6.3 严格的流编程模型（Stream Programming）及其优缺点（Slides 48–50）</a></li><li class="toc-h3"><a href="#64-关键数据并行通信原语gather-与-scatterslides-5152">6.4 关键数据并行通信原语：Gather 与 Scatter（Slides 51–52）</a></li><li class="toc-h3"><a href="#65-数据并行模型总结slide-53">6.5 数据并行模型总结（Slide 53）</a></li><li class="toc-h2"><a href="#7-混合编程模型与现代异构超算实践slides-5458">7. 混合编程模型与现代异构超算实践（Slides 54–58）</a></li><li class="toc-h3"><a href="#71-三大并行编程模型对比回顾slide-54">7.1 三大并行编程模型对比回顾（Slide 54）</a></li><li class="toc-h3"><a href="#72-现代工程实践混合编程模型slide-55">7.2 现代工程实践：混合编程模型（Slide 55）</a></li><li class="toc-h3"><a href="#73-异构超级计算机演进案例slides-5657">7.3 异构超级计算机演进案例（Slides 56–57）</a></li><li class="toc-h3"><a href="#74-抽象距离与本讲总结slide-58">7.4 抽象距离与本讲总结（Slide 58）</a></li><li class="toc-h2"><a href="#8-处理器微架构回顾与-os-线程映射思考题slides-5963">8. 处理器微架构回顾与 OS 线程映射思考题（Slides 59–63）</a></li><li class="toc-h3"><a href="#81-回顾四核-8-宽-simd-处理器slide-59">8.1 回顾：四核 8 宽 SIMD 处理器（Slide 59）</a></li><li class="toc-h3"><a href="#82-四核多线程与超标量-simd-处理器slides-6062">8.2 四核多线程与超标量 SIMD 处理器（Slides 60–62）</a></li><li class="toc-h3"><a href="#83-思想实验pthreads-到硬件执行上下文的映射slide-63">8.3 思想实验：Pthreads 到硬件执行上下文的映射（Slide 63）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-课程主题抽象与实现slides-0102">1. 课程主题：抽象与实现（Slides 01–02）</a></li><li class="toc-h3"><a href="#slide-01-课程封面并行编程抽象及其对应的软硬件实现">Slide 01 · 课程封面：并行编程抽象及其对应的软硬件实现</a></li><li class="toc-h3"><a href="#slide-02-本讲核心主题抽象-vs-实现">Slide 02 · 本讲核心主题：抽象 vs. 实现</a></li><li class="toc-h2"><a href="#2-实例剖析使用-ispc-编程slides-0319">2. 实例剖析：使用 ISPC 编程（Slides 03–19）</a></li><li class="toc-h3"><a href="#slide-03-章节导引以-ispc-编程为例">Slide 03 · 章节导引：以 ISPC 编程为例</a></li><li class="toc-h3"><a href="#slide-04-ispc-简介">Slide 04 · ISPC 简介</a></li><li class="toc-h3"><a href="#slide-05-回顾上节课的-sinx-示例程序">Slide 05 · 回顾：上节课的 sinx 示例程序</a></li><li class="toc-h3"><a href="#slide-06-ispc-中的-sinx-与-spmd-编程抽象">Slide 06 · ISPC 中的 sin(x) 与 SPMD 编程抽象</a></li><li class="toc-h3"><a href="#slide-07-ispc-中-sinx-的-spmd-执行流程示意">Slide 07 · ISPC 中 sin(x) 的 SPMD 执行流程示意</a></li><li class="toc-h3"><a href="#slide-08-ispc-核心关键字与交错分配策略">Slide 08 · ISPC 核心关键字与交错分配策略</a></li><li class="toc-h3"><a href="#slide-09-程序实例到循环迭代的交错分配图示">Slide 09 · 程序实例到循环迭代的交错分配图示</a></li><li class="toc-h3"><a href="#slide-10-ispc-如何利用-simd-指令实现-gang-抽象">Slide 10 · ISPC 如何利用 SIMD 指令实现 Gang 抽象</a></li><li class="toc-h3"><a href="#slide-11-ispc-中的-sinx-版本-2分块分配">Slide 11 · ISPC 中的 sin(x) 版本 2：分块分配</a></li><li class="toc-h3"><a href="#slide-12-程序实例到循环迭代的分块分配图示">Slide 12 · 程序实例到循环迭代的分块分配图示</a></li><li class="toc-h3"><a href="#slide-13-调度分析交错分配与连续向量加载packed-load">Slide 13 · 调度分析：交错分配与连续向量加载（Packed Load）</a></li><li class="toc-h3"><a href="#slide-14-调度分析分块分配与非连续聚集加载gather">Slide 14 · 调度分析：分块分配与非连续聚集加载（Gather）</a></li><li class="toc-h3"><a href="#slide-15-使用-foreach-提升抽象层级">Slide 15 · 使用 foreach 提升抽象层级</a></li><li class="toc-h3"><a href="#slide-16-ispc-总结抽象-vs-实现">Slide 16 · ISPC 总结：抽象 vs. 实现</a></li><li class="toc-h3"><a href="#slide-17-ispc-讨论求和归约reduction与类型检查">Slide 17 · ISPC 讨论：求和“归约”（Reduction）与类型检查</a></li><li class="toc-h3"><a href="#slide-18-ispc-求和归约的底层-avx-内联函数等价实现">Slide 18 · ISPC 求和归约的底层 AVX 内联函数等价实现</a></li><li class="toc-h3"><a href="#slide-19-ispc-任务tasks与多核并行">Slide 19 · ISPC 任务（Tasks）与多核并行</a></li><li class="toc-h2"><a href="#3-系统分层与三大通信抽象总览slides-2024">3. 系统分层与三大通信抽象总览（Slides 20–24）</a></li><li class="toc-h3"><a href="#slide-20-后半讲导览三大并行编程模型与三大机器体系结构">Slide 20 · 后半讲导览：三大并行编程模型与三大机器体系结构</a></li><li class="toc-h3"><a href="#slide-21-系统分层结构接口实现接口">Slide 21 · 系统分层结构：接口、实现、接口……</a></li><li class="toc-h3"><a href="#slide-22-实例使用-pthreads-表达并行性">Slide 22 · 实例：使用 pthreads 表达并行性</a></li><li class="toc-h3"><a href="#slide-23-实例使用-ispc-表达并行性">Slide 23 · 实例：使用 ISPC 表达并行性</a></li><li class="toc-h3"><a href="#slide-24-三大通信抽象模型总览">Slide 24 · 三大通信抽象模型总览</a></li><li class="toc-h2"><a href="#4-共享地址空间模型与硬件实现slides-2537">4. 共享地址空间模型与硬件实现（Slides 25–37）</a></li><li class="toc-h3"><a href="#slide-25-章节导引共享地址空间通信模型">Slide 25 · 章节导引：共享地址空间通信模型</a></li><li class="toc-h3"><a href="#slide-26-共享地址空间模型抽象共享变量读写通信">Slide 26 · 共享地址空间模型（抽象）：共享变量读写通信</a></li><li class="toc-h3"><a href="#slide-27-共享地址空间模型抽象作为共享变量的同步原语">Slide 27 · 共享地址空间模型（抽象）：作为共享变量的同步原语</a></li><li class="toc-h3"><a href="#slide-28-共享地址空间模型抽象核心特征总结">Slide 28 · 共享地址空间模型（抽象）核心特征总结</a></li><li class="toc-h3"><a href="#slide-29-共享地址空间的硬件实现smp-与舞厅式互连组织">Slide 29 · 共享地址空间的硬件实现：SMP 与“舞厅式”互连组织</a></li><li class="toc-h3"><a href="#slide-30-共享地址空间硬件架构商用-x86-多核处理器实例">Slide 30 · 共享地址空间硬件架构：商用 x86 多核处理器实例</a></li><li class="toc-h3"><a href="#slide-31-sun-niagara-2ultrasparc-t2八核交叉开关架构">Slide 31 · SUN Niagara 2（UltraSPARC T2）八核交叉开关架构</a></li><li class="toc-h3"><a href="#slide-32-非统一内存访问numa原理与可扩展性权衡">Slide 32 · 非统一内存访问（NUMA）原理与可扩展性权衡</a></li><li class="toc-h3"><a href="#slide-33-numa-实例现代双路插槽dual-socket服务器配置">Slide 33 · NUMA 实例：现代双路插槽（Dual-Socket）服务器配置</a></li><li class="toc-h3"><a href="#slide-34-nvidia-b200-gpu2025架构实例">Slide 34 · NVIDIA B200 GPU（2025）架构实例</a></li><li class="toc-h3"><a href="#slide-35-sgi-altix-uv-10004096-核单一共享地址空间与胖树互连">Slide 35 · SGI Altix UV 1000：4096 核单一共享地址空间与胖树互连</a></li><li class="toc-h3"><a href="#slide-36-劳伦斯利弗莫尔国家实验室-el-capitan-超算与蜻蜓拓扑">Slide 36 · 劳伦斯利弗莫尔国家实验室 El Capitan 超算与蜻蜓拓扑</a></li><li class="toc-h3"><a href="#slide-37-共享地址空间模型总结">Slide 37 · 共享地址空间模型总结</a></li><li class="toc-h2"><a href="#5-消息传递模型与模型硬件映射关系slides-3841">5. 消息传递模型与模型—硬件映射关系（Slides 38–41）</a></li><li class="toc-h3"><a href="#slide-38-章节导引消息传递通信模型">Slide 38 · 章节导引：消息传递通信模型</a></li><li class="toc-h3"><a href="#slide-39-消息传递模型抽象私有地址空间与显式收发">Slide 39 · 消息传递模型（抽象）：私有地址空间与显式收发</a></li><li class="toc-h3"><a href="#slide-40-消息传递实现mpi-与集群超算系统实例">Slide 40 · 消息传递（实现）：MPI 与集群/超算系统实例</a></li><li class="toc-h3"><a href="#slide-41-编程模型与机器类型之间的对应关系是模糊的">Slide 41 · 编程模型与机器类型之间的对应关系是模糊的</a></li><li class="toc-h2"><a href="#6-数据并行模型与流式编程slides-4253">6. 数据并行模型与流式编程（Slides 42–53）</a></li><li class="toc-h3"><a href="#slide-42-章节导引数据并行模型">Slide 42 · 章节导引：数据并行模型</a></li><li class="toc-h3"><a href="#slide-43-回顾不同编程模型对程序施加的结构约束">Slide 43 · 回顾：不同编程模型对程序施加的结构约束</a></li><li class="toc-h3"><a href="#slide-44-数据并行模型的历史演进与现代形式">Slide 44 · 数据并行模型的历史演进与现代形式</a></li><li class="toc-h3"><a href="#slide-45-ispc-中的数据并行absolutevalue-示例">Slide 45 · ISPC 中的数据并行：absolute_value 示例</a></li><li class="toc-h3"><a href="#slide-46-ispc-中的数据并行absoluterepeat-示例">Slide 46 · ISPC 中的数据并行：absolute_repeat 示例</a></li><li class="toc-h3"><a href="#slide-47-ispc-中的数据并行shiftnegative-与非确定性竞争">Slide 47 · ISPC 中的数据并行：shift_negative 与非确定性竞争</a></li><li class="toc-h3"><a href="#slide-48-更规范的数据并行流式编程模型stream-programming">Slide 48 · 更“规范”的数据并行：流式编程模型（Stream Programming）</a></li><li class="toc-h3"><a href="#slide-49-流式编程的优势无副作用预取与核融合">Slide 49 · 流式编程的优势：无副作用、预取与核融合</a></li><li class="toc-h3"><a href="#slide-50-流式编程的缺陷算子库膨胀与编译器优化难题">Slide 50 · 流式编程的缺陷：算子库膨胀与编译器优化难题</a></li><li class="toc-h3"><a href="#slide-51-聚集与散射gather-scatter两大关键数据并行通信原语">Slide 51 · 聚集与散射（Gather / Scatter）：两大关键数据并行通信原语</a></li><li class="toc-h3"><a href="#slide-52-gather-向量指令的硬件机制与演进">Slide 52 · Gather 向量指令的硬件机制与演进</a></li><li class="toc-h3"><a href="#slide-53-数据并行模型总结">Slide 53 · 数据并行模型总结</a></li><li class="toc-h2"><a href="#7-三大模型对比混合实践与异构超算架构slides-5458">7. 三大模型对比、混合实践与异构超算架构（Slides 54–58）</a></li><li class="toc-h3"><a href="#slide-54-三大并行编程模型全景对比">Slide 54 · 三大并行编程模型全景对比</a></li><li class="toc-h3"><a href="#slide-55-现代工程实践混合编程模型">Slide 55 · 现代工程实践：混合编程模型</a></li><li class="toc-h3"><a href="#slide-56-洛斯阿拉莫斯国家实验室-roadrunner-异构节点架构">Slide 56 · 洛斯阿拉莫斯国家实验室 Roadrunner 异构节点架构</a></li><li class="toc-h3"><a href="#slide-57-劳伦斯利弗莫尔国家实验室-el-capitan-异构计算节点深度解析">Slide 57 · 劳伦斯利弗莫尔国家实验室 El Capitan 异构计算节点深度解析</a></li><li class="toc-h3"><a href="#slide-58-编程模型与体系结构总结">Slide 58 · 编程模型与体系结构总结</a></li><li class="toc-h2"><a href="#8-硬件微架构回顾与操作系统线程调度思考实验slides-5963">8. 硬件微架构回顾与操作系统线程调度思考实验（Slides 59–63）</a></li><li class="toc-h3"><a href="#slide-59-回顾四核-8-宽-simd-处理器">Slide 59 · 回顾：四核 8 宽 SIMD 处理器</a></li><li class="toc-h3"><a href="#slide-60-回顾四核多线程-simd-处理器">Slide 60 · 回顾：四核多线程 SIMD 处理器</a></li><li class="toc-h3"><a href="#slide-61-总结四核超标量多线程-simd-处理器">Slide 61 · 总结：四核超标量多线程 SIMD 处理器</a></li><li class="toc-h3"><a href="#slide-62-融会贯通完整四核处理器的片上缓存与互连架构">Slide 62 · 融会贯通：完整四核处理器的片上缓存与互连架构</a></li><li class="toc-h3"><a href="#slide-63-思考实验操作系统如何将-pthreads-映射到硬件执行上下文">Slide 63 · 思考实验：操作系统如何将 pthreads 映射到硬件执行上下文</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

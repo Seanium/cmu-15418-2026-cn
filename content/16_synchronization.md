@@ -1,240 +1,349 @@
-本讲（CMU 15-418/15-618 Fall 2026, Lecture 16: *Implementing Synchronization*）系统阐述并行共享内存多处理器中同步原语（Synchronization Primitives）的高效底层实现机制。从硬件原子读-改-写指令（`test_and_set`、`fetch_and_op`、`CAS`/`cmpxchg` 与 `LL/SC`）出发，深入剖析各类自旋锁（TS、TTS、指数退避锁、Ticket 锁、数组锁与 MCS 队列锁）在缓存一致性协议下的总线/互连流量特征，并进一步探讨集中式屏障的竞态缺陷、感应反转优化（Sense Reversal）以及面向大规模互连拓扑的组合树屏障（Combining Tree Barrier）与散布屏障（Dissemination Barrier）。
+本讲为卡内基梅隆大学并行计算机体系结构与编程课程（CMU 15-418/15-618, Fall 2026）第 16 讲，主题为**实现同步机制**（Implementing Synchronization）。课程从共享内存多处理器的底层视角出发，依次剖析同步原语的分类与三阶段模型、忙等待与阻塞同步的权衡、基于硬件原子指令的各类自旋锁（TS、TTS、指数退避锁、票据锁、数组锁与 MCS 队列锁）及其缓存一致性流量特征，并进一步探讨集中式屏障的竞态问题、感应反转优化与组合树屏障，最后引出面向低竞争场景的乐观并发思想。
 
 ---
 
-## 1. 同步原语概述与基本分类
+## 一、课程导言与同步原语基础（Slides 01–07）
 
-### 1.1 早期纯软件互斥方案回顾：Dekker 算法（Slide 2）
+### Slide 01 · 课程标题：实现同步机制
 
-在缺乏硬件原子指令的早期多处理器时代，仅依靠普通读写指令实现两个进程间的互斥需要极为精巧的软件协议。以下为经典的 **Dekker 算法**（仅作历史背景参考，源自 Wikipedia）：
+![Slide 01：Lecture 16 Implementing Synchronization 封面页](/assets/slides/16_synchronization/slide-01.jpg)
+
+**第 16 讲：实现同步机制（Lecture 16: Implementing Synchronization）**
+
+- **课程名称**：并行计算机体系结构与编程（Parallel Computer Architecture and Programming）
+- **课程编号与学期**：CMU 15-418/15-618，2026 年秋季学期（Fall 2026）
+- **导语**：但请稍等，本讲内容远不止于此……（But wait, this lecture goes further than that…）
+
+---
+
+### Slide 02 · 一种早期的互斥解决方案（Dekker 算法）
+
+![Slide 02：早期纯软件互斥算法 Dekker 算法伪代码](/assets/slides/16_synchronization/slide-02.jpg)
+
+**一种早期的互斥解决方案（One Early Mutual Exclusion Solution）**
+
+> 右上角标注：**此处仅作背景参考**（This is for context only）
+
+在缺乏硬件原子指令的早期计算环境中，仅靠普通共享内存读写即可构造两个进程（`p0` 与 `p1`）之间的纯软件互斥协议。幻灯片展示了经典的 Dekker 算法伪代码，包含共享变量声明与两个并列进程的执行逻辑：
 
 ```text
 variables
     wants_to_enter : array of 2 booleans
     turn : integer
 
-wants_to_enter[0] ← false
-wants_to_enter[1] ← false
-turn ← 0   // or 1
+    wants_to_enter[0] ← false
+    wants_to_enter[1] ← false
+    turn ← 0   // 或 1（or 1）
+```
 
+**进程 `p0` 逻辑（左栏）与进程 `p1` 逻辑（右栏）**：
+
+```text
 p0:
     wants_to_enter[0] ← true
     while wants_to_enter[1] {
         if turn ≠ 0 {
             wants_to_enter[0] ← false
             while turn ≠ 0 {
-                // busy wait
+                // 忙等待（busy wait）
             }
             wants_to_enter[0] ← true
         }
     }
-    // critical section
+
+    // 临界区（critical section）
     ...
     turn ← 1
     wants_to_enter[0] ← false
-    // remainder section
+    // 剩余区（remainder section）
+```
 
+```text
 p1:
     wants_to_enter[1] ← true
     while wants_to_enter[0] {
         if turn ≠ 1 {
             wants_to_enter[1] ← false
             while turn ≠ 1 {
-                // busy wait
+                // 忙等待（busy wait）
             }
             wants_to_enter[1] ← true
         }
     }
-    // critical section
+
+    // 临界区（critical section）
     ...
     turn ← 0
     wants_to_enter[1] ← false
-    // remainder section
+    // 剩余区（remainder section）
 ```
 
-此类纯软件互斥算法不仅难以扩展到 $P$ 个处理器，且在现代带有写缓冲（Store Buffer）与乱序执行的处理器上还必须插入昂贵的内存屏障（Memory Fence）来保证顺序一致性。因此，现代多核处理器均在指令集层面提供硬件原子同步原语。
+- **算法要旨**：`wants_to_enter[i]` 声明进程 $i$ 希望进入临界区，而共享整型变量 `turn` 用于在双方同时请求时仲裁先后权——不占轮次的一方主动撤回请求并忙等待，直到对方退出临界区并移交 `turn`。
+- **脚注出处**：代码摘自 [Wikipedia: Dekker's algorithm](https://en.wikipedia.org/wiki/Dekker%27s_algorithm)。
 
-### 1.2 同步原语的两大类别与三阶段模型（Slides 3–4）
+---
 
-本讲的核心主题是**高效实现同步原语**，主要涵盖两类原语：
+### Slide 03 · 今日主题：高效实现同步原语
 
-1. **确保互斥的原语（Primitives for ensuring mutual exclusion）**
-   - **锁（Locks）**
-   - **原子原语（Atomic primitives）**，例如 `atomic_add`
-   - **事务（Transactions）**（将在后续课程中详细介绍）
-2. **用于事件通知的原语（Primitives for event signaling）**
-   - **屏障（Barriers）**
-   - **标志位（Flags）**
+![Slide 03：高效实现同步原语的两大分类](/assets/slides/16_synchronization/slide-03.jpg)
 
-任何一次同步事件在架构设计上都可以分解为三个阶段（**Three phases of a synchronization event**）：
+**今日主题：高效实现同步原语（Today's topic: efficiently implementing synchronization primitives）**
 
-1. **获取方法（Acquire method）**：线程如何尝试获得对受保护共享资源的访问权限。
-2. **等待算法（Waiting algorithm）**：当共享资源暂时不可用时，线程以何种方式等待访问授权。
-3. **释放方法（Release method）**：当线程在同步区域内的工作完成后，如何通知并使能其他线程获得该资源。
+- **用于确保互斥的原语**（Primitives for ensuring mutual exclusion）
+  - **锁**（Locks）
+  - **原子原语**（Atomic primitives），例如 `atomic_add`
+  - **事务**（Transactions，将在课程后续内容中讲授）
+- **用于事件通知的原语**（Primitives for event signaling）
+  - **屏障**（Barriers）
+  - **标志位**（Flags）
 
-### 1.3 忙等待（Busy Waiting）与阻塞（Blocking）的权衡（Slides 5–7）
+---
 
-在等待算法层面，存在两种基本范式：
+### Slide 04 · 同步事件的三个阶段
 
-**忙等待（Busy waiting，又称“自旋 / spinning”）**：线程在处理器上持续循环轮询条件是否成立。
+![Slide 04：同步事件的三个阶段模型](/assets/slides/16_synchronization/slide-04.jpg)
+
+**同步事件的三个阶段（Three phases of a synchronization event）**
+
+1. **获取方法**（Acquire method）
+   - 线程如何尝试获得对受保护资源的访问权（How a thread attempts to gain access to protected resource）。
+2. **等待算法**（Waiting algorithm）
+   - 当共享资源尚未就绪时，线程如何等待访问授权（How a thread waits for access to be granted to shared resource）。
+3. **释放方法**（Release method）
+   - 当线程在同步区域内的工作完成后，如何使其他线程能够获得该资源（How thread enables other threads to gain resource when its work in the synchronized region is complete）。
+
+---
+
+### Slide 05 · 忙等待（自旋）
+
+![Slide 05：忙等待（自旋）的概念与课堂思考问题](/assets/slides/16_synchronization/slide-05.jpg)
+
+**忙等待（Busy waiting）**
+
+- **忙等待**（Busy waiting，又称“自旋”，a.k.a. "spinning"）：
 
 ```c
 while (condition X not true) {}
-// logic that assumes X is true
+logic that assumes X is true
 ```
 
-在计算机系统导论（如 CMU 15-213）或操作系统课程中，通常会被教导“忙等待是不好的”，原因在于自旋线程持续占用 CPU 执行周期却不产生有效计算进展，还会消耗处理器功耗并可能妨碍持有资源的线程被调度执行。
+（当条件 `X` 不成立时持续空循环轮询；一旦跳出循环，随即执行以 `X` 为真为前提的后续逻辑。）
 
-**阻塞同步（Blocking synchronization）**：核心思想是，如果线程因无法获取资源而不能继续推进，则应释放当前执行资源（抢占当前运行线程），交给其他就绪线程使用。
+- **在 15-213 或操作系统等课程中，你肯定也讨论过同步问题**（In classes like 15-213 or in operating systems, you have certainly also talked about synchronization）：
+  - **你可能曾被教导说忙等待是不好的：为什么？**（You might have been taught busy-waiting is bad: why?）
+  - *要点提示*：在分时复用或单核/过度订阅的通用操作系统环境中，自旋线程持续占用 CPU 周期与功耗却不做任何有效推进，甚至可能挤占本应运行并释放锁的线程的时间片，导致严重的性能退化乃至活锁/优先级反转。
+
+---
+
+### Slide 06 · 阻塞同步
+
+![Slide 06：阻塞同步的思想与 pthread_mutex 示例](/assets/slides/16_synchronization/slide-06.jpg)
+
+**“阻塞”同步（"Blocking" synchronization）**
+
+- **核心思想**（Idea）：如果由于无法获取某项资源而导致当前线程无法继续推进，那么理想做法是将执行资源让渡给另一个线程（抢占当前正在运行的线程）。
 
 ```c
 if (condition X not true)
-    block until true;  // OS scheduler de-schedules thread
-                       // (lets another thread use the processor)
+    block until true;  // 操作系统调度器取消对该线程的调度（OS scheduler de-schedules thread）
+                       // （让另一个线程使用处理器，lets another thread use the processor）
 ```
 
-POSIX 线程库的互斥锁即为典型的阻塞同步接口：
+- **pthreads 互斥锁示例**（pthreads mutex example）：
 
 ```c
 pthread_mutex_t mutex;
 pthread_mutex_lock(&mutex);
 ```
 
-然而，在高性能并行计算场景下，**在以下条件满足时，忙等待反而优于阻塞同步**：
+---
 
-- **调度开销大于预期等待时间**：操作系统陷入内核、保存/恢复上下文及重新调度线程的开销（通常为微秒级）远高于短临界区的等待时间（纳秒级）。
-- **处理器资源不需要让渡给其他任务**：在性能关键的并行程序中，通常不会对系统进行过度订阅（oversubscribe），即不会同时运行多个 CPU 密集型进程竞争同一物理核心。
-- **重要澄清**：切勿将上述“不进行进程级过度订阅”与**硬件/软件多线程（multi-threading）的价值**相混淆——在同一并行应用内部，交错执行多个线程或任务以隐藏长延迟访存操作（memory latency hiding）依然具有重要意义。
+### Slide 07 · 忙等待与阻塞的权衡
 
-主流操作系统与线程库中提供的自旋锁接口示例：
+![Slide 07：忙等待优于阻塞的条件与自旋锁 API 示例](/assets/slides/16_synchronization/slide-07.jpg)
+
+**忙等待 vs. 阻塞（Busy waiting vs. blocking）**
+
+- **在满足以下条件时，忙等待可能优于阻塞同步**（Busy-waiting can be preferable to blocking if）：
+  - **调度开销大于预期等待时间**（Scheduling overhead is larger than expected wait time）。
+  - **处理器资源不需要分配给其他任务**（Processor's resources not needed for other tasks）：
+    - 在并行程序中这通常是成立的，因为运行性能关键的并行应用时，我们通常**不会过度订阅系统**（oversubscribe a system），例如不会在同一时间运行多个彼此独立的 CPU 密集型程序。
+    - **重要澄清**（Clarification）：切勿将上述论断与**多线程的价值**（value of multi-threading）相混淆——在**同一个应用程序内部**交错执行多个线程或任务，以利用其他计算工作来隐藏长延迟访存操作（hiding long latency of memory operations），依然是非常有价值的。
+- **接口示例**（Examples）：
 
 ```c
-int lock;
-OSSpinLockLock(&lock);   // OSX spin lock
-
 pthread_spinlock_t spin;
 pthread_spin_lock(&spin);
 ```
 
+```c
+int lock;
+OSSpinLockLock(&lock);  // OSX 自旋锁（OSX spin lock）
+```
+
 ---
 
-## 2. 硬件原子指令与基础锁实现
+## 二、锁的实现基础与 Test-and-Set 锁分析（Slides 08–14）
 
-### 2.1 热身：简单但错误的锁实现（Slides 8–9）
+### Slide 08 · 章节过渡：实现锁
 
-若不借助硬件原子操作，仅用普通加载与存储指令尝试构造自旋锁：
+![Slide 08：章节标题页 Implementing Locks](/assets/slides/16_synchronization/slide-08.jpg)
 
-```asm
-lock:
-    ld   R0, mem[addr]      // load word into R0
-    cmp  R0, #0             // compare R0 to 0
-    bnz  lock               // if nonzero jump to top
-    st   mem[addr], #1
+**实现锁（Implementing Locks）**
 
-unlock:
-    st   mem[addr], #0      // store 0 to address
-```
+本节转入互斥锁的底层硬件与软件实现：首先分析纯加载/存储指令构造锁为何失效，随后引入硬件原子指令，并在监听式缓存一致性协议框架下定量评估自旋锁的通信流量与扩展性。
 
-**核心缺陷**：由于 `LOAD-TEST-STORE` 序列并非原子操作，存在典型的**数据竞争（Data Race）**：
+---
 
-1. Processor 0 加载地址 `X`，观测到值为 `0`；
-2. Processor 1 加载地址 `X`，同样观测到值为 `0`；
-3. Processor 0 向地址 `X` 写入 `1` 并进入临界区；
-4. Processor 1 向地址 `X` 写入 `1` 并同时进入临界区——互斥性彻底失效。
+### Slide 09 · 热身：一个简单但错误的锁
 
-### 2.2 硬件原子原语体系：`test_and_set`、`fetch_and_op`、`CAS` 与 `LL/SC`（Slides 10, 21 及体系结构补充）
+![Slide 09：基于普通加载与存储指令的错误锁实现及数据竞争示例](/assets/slides/16_synchronization/slide-09.jpg)
 
-为了从硬件上消除 `LOAD-TEST-STORE` 的竞态窗口，现代处理器 ISA 提供原子读-改-写（Read-Modify-Write, RMW）指令，在缓存一致性协议的配合下保证单个缓存行的原子修改：
-
-1. **Test-and-Set（`ts`）**（Slide 10）：原子地读取内存旧值并将其置为 `1`。
-   ```asm
-   ts R0, mem[addr]       // load mem[addr] into R0
-                          // if mem[addr] is 0, set mem[addr] to 1
-   ```
-2. **Fetch-and-Op（如 `atomic_increment` / `atomic_add` / `fetch_and_store`）**：原子地读取内存旧值并对其施加算术或替换操作（如 x86 的 `lock xadd`、`xchg`），广泛用于 Ticket 锁、数组锁与 MCS 队列锁的入队操作。
-3. **Compare-and-Swap / x86 `cmpxchg`**（Slide 21）：在 x86 架构中，`cmpxchg` 配合 `lock` 前缀成为原子操作：
-   ```asm
-   lock cmpxchg dst, src
-   ```
-   其中 `dst` 通常为内存地址，`EAX` 为 x86 累加器寄存器，`ZF` 为标志寄存器零标志位，`lock` 前缀确保整个读-比较-写过程的原子性。其语义如下：
-   ```c
-   if (dst == EAX) {
-       ZF = 1;
-       dst = src;
-   } else {
-       ZF = 0;
-       EAX = dst;
-   }
-   ```
-   > **课堂自测（Self-check）**：如何仅用 `lock cmpxchg` 实现原子 `test-and-set`？
-   > 只需先将 `EAX` 设为 `0`、源操作数寄存器（如 `ECX`）设为 `1`，执行 `lock cmpxchg mem[addr], ECX`。若原内存值为 `0`，则 `mem[addr]` 被原子置 `1` 且 `EAX` 保持为 `0`（`ZF=1`）；若原内存值为 `1`，则内存不变且 `EAX` 被加载为 `1`（`ZF=0`）。返回值即在 `EAX` 中。
-4. **Load-Linked / Store-Conditional（`LL/SC`）**（RISC 体系结构标准对等原语，如 ARM `LDXR`/`STXR`、RISC-V `LR`/`SC`、MIPS `LL`/`SC`）：
-   - 与单指令 RMW 不同，RISC 架构将原子更新拆分为一对指令：`LL R0, mem[addr]` 加载目标地址并在处理器本地保留寄存器（Reservation Register）中记录该缓存行地址；随后软件对 `R0` 计算新值，再执行 `SC mem[addr], R1`。
-   - 仅当从 `LL` 到 `SC` 期间，该缓存行**未收到任何来自其他处理器的失效消息（Invalidation）且未发生上下文切换/异常**时，`SC` 才成功写入并返回 `1`；否则写入失败并返回 `0`，软件循环重试。`LL/SC` 可以灵活合成 `test_and_set`、`fetch_and_op` 与 `CAS`，且在硬件上天然避免了经典的 ABA 指针误判问题（因为缓存行一旦被其他核修改即触发失效，破坏保留状态）。
-
-### 2.3 基于 Test-and-Set 的自旋锁及其一致性流量分析（Slides 10–14）
-
-利用原子 `ts` 指令即可构造出正确但极其朴素的 **Test-and-Set（TS）锁**：
+**热身：一个简单但错误的锁（Warm up: a simple, but incorrect, lock）**
 
 ```asm
-lock:
-    ts   R0, mem[addr]        // load word into R0
-    bnz  R0, lock             // if 0, lock obtained
+lock:    ld   R0, mem[addr]    // 将内存字加载到寄存器 R0（load word into R0）
+         cmp  R0, #0           // 将 R0 与 0 比较（compare R0 to 0）
+         bnz  lock             // 若非零则跳回顶部继续循环（if nonzero jump to top）
+         st   mem[addr], #1
 
-unlock:
-    st   mem[addr], #0        // store 0 to address
+unlock:  st   mem[addr], #0    // 将 0 存回该地址（store 0 to address）
 ```
 
-尽管该实现保证了互斥正确性，但在共享总线监听缓存一致性协议（如 MSI/MESI）下，其**一致性流量（Coherence Traffic）**灾难性地高：
+- **问题所在**：存在**数据竞争**（data race），因为**加载-测试-存储**（LOAD-TEST-STORE）序列并非原子操作！
+- **竞态交错示例**：
+  1. 处理器 0 加载地址 `X`，观测到值为 `0`（Processor 0 loads address X, observes 0）；
+  2. 处理器 1 加载地址 `X`，同样观测到值为 `0`（Processor 1 loads address X, observes 0）；
+  3. 处理器 0 向地址 `X` 写入 `1`（Processor 0 writes 1 to address X）；
+  4. 处理器 1 向地址 `X` 写入 `1`（Processor 1 writes 1 to address X）——两个处理器同时以为自己获得了锁，互斥性遭到破坏。
 
-![Slide 11：Test-and-Set 锁在三核系统（P0、P1、P2）上的缓存一致性流量时序图。P0 执行 T&S 发出 BusRdX 将锁置 1 并进入橙色持锁区间后，P1 与 P2 每次自旋重试 T&S 都会向总线发送 BusRdX，导致全系统反复出现 Invalidate line；即使 T&S 失败，P0 缓存中的锁行也被立即失效，直到 P0 释放锁时还必须再次竞争总线发起 BusRdX 才能将锁写回 0](/assets/images/16_synchronization_s11.png)
+---
 
-**课堂理解检验（Slide 12）**：
-- **问题 1**：在上图（Slide 11）中，运行于 P0 的线程持有锁的时间跨度是多长？
-  - **分析**：即图中橙色阴影标注的整个区间——从 P0 首次执行 `T&S` 成功将缓存行更新为 `1` 开始，一直持续到 P0 释放锁、再次发出 `BusRdX` 并将缓存行更新为 `0` 为止。
-- **问题 2**：在哪些时间点上，P0 的本地缓存中保存有该锁变量所在缓存行的有效副本？
-  - **分析**：仅在**极短暂的两个瞬间**——刚把锁置 `1` 之后到 P1 发出下一次 `BusRdX` 失效 P0 缓存行之前，以及 P0 释放锁重新拿到写权限写 `0` 之后到 P1 随即发起 `BusRdX` 抢锁之前！在持有锁的绝大部分时间里，P0 的缓存中该锁行处于 `Invalid` 状态。
+### Slide 10 · 基于 Test-and-Set 的锁
 
-**TS 锁性能实测特征（Slide 13）**：
-考虑如下基准测试（图源：Culler, Singh, and Gupta）：$P$ 个处理器合计执行总数为 $N$ 次的 `lock(L); critical-section(c); unlock(L);` 序列，绘图时剔除临界区执行时间，仅度量获取与释放锁的纯开销：
+![Slide 10：原子 test-and-set 指令语义与基于该指令的自旋锁汇编实现](/assets/slides/16_synchronization/slide-10.jpg)
+
+**基于 Test-and-Set 的锁（Test-and-set based lock）**
+
+- **原子 test-and-set 指令**（Atomic test-and-set instruction）：
+
+```asm
+ts R0, mem[addr]    // 将 mem[addr] 加载到 R0（load mem[addr] into R0）
+                    // 若 mem[addr] 为 0，则将 mem[addr] 置为 1（if mem[addr] is 0, set mem[addr] to 1）
+```
+
+- **加锁与解锁汇编实现**：
+
+```asm
+lock:    ts   R0, mem[addr]    // 将该内存字原值加载到 R0 并原子置 1（load word into R0）
+         bnz  R0, lock         // 若原值为 0，则成功获得锁；否则跳回重试（if 0, lock obtained）
+
+unlock:  st   mem[addr], #0    // 向该地址写入 0 释放锁（store 0 to address）
+```
+
+---
+
+### Slide 11 · Test-and-Set 锁的缓存一致性流量分析
+
+![Slide 11：三核系统 P0、P1、P2 执行 Test-and-Set 锁的缓存一致性流量时序图](/assets/slides/16_synchronization/slide-11.jpg)
+
+**Test-and-Set 锁：考察缓存一致性流量（Test-and-set lock: consider coherence traffic）**
+
+幻灯片通过三列时间轴（从上到下表示时间推进），展示了三个处理器（**Processor 0**、**Processor 1**、**Processor 2**）在共享总线监听缓存一致性协议下竞争同一把 Test-and-Set 锁时的总线事务与缓存失效过程。图中虚线框标注为 `T&S`（原子 `test-and-set` 操作），橙色色块图例表示**线程持有锁**（`= thread has lock`）：
+
+| 时序阶段 | Processor 0 | Processor 1 | Processor 2 |
+| :--- | :--- | :--- | :--- |
+| **1. P0 首次加锁（`T&S`）** | 发出 `BusRdX`，在缓存中更新该行（置为 `1`）——**开始进入橙色持锁区间** | 收到 `Invalidate line`（缓存行失效） | 收到 `Invalidate line`（缓存行失效） |
+| **2. P1 尝试加锁（`T&S`）** | 收到 `Invalidate line`（仍在持锁区间内，纵向箭头标注 `[P0 is holding lock...]`） | 发出 `BusRdX`，尝试更新（`t&s` 失败） | — |
+| **3. P2 尝试加锁（`T&S`）** | （持续持有锁） | 收到 `Invalidate line` | 发出 `BusRdX`，尝试更新（`t&s` 失败） |
+| **4. P1 再次尝试（`T&S`）** | （持续持有锁） | 发出 `BusRdX`，尝试更新（`t&s` 失败） | 收到 `Invalidate line` |
+| **5. P2 再次尝试（`T&S`）** | （持续持有锁） | 收到 `Invalidate line` | 发出 `BusRdX`，尝试更新（`t&s` 失败） |
+| **6. P0 释放锁（`unlock`）** | 发出 `BusRdX`，在缓存中更新该行（置为 `0`）——**结束橙色持锁区间** | — | 收到 `Invalidate line` |
+| **7. P1 成功抢锁（`T&S`）** | 收到 `Invalidate line` | 发出 `BusRdX`，在缓存中更新该行（置为 `1`）——**P1 进入橙色持锁区间** | — |
+
+- **图解要点**：由于每次 `T&S` 均属于带写意图的原子读-改-写操作，即便测试失败（锁仍为 `1`），等待者也会不断在总线上广播 `BusRdX` 独占请求，导致全系统反复触发缓存行失效与总线拥塞；连持有锁的 P0 在释放锁时也不得不再次发起 `BusRdX` 抢占总线。
+
+---
+
+### Slide 12 · 理解自测
+
+![Slide 12：关于 Slide 11 时序图的两个理解自测问题](/assets/slides/16_synchronization/slide-12.jpg)
+
+**理解自测（Check your understanding）**
+
+- **问题 1**：在上一张幻灯片中，运行在 P0 上的线程持有锁的时间跨度是多长？（On the previous slide, what is the duration of time the thread running on P0 holds the lock?）
+  - *参考解析*：即 Slide 11 中 P0 一列被橙色高亮覆盖的完整区间——从 P0 首次 `T&S` 将缓存行更新为 `1` 开始，一直持续到 P0 执行 `unlock` 再次发起 `BusRdX` 并将缓存行更新为 `0` 为止。
+- **问题 2**：在哪些时间点上，P0 的缓存中包含着存有该锁变量的缓存行的有效副本？（At what points in time does P0's cache contain a valid copy of the cache line containing the lock variable?）
+  - *参考解析*：仅存在于**两个极短暂的窗口**——（1）P0 刚执行完 `T&S` 将该行置 `1` 之后，直到紧接着 P1 发起下一次 `T&S`（`BusRdX`）使 P0 的缓存行失效之前；（2）P0 释放锁重新通过 `BusRdX` 拿到该行并将其置 `0` 之后，直到 P1 立刻发起 `BusRdX` 抢锁再次使 P0 该行失效之前。在持有锁的绝大部分时间里，P0 本地缓存中的该锁行实际上处于**无效**（Invalid）状态。
+
+---
+
+### Slide 13 · Test-and-Set 锁的性能表现
+
+![Slide 13：Test-and-Set 锁在 1 至 16 个处理器上的实测耗时折线图](/assets/slides/16_synchronization/slide-13.jpg)
+
+**Test-and-Set 锁的性能表现（Test-and-set lock performance）**
+
+- **基准测试设置**：
+  - 由 $P$ 个处理器合计执行总数为 $N$ 次的加锁/解锁序列（Benchmark: execute a total of $N$ lock/unlock sequences (in aggregate) by $P$ processors）。
+  - 图中已剔除临界区执行时间，因此折线仅绘制获取与释放锁所耗费的时间（Critical section time removed so graph plots only time acquiring/releasing the lock）。
+- **左上角基准测试代码框**：
 
 ```c
+// Benchmark executes:
 lock(L);
 critical-section(c)
 unlock(L);
 ```
 
-随着处理器数量 $P$ 增加，执行时间急剧攀升，背后存在两重恶性退化：
-1. **总线争用直接拉长锁交接时间**：锁持有者在 `unlock` 时也必须等待抢占总线（发送 `BusRdX`）才能将锁置 `0`，被大量等待者的无效 `T&S` 流量阻塞。
-2. **未在图中显式体现的隐性代价**：总线带宽被自旋流量打满后，**临界区内部自身的访存指令也会因总线争用而被显著拖慢**，从而进一步延长持锁时间，形成正反馈雪崩。
-
-**理想锁的性能评价维度（Slide 14）**：
-
-![Slide 14：理想锁的五大性能特征——低延迟、低互连流量、可扩展性、低存储开销与公平性，以及对简单 Test-and-Set 锁的综合评估（无竞争低延迟、低存储，但高流量、差扩展性且无公平性保证）](/assets/images/16_synchronization_s14.png)
-
-总结理想锁应具备的五项核心特质：
-1. **低延迟（Low latency）**：当锁空闲且无其他处理器竞争时，请求者能够以极低延迟获得锁。
-2. **低互连流量（Low interconnect traffic）**：当所有处理器同时竞争锁时，它们应以尽可能少的互连通信量依次获得锁。
-3. **可扩展性（Scalability）**：延迟与通信流量应随处理器规模 $P$ 合理缩放。
-4. **低存储开销（Low storage cost）**：每个锁对象占用的内存空间应尽可能小。
-5. **公平性（Fairness）**：避免线程饥饿（starvation）或严重不公；一种理想准则是按请求到达的先后顺序（FIFO）授予锁。
-
-按照上述标准评估**简单 TS 锁**：低竞争下延迟低、存储开销极低（仅 1 个 `int`），但互连流量极高、可扩展性差、且没有任何公平性机制。
+- **折线图坐标与数据趋势解读**：
+  - **横轴**：处理器数量（Number of processors，范围 1 至 16，主刻度标注 `3, 5, 7, 9, 11, 13, 15`）。
+  - **纵轴**：时间（Time，单位为微秒 $\mu\text{s}$，范围 `0` 至 `20`）。
+  - **实测曲线特征**：在 1 核时总锁开销极低（约 $0.3\ \mu\text{s}$），2 核约 $1.4\ \mu\text{s}$，3 核约 $3.2\ \mu\text{s}$；从 4 核开始总线竞争急剧恶化，耗时陡增至约 $10.5\ \mu\text{s}$、5 核达约 $12.6\ \mu\text{s}$；虽在 7 核（约 $9.1\ \mu\text{s}$）和 10 核（约 $11.3\ \mu\text{s}$）处出现局部波动回落，但整体呈显著恶化趋势，11 核飙升至约 $16.5\ \mu\text{s}$，15 核达约 $18.1\ \mu\text{s}$，16 核进一步突破 $18.5\ \mu\text{s}$。
+- **右侧分析标注框**：
+  - **总线争用增加了传递锁所需的时间**——锁持有者必须等待抢占总线才能完成释放操作（Bus contention increases amount of time to transfer lock (lock holder must wait to acquire bus to release)）。
+  - **图中未展示的隐性代价**：总线争用同样会拖慢临界区自身代码的执行速度（Not shown: bus contention also slows down execution of critical section）。
+- **脚注图源**：Figure credit: Culler, Singh, and Gupta。
 
 ---
 
-## 3. 可扩展自旋锁的演进
+### Slide 14 · 理想锁的性能特征
 
-### 3.1 Test-and-Test-and-Set（TTS）锁（Slides 15–17）
+![Slide 14：理想锁的五大性能特征及简单 Test-and-Set 锁的评估总结](/assets/slides/16_synchronization/slide-14.jpg)
 
-TS 锁的核心病根在于：等待者在锁明显仍被占用时，仍不断执行具备写语义的原子指令（`BusRdX`）。**Test-and-Test-and-Set（TTS）锁**将“等待锁释放”改为普通读自旋，仅在观测到锁变为 `0` 时才发起原子 `test_and_set`：
+**理想锁的性能特征（Desirable lock performance characteristics）**
+
+- **低延迟**（Low latency）
+  - 如果锁当前空闲且没有其他处理器在尝试获取它，处理器应当能够迅速获得该锁（If lock is free and no other processors are trying to acquire it, a processor should be able to acquire the lock quickly）。
+- **低互连流量**（Low interconnect traffic）
+  - 如果所有处理器同时尝试获取锁，它们应当以尽可能少的互连通信流量依次获得该锁（If all processors are trying to acquire lock at once, they should acquire the lock in succession with as little traffic as possible）。
+- **可扩展性**（Scalability）
+  - 延迟与互连流量应当随处理器数量的增加呈合理比例缩放（Latency / traffic should scale reasonably with number of processors）。
+- **低存储开销**（Low storage cost）
+- **公平性**（Fairness）
+  - 避免线程饥饿或显著的不公平（Avoid starvation or substantial unfairness）。
+  - 一种理想准则：处理器应当按照它们请求访问锁的先后顺序依次获得锁（One ideal: processors should acquire lock in the order they request access to it）。
+
+> **底部红色总结**：**简单 test-and-set 锁**在低竞争下延迟低，但互连流量高、扩展性差；存储开销低（仅需一个 `int`），且没有任何公平性保障（Simple test-and-set lock: low latency (under low contention), high traffic, poor scaling, low storage cost (one int), no provisions for fairness）。
+
+---
+
+## 三、可扩展自旋锁的演进（Slides 15–22）
+
+### Slide 15 · Test-and-Test-and-Set（TTS）锁
+
+![Slide 15：Test-and-Test-and-Set 锁的 C 语言实现代码](/assets/slides/16_synchronization/slide-15.jpg)
+
+**Test-and-Test-and-Set 锁（Test-and-test-and-set lock）**
 
 ```c
 void Lock(int* lock) {
     while (1) {
-        while (*lock != 0);              // while another processor has the lock...
-        if (test_and_set(*lock) == 0)    // when lock is released, try to acquire it
-            return;
+        while (*lock != 0);              // 当其他处理器持有锁时持续本地只读轮询
+                                         // (while another processor has the lock...)
+
+        if (test_and_set(*lock) == 0)    // 当观测到锁被释放时，再尝试原子获取
+            return;                      // (when lock is released, try to acquire it)
     }
 }
 
@@ -243,17 +352,57 @@ void Unlock(volatile int* lock) {
 }
 ```
 
-**TTS 锁的缓存一致性流量过程（Slide 16）**：
-以三核系统（Processor 1、Processor 2、Processor 3）为例：
-1. **P1 持锁期间**：P1 通过 `BusRdX` 将锁置 `1`。P2 和 P3 首次执行 `while (*lock != 0)` 时各自发出一次 `BusRd`，将锁行加载到本地缓存进入共享态（`S`）。此后 P2 和 P3 的无数次轮询全部命中本地缓存（`[Many reads from local cache]`），**在 P1 持锁期间不产生任何总线流量**。
-2. **P1 释放锁时**：P1 发出 `BusRdX` 将锁置 `0`，同时使 P2 和 P3 缓存中的共享副本全部失效（`Invalidate line`）。
-3. **释放后的竞争风暴**：P2 和 P3 随即发生读缺失，各自发出 `BusRd` 读到 `0`，随后几乎同时发起 `T&S`（各自产生 `BusRdX`）。假设 P2 率先抢到总线将锁更新为 `1`，则使 P3 的缓存行再次失效；随后 P3 的 `BusRdX` 获得执行权，但 `t&s` 失败（读到 `1`），只能回退到外层循环继续本地读自旋。
+- **设计要点**：内层 `while (*lock != 0);` 仅执行普通读操作（在缓存命中后不再产生总线事务）；只有当持有者释放锁将 `*lock` 置为 `0` 后，等待者才跳出内层循环，执行原子 `test_and_set(*lock)` 竞争锁的所有权。
 
-![Slide 17：Test-and-Test-and-Set 锁的特性总结——无竞争延迟略高于 TS 锁，但显著降低互连流量（每次锁释放对每个等待处理器产生一次失效，即 O(P) 次失效；若所有处理器均缓存该锁则总互连流量为 O(P²)，优于 TS 锁的每次测试即失效），可扩展性更好，存储开销仍为一个 int，但依旧缺乏公平性保证](/assets/images/16_synchronization_s17.png)
+---
 
-### 3.2 带指数退避的 Test-and-Set 锁（Slide 18）
+### Slide 16 · Test-and-Test-and-Set 锁的缓存一致性流量
 
-另一种降低总线争用的思路是**退避（Back-off）**：当尝试获取锁失败时，先主动延迟一段时间再重试，并将延迟时间指数倍增：
+![Slide 16：三核系统 P1、P2、P3 执行 Test-and-Test-and-Set 锁的缓存一致性流量时序图](/assets/slides/16_synchronization/slide-16.jpg)
+
+**Test-and-Test-and-Set 锁：缓存一致性流量（Test-and-test-and-set lock: coherence traffic）**
+
+幻灯片以 **Processor 1**、**Processor 2**、**Processor 3** 三核为例，按时间自上而下描绘了 TTS 锁的总线与缓存事件（虚线框表示 `T&S`，橙色区域表示 `= thread has lock`）：
+
+| 时序阶段 | Processor 1 | Processor 2 | Processor 3 |
+| :--- | :--- | :--- | :--- |
+| **1. P1 加锁（`T&S`）** | 发出 `BusRdX`，在缓存中更新该行（置为 `1`）——**P1 进入橙色持锁区间** | 收到 `Invalidate line` | 收到 `Invalidate line` |
+| **2. P2、P3 首次只读测试** | （持续持锁：`[P1 is holding lock...]`） | 发出一次 `BusRd` 将锁行载入共享态 | 发出一次 `BusRd` 将锁行载入共享态 |
+| **3. P1 持锁期间的本地自旋** | （持续持锁，总线安静） | `[Many reads from local cache]`（大量命中本地缓存的读操作，**零总线流量**） | `[Many reads from local cache]`（大量命中本地缓存的读操作，**零总线流量**） |
+| **4. P1 释放锁** | 发出 `BusRdX`，在缓存中更新该行（置为 `0`）——**P1 退出持锁区间** | 收到 `Invalidate line` | 收到 `Invalidate line` |
+| **5. P2、P3 读缺失重载** | — | 发出 `BusRd`（读到 `0`） | 发出 `BusRd`（读到 `0`） |
+| **6. P2 率先执行 `T&S`** | 收到 `Invalidate line` | 发出 `BusRdX`，更新缓存行（置为 `1`）——**P2 进入橙色持锁区间** | — |
+| **7. P3 紧随执行 `T&S`** | — | 收到 `Invalidate line`（但 P2 仍持有锁） | 发出 `BusRdX`，尝试更新（`t&s` 失败） |
+
+- **图解要点**：与 Slide 11 的 TS 锁相比，TTS 锁彻底消除了持锁期间的持续总线风暴；但每当锁被释放时，所有等待者仍会同时感知缓存失效、同时发出 `BusRd`，并紧接着同时发起一轮 `BusRdX` 抢锁，形成“释放瞬间的惊群效应”。
+
+---
+
+### Slide 17 · Test-and-Test-and-Set 锁的特性
+
+![Slide 17：Test-and-Test-and-Set 锁的延迟、流量、扩展性、存储与公平性特征总结](/assets/slides/16_synchronization/slide-17.jpg)
+
+**Test-and-Test-and-Set 锁的特性（Test-and-test-and-set characteristics）**
+
+- **在无竞争（uncontended）情况下，延迟略高于 test-and-set 锁**（Slightly higher latency than test-and-set in uncontended case）
+  - 必须先执行一次普通测试（test），再执行一次 test-and-set（Must test… then test-and-set）。
+- **产生的互连流量大幅减少**（Generates much less interconnect traffic）
+  - 每次锁释放时，对每个等待处理器产生一次失效，即 $O(P)$ 次失效（One invalidation, per waiting processor, per lock release ($O(P)$ invalidations)）。
+  - 如果所有处理器都将该锁缓存在本地，每次释放引发的整体抢锁交互将产生 $O(P^2)$ 的互连流量（This is $O(P^2)$ interconnect traffic if all processors have the lock cached）。
+  - 回顾：简单 test-and-set 锁在**每次测试**（per test）时都会对每个等待处理器产生一次失效（Recall: test-and-set lock generated one invalidation per waiting processor per test）。
+- **可扩展性更好**（More scalable，得益于更低的通信流量，due to less traffic）。
+- **存储开销不变**（Storage cost unchanged），仍为一个 `int`（one int）。
+- **仍然没有任何公平性保障**（Still no provisions for fairness）。
+
+---
+
+### Slide 18 · 带退避机制的 Test-and-Set 锁
+
+![Slide 18：带指数退避的 Test-and-Set 锁代码及其性能与公平性特征](/assets/slides/16_synchronization/slide-18.jpg)
+
+**带退避机制的 Test-and-Set 锁（Test-and-set lock with back off）**
+
+**基本策略**：获取锁失败后，延迟等待一段时间再进行重试（Upon failure to acquire lock, delay for awhile before retrying）。
 
 ```c
 void Lock(volatile int* l) {
@@ -267,15 +416,27 @@ void Lock(volatile int* l) {
 }
 ```
 
-其性能与行为特征如下：
-- **延迟**：无竞争延迟与 TS 锁完全相同；但在**有竞争情况下延迟可能更高**——因为锁已经释放时，等待线程可能正处于较长的 `delay(amount)` 休眠期，导致锁短暂空置。
-- **流量与可扩展性**：不再持续高频冲击总线，产生的流量远低于朴素 TS 锁，因此可扩展性得到改善。
-- **存储开销**：保持不变（仍为 1 个 `int`）。
-- **公平性缺陷**：指数退避会造成**严重的非公平性与饥饿**——新到达的请求者初始退避间隔很短（`amount = 1`），重试频率远高于已经等待很久、退避间隔已成倍拉长的老线程，导致后来者不断插队。
+（注：原幻灯片将 `int amount = 1;`、`delay(amount);` 与 `amount *= 2;` 标为红色，以突出指数退避的新增逻辑。）
 
-### 3.3 票据锁（Ticket Lock）（Slide 19）
+- **与 test-and-set 锁具有相同的无竞争（uncontended）延迟，但在存在竞争时延迟可能更高。为什么？**（Same uncontended latency as test-and-set, but potentially higher latency under contention. Why?）
+  - *原理解析*：当锁已被前任持有者释放时，所有等待线程可能恰好都正处于较长的 `delay(amount)` 退避休眠期内，无法立即察觉锁已空闲，从而导致锁在无人使用的情况下白白空置。
+- **产生的流量低于朴素 test-and-set 锁**（Generates less traffic than test-and-set），因为等待者不再持续不断地尝试获取锁（not continually attempting to acquire lock）。
+- **改善了可扩展性**（Improves scalability，源于流量降低，due to less traffic）。
+- **存储开销不变**（Storage cost unchanged），锁本身仍仅需一个 `int`（still one int for lock）。
+- **指数退避会导致严重的不公平性**（Exponential back-off can cause severe unfairness）：
+  - 新到达的请求者退避间隔更短（Newer requesters back off for shorter intervals），因此重试更频繁，容易持续抢在早已排队的旧请求者之前获得锁，引发饥饿。
 
-TS 与 TTS 系列锁的根本缺陷在于：**锁释放的瞬间，所有等待处理器都会同时发起 `test_and_set` 抢占锁**。**Ticket 锁**通过分发递增票号将竞争彻底有序化：
+---
+
+### Slide 19 · 票据锁（Ticket Lock）
+
+![Slide 19：票据锁原理、叫号牌类比图与 C 语言代码实现](/assets/slides/16_synchronization/slide-19.jpg)
+
+**票据锁（Ticket lock）**
+
+**Test-and-set 风格锁的主要问题**：每当锁被释放时，所有等待处理器都会同时使用 `test-and-set` 争抢该锁（Main problem with test-and-set style locks: upon release, all waiting processors attempt to acquire lock using test-and-set）。
+
+> 右上角配有电子叫号牌插图，红点阵 LED 显示 **NOW SERVING 52**（当前服务号：52），形象类比银行/柜台“先取号、按号叫人”的有序排队机制。
 
 ```c
 struct lock {
@@ -284,75 +445,123 @@ struct lock {
 };
 
 void Lock(lock* l) {
-    int my_ticket = atomic_increment(&l->next_ticket);   // take a “ticket”
-    while (my_ticket != l->now_serving);                 // wait for number
-}                                                        // to be called
+    int my_ticket = atomic_increment(&l->next_ticket);  // 领取一张“票号”（take a "ticket"）
+    while (my_ticket != l->now_serving);                // 等待叫到自己的号码
+}                                                       // (wait for number to be called)
 
 void unlock(lock* l) {
     l->now_serving++;
 }
 ```
 
-核心优势与开销特征：
-- **释放唤醒无需原子写**：线程入队时仅执行一次 `atomic_increment` 取号，随后自旋读取 `now_serving`。当轮到自己时，仅通过一次普通读判断相等即可直接进入临界区，彻底消除了释放瞬间的 `BusRdX` 惊群。
-- **严格的 FIFO 公平性**：严格按照取号顺序授予锁，彻底杜绝饥饿。
-- **互连流量**：每次锁释放（`now_serving++`）仅产生 **1 次失效写入**，但由于所有 $P-1$ 个等待处理器都共享缓存了 `now_serving` 所在的缓存行，该写入会失效所有等待者的副本并触发 $P-1$ 次读缺失重载，因此每次释放仍产生 **$O(P)$ 的互连流量**。
+- **获得锁的瞬间无需执行原子操作，只需一次普通读操作**（No atomic operation needed to acquire the lock (only a read)）。
+- **结果**：每次锁释放仅产生一次失效写入，对应 $O(P)$ 的互连流量（Result: only one invalidation per lock release ($O(P)$ interconnect traffic)）——即由于所有 $P-1$ 个等待处理器都在轮询同一个 `now_serving` 变量，该次写入会失效所有等待者的副本并触发 $O(P)$ 次读缺失；同时天然实现了严格的 FIFO 公平性。
 
-### 3.4 数组锁（Array-Based Lock / Anderson Lock）（Slide 20）
+---
 
-为了将每次锁释放的互连流量从 $O(P)$ 进一步降至 $O(1)$，关键思想是**让每个等待处理器在彼此不同的内存地址（且位于不同缓存行）上自旋**，在尝试获取锁时利用原子操作为自己分配独立槽位：
+### Slide 20 · 数组锁（Array-Based Lock）
+
+![Slide 20：数组锁的代码实现与流量、空间、原子操作复杂度权衡](/assets/slides/16_synchronization/slide-20.jpg)
+
+**数组锁（Array-based lock）**
+
+- **每个处理器在彼此不同的内存地址上自旋**（Each processor spins on a different memory address）。
+- **在尝试获取锁时利用原子操作为自己分配专属地址**（Utilizes atomic operation to assign address on attempt to acquire）。
 
 ```c
 struct lock {
-    volatile padded_int status[P];    // padded to keep off same cache line
+    volatile padded_int status[P];  // 通过填充使各元素不落在同一缓存行中
+                                    // (padded to keep off same cache line)
     volatile int head;
 };
 
 int my_element;
 
 void Lock(lock* l) {
-    my_element = atomic_circ_increment(&l->head);    // assume circular increment
+    my_element = atomic_circ_increment(&l->head);   // 假设为循环自增（assume circular increment）
     while (l->status[my_element] == 1);
 }
 
 void unlock(lock* l) {
     l->status[my_element] = 1;
-    l->status[circ_next(my_element)] = 0;            // next() gives next index
+    l->status[circ_next(my_element)] = 0;           // next() 返回下一个槽位索引（next() gives next index）
 }
 ```
 
-其中初始状态设为 `status[0] = 0`，其余 `status[1..P-1] = 1`；每个数组元素 `padded_int` 均填充至完整缓存行大小（如 64 字节）以彻底避免伪共享（False Sharing）。
+- **每次锁释放仅产生 $O(1)$ 的互连流量，但每把锁需要与处理器数 $P$ 成线性比例的空间**（$O(1)$ interconnect traffic per release, but lock requires space linear in $P$）。
+- **此外，原子循环自增是更为复杂的操作，带来更高的硬件/实现开销**（Also, the atomic circular increment is a more complex operation (higher overhead)）。
 
-- **互连流量**：每次锁释放仅写入 `status[circ_next(my_element)] = 0`，只失效**下一个后继处理器**本地缓存中的那一条缓存行，因此每次释放的互连流量降至 **$O(1)$**。
-- **局限性**：
-  1. **空间复杂度线性增长**：每个锁实例都需要 $O(P)$ 个缓存行的静态空间，当系统核数很大或存在海量细粒度锁时，内存占用急剧膨胀。
-  2. **原子循环自增更复杂**：`atomic_circ_increment` 比普通递增更复杂（硬件延迟更高，通常需用 `CAS` 或 2 的幂次取模实现）。
+---
 
-### 3.5 基于队列的锁（MCS 队列锁，Slide 22）
+### Slide 21 · x86 原子比较并交换指令（cmpxchg）
 
-为了同时实现 **$O(1)$ 释放互连流量**、**严格的 FIFO 公平性**以及**每锁 $O(1)$ 的存储开销**，Mellor-Crummey 与 Scott 提出了 **MCS 队列锁（Queue-based Lock）**。其核心思想是动态构造一个等待者链表：每个尝试加锁的线程在本地（如自身线程栈或本地 NUMA 节点内存）分配一个私有节点 `mlock`（包含状态位 `state` 与后继指针 `next`），并在自己的本地节点上自旋等待：
+![Slide 21：x86 lock cmpxchg 指令语义标注与课堂自测题](/assets/slides/16_synchronization/slide-21.jpg)
 
-- `glock`：全局锁指针（指向等待队列的尾节点，空闲时为 `NULL`）。
-- `mlock`：当前线程私有锁节点（包含 `state` 与 `next` 指针）。
+**x86 `cmpxchg` 指令（x86 cmpxchg）**
+
+- **比较并交换**（Compare and exchange）：配合 `lock` 前缀使用时具备原子性（atomic when used with `lock` prefix）。
+
+```asm
+lock cmpxchg dst, src
+```
+
+**指令各部分的图解标注**：
+- `lock`：`lock` 前缀，使整个操作原子化（`lock prefix (makes operation atomic)`）。
+- `dst`（图中箭头指向目标操作数附近）：通常是一个内存地址（`often a memory address`）。
+
+**指令执行语义及寄存器标注**：
+
+```c
+if (dst == EAX)
+    ZF = 1
+    dst = src
+else
+    ZF = 0
+    EAX = dst
+```
+
+- `EAX`：x86 累加器寄存器（`x86 accumulator register`）。
+- `ZF`：标志寄存器中的零标志位（`flag register`）。
+
+> **右下角灰色自测框**（Self-check）：你能否用 `cmpxchg` 编写实现原子 `test-and-set` 的汇编代码？（Can you implement ASM for atomic test-and-set using `cmpxchg`?）
+> - *参考思路*：先将期望旧值 `0` 装入 `EAX`（`mov eax, 0`），将欲写入的新值 `1` 装入另一寄存器如 `ECX`（`mov ecx, 1`），再执行 `lock cmpxchg [addr], ecx`。若原内存值为 `0`，则被原子置为 `1` 且 `EAX` 保持 `0`（`ZF=1`）；若原内存值已为 `1`，则内存不变且 `EAX` 被更新为 `1`（`ZF=0`），调用方直接检查 `EAX` 或 `ZF` 即可得知是否成功获锁。
+
+---
+
+### Slide 22 · 基于队列的锁（MCS 锁）
+
+![Slide 22：MCS 队列锁的设计理念与 AcquireQLock / ReleaseQLock 伪代码](/assets/slides/16_synchronization/slide-22.jpg)
+
+**基于队列的锁（MCS 锁，Queue-based Lock (MCS lock)）**
+
+- **构建一个等待者队列**（Create a queue of waiters）
+  - 每个线程各自在本地分配一块存储空间用于自旋等待（Each thread allocates a local space on which to wait）。
+- **伪代码说明**（Pseudo-code）：
+  - `glock`：全局锁指针（global lock）
+  - `mlock`：当前线程私有锁节点，包含状态位 `state` 与后继指针 `next`（my lock (state, next pointer)）
+
+**加锁伪代码（左栏）**：
 
 ```c
 AcquireQLock(*glock, *mlock)
 {
     mlock->next = NULL;
     mlock->state = UNLOCKED;
-
     ATOMIC();
         prev = glock
         *glock = mlock
     END_ATOMIC();
-
     if (prev == NULL) return;
     mlock->state = LOCKED;
     prev->next = mlock;
     while (mlock->state == LOCKED)
-        ; // SPIN
+        ; // 自旋等待（SPIN）
 }
+```
 
+**解锁伪代码（右栏）**：
+
+```c
 ReleaseQLock(*glock, *mlock)
 {
     do {
@@ -369,91 +578,112 @@ ReleaseQLock(*glock, *mlock)
 }
 ```
 
-> **实现要点说明**：上述 `ATOMIC()` 块在硬件上对应单条原子交换指令（`prev = atomic_swap(glock, mlock)`，即原队列尾指针存入 `prev` 并将 `*glock` 更新为 `mlock`）。释放时若发现 `mlock->next == NULL`，不能直接将 `*glock` 置 `NULL`，必须通过 `CMPXCHG(glock, mlock, NULL)` 检查期间是否有新线程已将自己挂载到队尾；若 `CMPXCHG` 失败，说明新后继已更新 `*glock` 但尚未完成 `prev->next = mlock` 的指针链接，因此通过 `do ... while (1)` 循环短暂等待直至 `mlock->next` 非空，再精准唤醒后继节点。
+- **机制说明**：`ATOMIC()` 区块在硬件上对应一次原子交换（`prev = atomic_swap(glock, mlock)`），将当前线程节点原子挂载至队尾并取回前驱指针。若队列原本为空（`prev == NULL`），直接获锁返回；否则将自身状态置为 `LOCKED`、链接到前驱的 `next` 指针并在自己的本地 `mlock->state` 上自旋。释放锁时，若 `mlock->next` 为 `NULL`，则通过 `CMPXCHG(glock, mlock, NULL)` 尝试将队尾复位为空；若 `CMPXCHG` 失败，说明已有新后继抢先更新了 `*glock` 但尚未写入 `prev->next`，故循环等待直至 `mlock->next` 非空后再将后继节点置为 `UNLOCKED`。如此同时实现了每次释放 $O(1)$ 互连流量、严格 FIFO 公平性与每锁 $O(1)$ 静态空间。
 
 ---
 
-## 4. 屏障（Barrier）的高效实现
+## 四、屏障（Barrier）的高效实现（Slides 23–28）
 
-### 4.1 朴素集中式屏障及其重用缺陷（Slides 23–24）
+### Slide 23 · 章节过渡：实现屏障
 
-屏障用于确保所有 $P$ 个参与线程都抵达同步点后，才能共同进入下一阶段计算。基于共享计数器的最简单集中式屏障（Centralized Barrier）写法如下：
+![Slide 23：章节标题页 Implementing Barriers](/assets/slides/16_synchronization/slide-23.jpg)
+
+**实现屏障（Implementing Barriers）**
+
+在完成互斥锁的剖析之后，本节转向另一类核心同步原语——用于全局事件同步的**屏障**（Barrier），重点分析集中式屏障的重用竞态陷阱、感应反转优化以及面向大规模互连网络的组合树设计。
+
+---
+
+### Slide 24 · 实现集中式屏障（基于共享计数器）
+
+![Slide 24：基于共享计数器的朴素集中式屏障实现及连续调用思考题](/assets/slides/16_synchronization/slide-24.jpg)
+
+**实现集中式屏障（基于共享计数器）（Implementing a centralized barrier (Based on shared counter)）**
 
 ```c
 struct Barrier_t {
     LOCK lock;
-    int counter;   // initialize to 0
-    int flag;      // the flag field should probably be padded to
-                   // sit on its own cache line. Why?
+    int counter;   // 初始化为 0（initialize to 0）
+    int flag;      // flag 字段很可能需要填充使其独占一条缓存行。为什么？
+                   // (the flag field should probably be padded to
+                   //  sit on its own cache line. Why?)
 };
 
-// barrier for p processors
+// 面向 p 个处理器的屏障（barrier for p processors）
 void Barrier(Barrier_t* b, int p) {
     lock(b->lock);
     if (b->counter == 0) {
-        b->flag = 0;       // first thread arriving at barrier clears flag
+        b->flag = 0;             // 第一个到达屏障的线程将 flag 清零
+                                 // (first thread arriving at barrier clears flag)
     }
     int num_arrived = ++(b->counter);
     unlock(b->lock);
 
-    if (num_arrived == p) {  // last arriver sets flag
+    if (num_arrived == p) {      // 最后一个到达者置位 flag（last arriver sets flag）
         b->counter = 0;
         b->flag = 1;
     }
     else {
-        while (b->flag == 0);  // wait for flag
+        while (b->flag == 0);    // 等待 flag（wait for flag）
     }
 }
 ```
 
-> **缓存行填充问题**：为何 `flag` 字段通常应当填充使其独占一条缓存行？因为等待线程都在反复轮询读取 `b->flag`，若 `flag` 与 `lock` 或 `counter` 共享同一缓存行，则后续线程加锁修改 `counter` 时会产生伪共享（False Sharing），反复使正在自旋读 `flag` 的线程的缓存行失效，引发不必要的总线流量。
+> **右侧问题框**：**这段代码能正常工作吗？请考虑以下场景**（Does it work? Consider:）：
+> ```c
+> do stuff ...
+> Barrier(b, P);
+> do more stuff ...
+> Barrier(b, P);
+> ```
 
-**上述实现是否正确？**考虑连续调用两次同一屏障的经典场景：
+- **嵌入思考题解析**：
+  1. **为何 `flag` 应填充至独立缓存行？** 因为所有先到线程都在自旋读取 `b->flag`；若它与 `lock` 或 `counter` 同处一条缓存行，后续到达线程对 `lock`/`counter` 的写操作会因伪共享（False Sharing）不断失效等待者的 `flag` 缓存行，制造大量冗余总线流量。
+  2. **该实现是否正确？** **不正确（会死锁）**！当最后一个线程在第一次屏障将 `b->counter = 0` 且 `b->flag = 1` 后，某个跑得快的线程可能立即离开第一次屏障、迅速完成 `do more stuff ...` 并率先进入第二次屏障；它发现 `b->counter == 0`，于是将 `b->flag` 重新清零为 `0`。此时若仍有慢线程尚未在第一次屏障中读到 `flag == 1`，慢线程将永久困在第一次屏障，快线程则永久困在第二次屏障。
 
-```c
-do stuff ...
-Barrier(b, P);
-do more stuff ...
-Barrier(b, P);
-```
+---
 
-答案是**不正确（会导致死锁）**！设想最后一个到达第一次 `Barrier` 的线程将 `b->counter` 重置为 `0` 并置 `b->flag = 1` 后，某个反应迅速的线程立即离开第一次 `Barrier`，快速执行完 `do more stuff ...` 并率先进入第二次 `Barrier`。此时它看到 `b->counter == 0`，于是将 `b->flag` 重新清零为 `0`！而此时若还有其他较慢的线程尚未从第一次 `Barrier` 的 `while (b->flag == 0);` 中观测到 `1` 并退出，这些慢线程将永远困在第一次 `Barrier` 的自旋中，而快线程则在第二次 `Barrier` 永远等不到它们——系统彻底死锁。
+### Slide 25 · 正确的集中式屏障
 
-### 4.2 正确的集中式屏障：双计数器法（Slide 25）
+![Slide 25：引入到达计数器与离开计数器的正确集中式屏障实现](/assets/slides/16_synchronization/slide-25.jpg)
 
-修正上述竞态的一种直接思路是引入两个计数器——**到达计数器（`arrive_counter`）**与**离开计数器（`leave_counter`）**：确保所有线程都已经彻底离开第一次屏障之后，才允许率先到达第二次屏障的线程清零 `flag`。
+**正确的集中式屏障（Correct centralized barrier）**
 
 ```c
 struct Barrier_t {
     LOCK lock;
-    int arrive_counter;   // initialize to 0 (number of threads that have arrived)
-    int leave_counter;    // initialize to P (number of threads that have left barrier)
+    int arrive_counter;   // 初始化为 0：已到达屏障的线程数
+                          // (initialize to 0 (number of threads that have arrived))
+    int leave_counter;    // 初始化为 P：已离开屏障的线程数
+                          // (initialize to P (number of threads that have left barrier))
     int flag;
 };
 
-// barrier for p processors
+// 面向 p 个处理器的屏障（barrier for p processors）
 void Barrier(Barrier_t* b, int p) {
     lock(b->lock);
-    if (b->arrive_counter == 0) {   // if first to arrive...
-        if (b->leave_counter == P) {  // check to make sure no other threads “still in barrier”
-            b->flag = 0;               // first arriving thread clears flag
+    if (b->arrive_counter == 0) {     // 如果是第一个到达的线程……（if first to arrive...）
+        if (b->leave_counter == P) {  // 检查以确保没有其他线程“仍停留在屏障中”
+                                      // (check to make sure no other threads "still in barrier")
+            b->flag = 0;              // 第一个到达的线程清零 flag（first arriving thread clears flag）
         } else {
             unlock(lock);
-            while (b->leave_counter != P);  // wait for all threads to leave before clearing
+            while (b->leave_counter != P);  // 等待所有线程离开后再清零
+                                            // (wait for all threads to leave before clearing)
             lock(lock);
-            b->flag = 0;                // first arriving thread clears flag
+            b->flag = 0;              // 第一个到达的线程清零 flag（first arriving thread clears flag）
         }
     }
     int num_arrived = ++(b->arrive_counter);
     unlock(b->lock);
 
-    if (num_arrived == p) {  // last arriver sets flag
+    if (num_arrived == p) {           // 最后一个到达者置位 flag（last arriver sets flag）
         b->arrive_counter = 0;
         b->leave_counter = 1;
         b->flag = 1;
     }
     else {
-        while (b->flag == 0);  // wait for flag
+        while (b->flag == 0);         // 等待 flag（wait for flag）
         lock(b->lock);
         b->leave_counter++;
         unlock(b->lock);
@@ -461,82 +691,99 @@ void Barrier(Barrier_t* b, int p) {
 }
 ```
 
-尽管该方案解决了提前清零 `flag` 的核心思想，但它带来了显著额外开销：每个非末位线程每次屏障需要**两次加锁/解锁**，且率先进入下一轮屏障的线程可能需要经历**两次自旋等待**（先等 `leave_counter == P`，再等 `flag != 0`）。
+> **右侧核心思想框**：**核心思路**：在为进入第二次屏障而清零 `flag` 之前，先等待所有进程离开第一次屏障（Main idea: wait for all processes to leave first barrier, before clearing flag for entry into the second）。
 
-### 4.3 感应反转集中式屏障（Sense-Reversing Barrier，Slide 26）
+（注：原幻灯片将两处自旋语句 `while (b->leave_counter != P);` 与 `while (b->flag == 0);` 标为红色，用以引出下一页“减少为单次自旋”的优化对比。）
 
-**感应反转（Sense Reversal）**以极为优雅的方式消除了“需要清零共享 `flag`”的需求：每个处理器维护一个私有的局部感应变量 `local_sense`（初始为 `0`），每次进入屏障时将其在 `0` 和 `1` 之间翻转，等待共享 `flag` 等于自己的 `local_sense`。
+---
+
+### Slide 26 · 带感应反转的集中式屏障
+
+![Slide 26：采用感应反转（Sense Reversal）优化的集中式屏障代码](/assets/slides/16_synchronization/slide-26.jpg)
+
+**带感应反转的集中式屏障（Centralized barrier with sense reversal）**
 
 ```c
 struct Barrier_t {
     LOCK lock;
-    int  counter;   // initialize to 0
-    int  flag;      // initialize to 0
+    int  counter;   // 初始化为 0（initialize to 0）
+    int  flag;      // 初始化为 0（initialize to 0）
 };
 
-int local_sense = 0;  // private per processor. Main idea: processors wait for flag
-                      // to be equal to local sense
+int local_sense = 0;  // 每个处理器私有。核心思想：处理器等待 flag 等于自身的 local_sense
+                      // (private per processor. Main idea: processors wait for flag
+                      //  to be equal to local sense)
 
-// barrier for p processors
+// 面向 p 个处理器的屏障（barrier for p processors）
 void Barrier(Barrier_t* b, int p) {
     local_sense = (local_sense == 0) ? 1 : 0;
     lock(b->lock);
     int num_arrived = ++(b->counter);
-    if (b->counter == p) {  // last arriver sets flag
+    if (b->counter == p) {        // 最后一个到达者更新 flag（last arriver sets flag）
         unlock(b->lock);
         b->counter = 0;
         b->flag = local_sense;
     }
     else {
         unlock(b->lock);
-        while (b.flag != local_sense);  // wait for flag
+        while (b.flag != local_sense);  // 等待 flag（wait for flag）
     }
 }
 ```
 
-（注：实际 C/C++ 代码中 `while (b.flag != local_sense);` 应写作指针访问 `b->flag`，且 `local_sense` 为每线程私有变量，如 `thread_local`。）
+（注：幻灯片伪代码中 `while (b.flag != local_sense);` 以红色标出以强调仅剩单次自旋；在标准 C/C++ 实现中应写作 `b->flag`，且 `local_sense` 需声明为线程私有变量。）
 
-**感应反转优化效果**：所有线程均从两次自旋缩减为**单次自旋**，且每个线程每次屏障只需**一次加锁/解锁**。即使快线程立即进入第二次屏障，它翻转自己的 `local_sense`（变为与当前 `b->flag` 相反的值）并直接等待，绝不会篡改仍在被第一次屏障慢线程读取的 `b->flag` 值！
-
-### 4.4 集中式屏障的流量与关键路径瓶颈（Slide 27）
-
-即便采用最优的感应反转集中式屏障，其在每次同步中的互连流量与延迟仍存在固有限制：
-
-- **每次屏障产生 $O(P)$ 的互连流量**：
-  1. **全部 $P$ 个线程**：共 $2P$ 次写事务用于获取屏障锁并更新计数器（假设底层锁获取本身以 $O(1)$ 流量实现，如 MCS 锁）。
-  2. **最后一个到达的线程**：共 $2$ 次写事务用于更新 `flag` 和重置 `counter`（由于大量处理器共享缓存了 `flag`，该次写入会引发 $O(P)$ 级别的失效流量）。
-  3. **其余 $P-1$ 个线程**：共 $P-1$ 次读事务用于重新加载更新后的 `flag`。
-- **串行化关键路径（Span / Latency）瓶颈**：所有 $P$ 个线程必须在**单个共享锁与共享计数器**上串行排队，因此整个屏障操作的关键路径延迟（Span）为 **$O(P)$**。在拥有数十乃至数百核心的大规模多处理器上，如何突破 $O(P)$ 的延迟上限？
-
-### 4.5 组合树屏障（Combining Tree Barrier，Slide 28）
-
-**组合树屏障（Combining Tree Barrier）**将单一的集中式计数器拆分为一棵 $k$ 叉树（例如二叉树），从而充分利用片上网格、胖树等具备高并行通信能力的互连网络拓扑：
-
-- **关键路径延迟（Span / Latency）**：由集中式的 $O(P)$ 降至 **$O(\lg P)$**。
-- **拓扑依赖性**：该策略在单条共享总线（Bus）上意义不大（因为所有流量最终仍会被单一共享总线串行化），但在 2D Mesh、Torus、Fat-Tree 或分布式共享内存互连上能释放显著的并发增益。
-- **两阶段执行机制**：
-  1. **屏障获取（Barrier acquire / 汇聚上升阶段）**：当处理器到达屏障时，对其所属父节点的局部计数器执行加一操作。只有成为该父节点**最后一个到达的子节点**的处理器，才继续向更上一层的父节点递归执行加一，直至抵达根节点（Root）。
-  2. **屏障释放（Barrier release / 广播下降阶段）**：根节点全部汇聚完成后，自顶向下逐层修改子节点的释放标志位（结合感应反转），通知各子树中的等待处理器退出屏障。
-
-### 4.6 拓展：散布屏障（Dissemination Barrier）
-
-在多核及大规模并行体系结构中，除组合树屏障外，另一种经典的 $O(\log P)$ 延迟无树根瓶颈实现是 **散布屏障（Dissemination Barrier，Hensgen-Finkel-Manber 算法）**：
-
-- **核心机制**：无需全局根节点，也无需区分上升与下降两个阶段，共执行 $R = \lceil \log_2 P \rceil$ 轮点对点通知。
-- **第 $k$ 轮行为（$k = 0, 1, \dots, R-1$）**：
-  - 每个处理器 $i$ 向目标处理器 $(i + 2^k) \bmod P$ 发送抵达信号（翻转该目标处理器私有的第 $k$ 轮标志位）；
-  - 同时自旋等待来自前驱处理器 $(i - 2^k) \bmod P$ 的抵达信号（结合本地 `sense` 避免重用竞态）。
-- **传递性证明与性能特征**：第 $k$ 轮结束后，处理器 $i$ 确信 $[i - 2^{k+1} + 1, i] \pmod P$ 范围内的所有处理器均已到达屏障；经过 $\lceil \log_2 P \rceil$ 轮后，每个处理器都隐式获知全体 $P$ 个处理器均已抵达，可直接继续执行。
-- **与组合树对比**：散布屏障仅需 $\lceil \log_2 P \rceil$ 步（约为二叉树上升+下降总步数 $2\log_2 P$ 的一半），且每轮通信完全对称、无单一热点节点，每个线程仅在本地私有标志位上自旋；其代价是总消息数为 $O(P \log P)$（略高于组合树的 $O(P)$）。
+- **底部总结**：**感应反转优化将两次自旋缩减为一次自旋**（Sense reversal optimization results in one spin instead of two）。由于快线程进入下一轮屏障时仅翻转自己私有的 `local_sense` 而不修改共享 `b->flag`，彻底杜绝了对上一轮尚未离开线程的干扰，同时将每个线程的加锁/解锁次数也减半为一次。
 
 ---
 
-## 5. 后续预告：从悲观互斥走向乐观并发（Slide 29）
+### Slide 27 · 集中式屏障的互连流量分析
 
-![Slide 29：课程后续预告——面向低竞争共享变量的乐观并发思路：既然两个处理器同时进入临界区的概率极低，能否“按常见情况优化”而省略加锁开销？若乐观假设落空、发生并发冲突又该如何处理？](/assets/images/16_synchronization_s29.png)
+![Slide 27：集中式屏障的 O(P) 互连流量构成与 O(P) 串行关键路径延迟分析](/assets/slides/16_synchronization/slide-27.jpg)
 
-设想这样一个常见场景：某个共享变量的竞争程度很低，两个处理器**不太可能（unlikely）**同时进入对应的临界区。
-- 我们可以秉持乐观策略——遵循计算机体系结构中经典的**“针对常见情况优化（optimize-for-the-common-case）”**原则，跳过获取锁的同步开销，因为绝大多数时候并不需要显式互斥来维持正确性。
-- **核心问题**：如果采取这种乐观策略，但假设落空——在某线程执行临界区中途，另一个处理器也进入了同一临界区，系统应当如何检测冲突并恢复正确性？
+**集中式屏障：互连流量分析（Centralized barrier: traffic）**
 
-这一问题将直接引出后续两讲的核心主题：**无锁并发数据结构（Lock-Free Data Structures）**与**事务内存（Transactional Memory, HTM/STM）**。
+- **每次屏障同步在互连网络上产生 $O(P)$ 的流量**（$O(P)$ traffic on interconnect per barrier）：
+  - **全部线程**：共 $2P$ 次写事务用于获取屏障锁并更新计数器——假设底层的锁获取以 $O(1)$ 流量方式实现，则整体为 $O(P)$ 流量（All threads: $2P$ write transactions to obtain barrier lock and update counter ($O(P)$ traffic assuming lock acquisition is implemented in $O(1)$ manner)）。
+  - **最后一个线程**：共 $2$ 次写事务用于写入 `flag` 并重置 `counter`——由于存在大量 `flag` 的共享缓存持有者，该写操作引发 $O(P)$ 流量（Last thread: $2$ write transactions to write to the flag and reset the counter ($O(P)$ traffic since there are many sharers of the flag)）。
+  - **其余 $P-1$ 个线程**：共 $P-1$ 次事务用于读取更新后的 `flag`（$P-1$ transactions to read updated flag）。
+- **但所有线程仍然在单一共享锁上串行化**（But there is still serialization on a single shared lock）：
+  - 因此整个屏障操作的**跨度（延迟）为 $O(P)$**（So span (latency) of entire operation is $O(P)$）。
+  - **我们能做得更好吗？**（Can we do better?）
+
+---
+
+### Slide 28 · 屏障的组合树实现
+
+![Slide 28：集中式屏障与组合树屏障的结构对比示意图及复杂度特性](/assets/slides/16_synchronization/slide-28.jpg)
+
+**屏障的组合树实现（Combining tree implementation of barrier）**
+
+**结构对比图示说明**：
+- **左图（集中式屏障，Centralized Barrier）**：底部一排 7 个处理器节点通过箭头全部直接汇聚指向顶部唯一一个共享节点；左上角红色箭头指向该根节点并标注：**高竞争！（例如单一屏障锁与计数器）**（High contention! (e.g., single barrier lock and counter)）。
+- **右图（组合树屏障，Combining Tree Barrier）**：采用分层树形归约结构——底部 4 个叶节点两两分组，分别通过箭头指向中间层的 2 个局部父节点，再由这 2 个父节点汇聚指向顶部的根节点，将集中竞争逐级分散到不同节点上。
+
+**核心特性与执行流程**：
+- **组合树能够更充分地利用互连网络拓扑中的并行性**（Combining trees make better use of parallelism in interconnect topologies）：
+  - 关键路径跨度（延迟）降至 $\lg(P)$（$\lg(P)$ span (latency)）。
+  - 该策略在共享总线（bus）上意义不大，因为所有通信流量最终仍会在单一共享总线上串行化（Strategy makes less sense on a bus (all traffic still serialized on single shared bus)）。
+- **屏障获取阶段**（Barrier acquire）：当处理器到达屏障时，对其父节点的计数器执行自增操作（when processor arrives at barrier, performs increment of parent counter）。
+  - 该过程（由每个父节点的最后到达者负责）向上递归直至根节点（Process recurses to root）。
+- **屏障释放阶段**（Barrier release）：从根节点开始，逐层向下通知各子节点释放屏障（beginning from root, notify children of release）。
+
+---
+
+## 五、后续预告：乐观并发思路（Slide 29）
+
+### Slide 29 · 后续内容预告
+
+![Slide 29：低竞争场景下的乐观并发思路与冲突恢复问题预告](/assets/slides/16_synchronization/slide-29.jpg)
+
+**后续预告……（Coming up…）**
+
+- **设想你有一个竞争程度很低的共享变量**：因此，两个处理器同时进入临界区是**不太可能的**（unlikely）？（Imagine you have a shared variable for which contention is low. So it is unlikely that two processors will enter the critical section at the same time?）
+- **你可以抱着乐观的态度，省去加锁的开销**——因为绝大多数情况下，为了保证正确性其实并不需要显式执行互斥机制（You could hope for the best, and avoid the overhead of taking the lock since it is likely that mechanisms for ensuring mutual exclusion are not needed for correctness）：
+  - 采取一种“**针对常见情况优化**”（optimize-for-the-common-case）的设计态度。
+- **核心问题**：如果你采取了这种乐观方法，但你的假设落空了——在临界区执行到一半时，另一个进程也进入了同一个临界区，将会发生什么？（What happens if you take this approach and you're wrong: in the middle of the critical region, another process enters the same region?）
+
+> 这正是后续课程探讨**无锁并发**与**事务内存**（Transactional Memory）等乐观并发控制机制的出发点。

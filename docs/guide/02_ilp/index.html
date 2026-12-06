@@ -75,122 +75,186 @@
           <a href="../../02_ilp/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>这一讲是 CMU 15-418 从“单线程程序如何被现代 CPU 硬件加速”过渡到“显式多核 / SIMD / GPU 并行编程”的关键枢纽。理解乱序执行（Out-of-Order Execution, OoO）的内部电路代价与定量边界，你不仅能一眼看穿紧凑循环为何卡在某个特定 IPC，更能从硅片面积、功耗与 $O(W^2)$ 复杂度墙的底层物理事实出发，彻底明白<strong>为什么现代计算体系结构必须放弃继续堆宽单核 ILP，转而把显式并行的重担交给多核与 GPU 程序员</strong>。</p>
+      <article class="prose"><p>在 <a href="../01_whyparallelism/">Lecture 01</a> 中，我们从 Dennard 缩放失效与 CMOS 功耗墙的物理规律出发，看到了处理器被迫走向多核与异构的宏观宿命。本讲（Lecture 02）则直接剖开现代高性能 CPU 单核内部的微架构黑盒：硬件究竟如何借助<strong>流水线</strong>、<strong>超标量</strong>、<strong>动态乱序执行</strong>（Out-of-Order Execution, OoO）与<strong>分支投机</strong>，在维持单线程顺序假象的前提下榨干每一丝<strong>指令级并行</strong>（Instruction-Level Parallelism, ILP）？以及，为什么这套精妙绝伦的动态调度引擎最终会在宽度 $W > 6\text{--}8$ 时撞上无情的 $O(W^2)$ 复杂度墙，迫使整个计算产业把显式并行的接力棒交给多核与 GPU 程序员？</p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">核心问题</div>
+    <p>在不改动串行程序语义的前提下，CPU 硬件如何自动发现独立指令并并发执行？它的物理与算力边界在哪里？</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">贯穿样本</div>
+    <p>5 指令 ARM 多项式求值循环 <code>poly()</code>：从单周期 0.25 IPC，经流水线、数据流、2-wide 超标量 OoO 一路剖析到结构冒险退化。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">工程模型</div>
+    <p>牢记现代 OoO 性能双界公式 $T_{\text{iter}} \ge \max(T_{\text{latency}}, T_{\text{throughput}})$，先诊断瓶颈归属再动刀改写代码。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">架构转折</div>
+    <p>同拍依赖检查、唤醒 CAM、多端口物理寄存器堆与旁路网络均按 $O(W^2)$ 膨胀，单核 ILP 收益枯竭直接催生多核与 GPU 时代。</p>
+  </div>
+</div>
 <hr>
-<h2 id="一体系结构全景定位隐式-ilp-vs-显式并行">一、体系结构全景定位：隐式 ILP vs. 显式并行</h2>
-<p>在计算机体系结构演进史中，所有微架构技术都在回答同一对核心问题：<strong>并行性从何而来？由硬件隐式发掘，还是由软件显式暴露？</strong></p>
-<figure class="book-figure"><img src="../../assets/images/02_ilp_s02.png" alt="Slide 2：多类处理器概览——CPU（Intel Core i7）、GPU、FPGA（Intel Stratix 10）与网络/专用交换机芯片等硬件形态对比，引出“为何存在如此多处理器架构及其本质差异”的核心问题" loading="lazy" /><figcaption>Slide 2：多类处理器概览——CPU（Intel Core i7）、GPU、FPGA（Intel Stratix 10）与网络/专用交换机芯片等硬件形态对比，引出“为何存在如此多处理器架构及其本质差异”的核心问题</figcaption></figure>
-<p>对比两块相隔二十年的标志性芯片版图——<strong>Intel Pentium 4 &quot;Northwood&quot;（2002）</strong>与 <strong>NVIDIA H100（2022）</strong>——即可看清两种截然相反的硅片面积分配策略：</p>
+<h2 id="一核心脉络与直觉建立隐式-ilp-的本质与体系结构分野">一、核心脉络与直觉建立：隐式 ILP 的本质与体系结构分野</h2>
+<h3 id="11-为什么存在如此多处理器隐式-ilp-与显式并行的硅片博弈">1.1 为什么存在如此多处理器？隐式 ILP 与显式并行的硅片博弈</h3>
+<p>加速任何程序的本质都可以归结为同一套三步法：<strong>找到相互独立的工作 $\to$ 并行执行它们 $\to$ 收获加速比</strong>。现实世界中之所以演化出 CPU、GPU、FPGA 与专用网络/AI 芯片等多种形态，并非厂商刻意标新立异，而是因为不同架构对以下两个第一性原理问题给出了截然相反的工程回答：</p>
+<ol>
+<li><strong>并行性在哪里</strong>（Where is the parallelism）？是隐藏在单条指令流内部的细粒度指令级并行，还是跨越成千上万个元素/线程的粗粒度数据与线程并行？</li>
+<li><strong>由谁来发现并行性</strong>（Whose job is it to find parallelism）？是把重担压给芯片上的复杂硬件动态调度器，还是交给程序员与编译器通过软件显式声明？</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/images/02_ilp_s02.png" alt="Slide 2：多类处理器硬件形态对比——通用 CPU（Intel Core i7）、GPU、FPGA（Intel Stratix 10）与可编程网络交换机芯片，引出不同处理器架构的设计目标与本质分野" loading="lazy" /><figcaption>Slide 2：多类处理器硬件形态对比——通用 CPU（Intel Core i7）、GPU、FPGA（Intel Stratix 10）与可编程网络交换机芯片，引出不同处理器架构的设计目标与本质分野</figcaption></figure>
+<p>将课件中相隔二十年的两张标志性芯片版图——<strong>Intel Pentium 4 Northwood</strong>（2002）与 <strong>NVIDIA H100</strong>（2022）——并置观察，即可一眼看穿晶体管预算分配的底层哲学差异：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">架构维度</th>
-<th style="text-align:left">现代通用 CPU（如 Intel/AMD/Apple 核心）</th>
-<th style="text-align:left">现代 GPU（如 NVIDIA H100）</th>
+<th style="text-align:left">体系结构维度</th>
+<th style="text-align:left">现代通用 CPU（如 Pentium 4 / Core / Zen）</th>
+<th style="text-align:left">现代众核 GPU（如 NVIDIA H100）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>目标负载</strong></td>
+<td style="text-align:left"><strong>目标工作负载</strong></td>
 <td style="text-align:left">串行或少线程代码，控制流复杂、延迟敏感</td>
-<td style="text-align:left">大规模数据并行 / 吞吐优先工作负载</td>
+<td style="text-align:left">海量独立计算任务（Embarrassingly Parallel）、吞吐优先</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>并行抽象</strong></td>
-<td style="text-align:left"><strong>隐式、细粒度 ILP</strong>：ISA 维持单线程顺序假象</td>
-<td style="text-align:left"><strong>显式、粗粒度 TLP &amp; DLP</strong>：软件通过线程块/Warp 显式声明</td>
+<td style="text-align:left"><strong>并行性形态</strong></td>
+<td style="text-align:left"><strong>隐式、细粒度 ILP</strong>：ISA 维持单线程顺序语义</td>
+<td style="text-align:left"><strong>显式、粗粒度 TLP 与 DLP</strong>：软件通过线程块与 Warp 显式暴露</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>硅片面积占比</strong></td>
-<td style="text-align:left">绝大部分消耗在<strong>控制与调度</strong>（分支预测、重命名、发射队列、ROB、多层大缓存），算术单元占比极小</td>
-<td style="text-align:left">绝大部分直接部署<strong>执行单元</strong>（FP32/FP64/Tensor Core），其余用于高带宽内存与互连 I/O</td>
+<td style="text-align:left"><strong>调度责任方</strong></td>
+<td style="text-align:left"><strong>硬件动态调度</strong>：硬件实时追踪依赖、重命名与投机执行</td>
+<td style="text-align:left"><strong>软件显式并行</strong>：程序员与编译器组织数据并行与访存局部性</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>核心数量级</strong></td>
-<td style="text-align:left">数个至数十个高复杂度大核</td>
-<td style="text-align:left">数千个轻量化执行通道（分布在百余个 SM 内）</td>
+<td style="text-align:left"><strong>硅片面积去向</strong></td>
+<td style="text-align:left">绝大部分晶体管用于<strong>调度、投机与缓存</strong>（分支预测、RAT、发射队列、ROB、多层大 Cache），真正执行算术运算的 ALU 面积占比极小</td>
+<td style="text-align:left">绝大部分硅片直接堆砌<strong>算术执行单元</strong>（FP32/FP64/Tensor Core），其余面积服务于高带宽 HBM 内存与 NVLink/PCIe I/O，而非复杂乱序调度</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>编程门槛与可移植性</strong></td>
-<td style="text-align:left">硬件自动兜底，串行软件性能可移植性好</td>
-<td style="text-align:left">必须显式重写并行算法并精细管理内存局部性</td>
+<td style="text-align:left"><strong>核心规模与编程成本</strong></td>
+<td style="text-align:left">核心少（数个至数十个大核），串行软件无需改写即可获益</td>
+<td style="text-align:left">执行通道极多（数千个轻量化通道），但编写高效率并行软件门槛高</td>
 </tr>
 </tbody>
 </table></div>
-<div class="callout"><p><strong>核心契约：$\text{ISA} : \mu\text{Arch} \equiv \text{Interface} : \text{Implementation}$</strong></p>
-<p>指令集体系结构（ISA）向程序员承诺“指令按程序顺序、一次执行一条”。现代 CPU 的所有微架构魔法（流水线、超标量、乱序执行、分支投机）都隐藏在 ISA 契约之下：芯片内部可以同时让数百条指令乱序并发飞行，但对外暴露的寄存器状态、内存可见性与异常现场必须与严格顺序执行<strong>逐比特等价</strong>。</p>
+<h3 id="12-isa-与微架构契约顺序假象下的并发魔法">1.2 ISA 与微架构契约：顺序假象下的并发魔法</h3>
+<p>理解现代 CPU 一切微架构复杂性的起点，是清晰划分软硬件接口边界（Slide 23）：</p>
+<div class="intuition-box"><div class="box-label">核心契约</div>
+<p>\[\text{Arch (ISA)} : \mu\text{Arch (Microarchitecture)} \;\;::\;\; \text{Interface} : \text{Implementation}\]</p>
+<p><strong>指令集体系结构</strong>（ISA，如 x86-64 或 ARM）是硬件对软件签下的功能契约：它只规定每条指令的输入输出语义与<strong>按程序顺序、一次执行一条</strong>的对外行为，而不规定芯片内部如何执行。<strong>微架构</strong>（$\mu\text{Arch}$）则是隐藏在契约之下的具体电路实现——它可以在芯片内部同时让数百条指令流水化、超标量、乱序甚至跨分支投机执行，只要最终暴露给程序员的寄存器值、内存状态与异常现场，与严格顺序执行<strong>逐比特等价</strong>。</p>
 </div>
+<h3 id="13-贯穿全讲的解剖样本多项式求值-poly">1.3 贯穿全讲的解剖样本：多项式求值 <code>poly()</code></h3>
+<p>为了将抽象机制落到逐周期的硬件动作，本讲全程使用一个极简但五脏俱全的 C 函数——多项式求值 <code>poly()</code>（Slides 15–22）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> <span class="hljs-title function_">poly</span><span class="hljs-params">(<span class="hljs-type">int</span> *coef, <span class="hljs-type">int</span> terms, <span class="hljs-type">int</span> x)</span> {
+    <span class="hljs-type">int</span> power = <span class="hljs-number">1</span>;
+    <span class="hljs-type">int</span> value = <span class="hljs-number">0</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; terms; j++) {
+        value += coef[j] * power;
+        power *= x;
+    }
+    <span class="hljs-keyword">return</span> value;
+}
+</code></pre>
+<p>将其编译为 ARM 汇编后，函数由 <strong>Preamble</strong>（初始化）、<strong>Iteration</strong>（循环体 <code>.L3</code>）与 <strong>Fini</strong>（收尾返回）三段组成。寄存器分配为 <code>r0 = value</code>、<code>r1 = &amp;coef[terms]</code>、<code>r2 = x</code>、<code>r3 = &amp;coef[j]</code>、<code>r4 = power</code>、<code>r5 = coef[j]</code>。真正决定大数组运行耗时的热循环 <code>.L3</code> 仅包含 <strong>5 条指令</strong>：</p>
+<pre><code class="hljs language-arm"><span class="hljs-symbol">.L3:</span>
+    <span class="hljs-keyword">ldr</span>  <span class="hljs-built_in">r5</span>, [<span class="hljs-built_in">r3</span>], <span class="hljs-number">#4</span>      <span class="hljs-comment">; 双操作：r5 &lt;- Memory[r3]; r3 &lt;- r3 + 4（加载 coef[j] 并推进指针）</span>
+    <span class="hljs-keyword">cmp</span>  <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>            <span class="hljs-comment">; 比较 r1 与 r3，更新条件标志位 NZCV（判断 j &lt; terms）</span>
+    <span class="hljs-keyword">mla</span>  <span class="hljs-built_in">r0</span>, <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r5</span>, <span class="hljs-built_in">r0</span>    <span class="hljs-comment">; 乘加指令：r0 &lt;- r4 * r5 + r0（value += power * coef[j]）</span>
+    <span class="hljs-keyword">mul</span>  <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r4</span>        <span class="hljs-comment">; 乘法指令：r4 &lt;- r2 * r4（power *= x）</span>
+    <span class="hljs-keyword">bne</span>  .L3               <span class="hljs-comment">; 若不相等则跳回 .L3（循环体 5 条指令中含 1 条分支）</span>
+</code></pre>
+<p>这里必须区分两个极易混淆的概念：<strong>静态指令布局</strong>（Static Instruction Sequence，内存中 <code>.L3</code> 后紧挨着 <code>pop {r4, r5}</code> 与 <code>bx lr</code>）与<strong>动态指令流</strong>（Dynamic Instruction Stream，调用 <code>poly(A, 3, x)</code> 时 CPU 实际将 <code>.L3</code> 连续展开执行 3 遍）。硬件微架构真正调度的是不断涌入前端的动态指令流，而控制冒险恰恰源于前端在跳转前只能先看见静态布局中的下一条指令。</p>
+<h3 id="14-知识图谱单核-ilp-演进与多核转向">1.4 知识图谱：单核 ILP 演进与多核转向</h3>
+<pre><code class="hljs language-text">  [1] 简单顺序单核 (1 instr / 4 ns, 75% 硬件空闲)
+       │  引入时间重叠：将单条指令拆分为 N 个均衡流水级
+       ▼
+  [2] 顺序流水线 (Pipelining, 理想加速 N×, 实用上限 N ≈ 15)
+       │  遭遇数据冒险 (Stall/Forwarding) 与控制冒险 (Flush/分支预测)
+       │  瓶颈：1-wide 吞吐上限 IPC &lt;= 1，且对静态指令排布高度敏感
+       ▼
+  [3] 超标量乱序执行 (Superscalar OoO + Register Renaming + ROB + Speculation)
+       │  在顺序前端与顺序提交之间封装硬件数据流引擎，打破 WAR/WAW 与顺序发射枷锁
+       │  性能由双界模型决定：T_iter &gt;= max(Latency Bound, Throughput Bound)
+       ▼
+  [4] ILP 扩展墙 (W &gt; 6–8 时依赖检查、唤醒 CAM、PRF 与旁路网络呈 O(W²) 爆炸)
+       │  收益递减 (Pollack 法则: Perf ∝ sqrt(Area)) + 功耗密度墙
+       ▼
+  [5] 体系结构范式转移：多核 CPU + SIMD 向量化 + 众核 GPU (见 Lecture 03 &amp; 05)
+</code></pre>
 <hr>
-<h2 id="二流水线三大冒险与分支误预测-cpi-惩罚推导">二、流水线、三大冒险与分支误预测 CPI 惩罚推导</h2>
+<h2 id="二流水线三大冒险与分支投机的定量分析">二、流水线、三大冒险与分支投机的定量分析</h2>
 <h3 id="21-流水线的延迟吞吐权衡与深度上限">2.1 流水线的延迟—吞吐权衡与深度上限</h3>
-<p>将单条指令的组合逻辑切分为 $N$ 个均衡阶段（每级耗时 $t_{\text{stage}}$，寄存器锁存与时钟偏斜开销为 $t_{\text{latch}}$）：</p>
+<p>将一条指令的执行划分为 <strong>Fetch</strong>（取指）、<strong>Decode</strong>（译码与读源寄存器）、<strong>Execute</strong>（运算/访存）与 <strong>Commit</strong>（写回寄存器/内存）4 个阶段，假设每阶段耗时 $t_{\text{stage}} = 1\text{ ns}$，寄存器锁存与时钟偏斜开销为 $t_{\text{latch}}$：</p>
 <ul>
-<li><strong>非流水线</strong>：单条指令延迟 $L_{\text{seq}} = N \cdot t_{\text{stage}}$，吞吐率 $\Theta_{\text{seq}} = \frac{1}{N \cdot t_{\text{stage}}}$，任意时刻 $1 - \frac{1}{N}$ 的硬件空闲（4 级即 75% 空闲）。</li>
-<li><strong>理想 $N$ 级流水线</strong>：单条指令延迟略增为 $L_{\text{pipe}} = N \cdot (t_{\text{stage}} + t_{\text{latch}})$，但吞吐率飙升至：</li>
+<li><strong>非流水化顺序 CPU</strong>：每次仅处理一条指令，单指令延迟 $L_{\text{seq}} = N \cdot t_{\text{stage}} = 4\text{ ns}$，吞吐率 $\Theta_{\text{seq}} = \frac{1}{4}\text{ instr/ns}$，任何时刻都有 $1 - \frac{1}{N} = 75\%$ 的电路处于空转浪费状态。</li>
+<li><strong>理想 $N$ 级流水线 CPU</strong>：每周期启动一条新指令，单条指令延迟不但不会降低，反而因级间锁存略微增加为 $L_{\text{pipe}} = N \cdot (t_{\text{stage}} + t_{\text{latch}})$；但系统吞吐率跃升至：</li>
 </ul>
-<p>\[\Theta_{\text{pipe}} = \frac{1}{t_{\text{stage}} + t_{\text{latch}}} \implies \text{Speedup} = \frac{N \cdot t_{\text{stage}}}{t_{\text{stage}} + t_{\text{latch}}} \xrightarrow{t_{\text{latch}} \ll t_{\text{stage}}} N\]</p>
-<p>然而在真实硅片中，流水线深度 $N$ 并非越深越好，通常在 $N \approx 14\text{–}18$ 级即达到收益拐点，原因有四：</p>
+<p>\[\Theta_{\text{pipe}} = \frac{1}{t_{\text{stage}} + t_{\text{latch}}} \implies \text{Speedup} = \frac{\Theta_{\text{pipe}}}{\Theta_{\text{seq}}} = \frac{N \cdot t_{\text{stage}}}{t_{\text{stage}} + t_{\text{latch}}} \xrightarrow{t_{\text{latch}} \ll t_{\text{stage}}} N\]</p>
+<p>然而现实中的现代处理器流水线深度几乎都稳定在 $N \approx 14\text{--}18$ 级（Slide 64 指出约在 $N \approx 15$ 触顶），绝非越深越好。四大硬约束共同锁死了深度上限：</p>
 <ol>
-<li><strong>锁存开销下界</strong>：$t_{\text{stage}}$ 缩小时，$t_{\text{latch}}$（触发器建立/保持时间 + 时钟偏斜）占比急剧上升；</li>
-<li><strong>前递网络膨胀</strong>：多级执行与访存阶段之间需要全连接旁路多路复用器，连线电容与组合延迟反而拖慢主频；</li>
-<li><strong>功耗墙限制</strong>：动态功耗 $P_{\text{dyn}} \propto C V^2 f$，单纯提高主频 $f$ 导致功耗失控（Pentium 4 Prescott 31 级流水线即为历史反面教材）；</li>
-<li><strong>分支误预测冲刷惩罚随深度线性放大</strong>。</li>
+<li><strong>锁存开销不可无限压缩</strong>：当 $t_{\text{stage}}$ 切得极细时，触发器建立/保持时间与时钟偏斜 $t_{\text{latch}}$ 成为周期的主导项，频率增益趋零；</li>
+<li><strong>前递网络复杂度激增</strong>：随着 Execute/Mem 级数增加，全连接旁路多路复用器与长连线电容膨胀，反过来拉长时钟周期；</li>
+<li><strong>动态功耗墙</strong>：$P_{\text{dyn}} = \alpha C V^2 f$，强行用超深流水线拉高频（例如 31 级的 Intel Pentium 4 Prescott）会导致功耗与热密度失控；</li>
+<li><strong>分支误预测冲刷惩罚线性放大</strong>：流水线越深，猜错一次分支浪费的周期数越惨重。</li>
 </ol>
-<h3 id="22-三大数据依赖与流水线冒险形式化定义">2.2 三大数据依赖与流水线冒险形式化定义</h3>
-<p>设程序顺序中指令 $I_1$ 先于指令 $I_2$ 执行，令 $R(I)$ 和 $W(I)$ 分别表示指令 $I$ 读取和写入的架构寄存器集合。指令间存在三类数据依赖：</p>
+<h3 id="22-三类数据依赖数据冒险与前递机制">2.2 三类数据依赖、数据冒险与前递机制</h3>
+<p>设在程序顺序中指令 $I_1$ 先于 $I_2$ 执行，用 $R(I)$ 和 $W(I)$ 分别表示指令 $I$ 读取和写入的架构寄存器集合。指令间存在三类数据依赖，深刻区分<strong>真依赖</strong>与<strong>虚假依赖</strong>是理解后续乱序执行的钥匙：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">依赖类型</th>
-<th style="text-align:left">集合条件</th>
-<th style="text-align:left">性质</th>
-<th style="text-align:left">贯穿案例 <code>poly()</code> 中的实例</th>
-<th style="text-align:left">消除机制</th>
+<th style="text-align:left">形式化条件</th>
+<th style="text-align:left">物理本质</th>
+<th style="text-align:left">在 <code>poly()</code> 中的具体实例</th>
+<th style="text-align:left">硬件/软件化解手段</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>RAW（写后读 / 真依赖）</strong></td>
+<td style="text-align:left"><strong>RAW（写后读）</strong></td>
 <td style="text-align:left">$W(I_1) \cap R(I_2) \neq \varnothing$</td>
-<td style="text-align:left"><strong>真依赖（Flow Dependence）</strong>，不可消除</td>
-<td style="text-align:left"><code>ldr r5, [r3], #4</code> $\to$ <code>cmp r1, r3</code>（经 <code>r3</code>）；<code>mla</code> $\to$ 下轮 <code>mla</code>（经 <code>r0</code>）</td>
-<td style="text-align:left">仅能通过<strong>前递（Forwarding）</strong>缩短等待，或重构算法缩短关键路径</td>
+<td style="text-align:left"><strong>真依赖</strong>（Flow Dependence），代表真实数据流，无法靠重命名消除</td>
+<td style="text-align:left"><code>ldr</code> 写 <code>r3</code> $\to$ <code>cmp</code> 读 <code>r3</code>；<code>ldr</code> 写 <code>r5</code> $\to$ <code>mla</code> 读 <code>r5</code>；<code>mla</code> 写 <code>r0</code> $\to$ 下轮 <code>mla</code> 读 <code>r0</code></td>
+<td style="text-align:left"><strong>前递</strong>（Forwarding）缩短等待；若形成跨迭代环，只能通过算法改写（如多路累加器）破环</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>WAR（读后写 / 反依赖）</strong></td>
+<td style="text-align:left"><strong>WAR（读后写）</strong></td>
 <td style="text-align:left">$R(I_1) \cap W(I_2) \neq \varnothing$</td>
-<td style="text-align:left"><strong>虚假依赖（Name Dependence）</strong></td>
-<td style="text-align:left">同轮 <code>mla r0, r4, r5, r0</code>（读 <code>r4</code>）先于 <code>mul r4, r2, r4</code>（写 <code>r4</code>）；跨轮 <code>mla_0</code> 读 <code>r5</code> 先于 <code>ldr_1</code> 写 <code>r5</code></td>
-<td style="text-align:left"><strong>硬件寄存器重命名（RAT + PRF）</strong>彻底消除</td>
+<td style="text-align:left"><strong>虚假依赖</strong>（Name Dependence），仅因架构寄存器名复用引起</td>
+<td style="text-align:left">同轮 <code>mla</code> 读 <code>r4</code> 先于 <code>mul</code> 写 <code>r4</code>；跨轮 <code>mla_0</code> 读 <code>r5</code> 先于 <code>ldr_1</code> 写 <code>r5</code></td>
+<td style="text-align:left"><strong>硬件寄存器重命名</strong>（RAT + PRF）彻底消除</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>WAW（写后写 / 输出依赖）</strong></td>
+<td style="text-align:left"><strong>WAW（写后写）</strong></td>
 <td style="text-align:left">$W(I_1) \cap W(I_2) \neq \varnothing$</td>
-<td style="text-align:left"><strong>虚假依赖（Name Dependence）</strong></td>
-<td style="text-align:left"><code>mul_0</code> 写 <code>r4</code> 与 <code>mul_1</code> 写 <code>r4</code>；<code>ldr_0</code> 写 <code>r5/r3</code> 与 <code>ldr_1</code> 写 <code>r5/r3</code></td>
-<td style="text-align:left"><strong>硬件寄存器重命名（RAT + PRF）</strong> + <strong>ROB 顺序提交</strong>彻底消除</td>
+<td style="text-align:left"><strong>虚假依赖</strong>（Name Dependence），两条指令先后写入同名寄存器</td>
+<td style="text-align:left"><code>mul_0</code> 与 <code>mul_1</code> 同写 <code>r4</code>；<code>ldr_0</code> 与 <code>ldr_1</code> 同写 <code>r5, r3</code></td>
+<td style="text-align:left"><strong>硬件寄存器重命名</strong> + <strong>ROB 顺序提交</strong>彻底消除</td>
 </tr>
 </tbody>
 </table></div>
-<p>此外还有两类非数据依赖冒险：</p>
+<p>在简单顺序流水线中，面对 <code>ldr r5, [r3], #4</code> 后紧跟 <code>cmp r1, r3</code> 的 RAW 冒险：</p>
 <ul>
-<li><strong>控制冒险（Control Hazard）</strong>：分支指令结果未知导致后续取指路径不确定；</li>
-<li><strong>结构冒险（Structural Hazard）</strong>：操作数已就绪，但所需功能单元（如乘法器、访存端口）被占用。</li>
+<li><strong>朴素停顿（Stalling）</strong>：检测到冲突后向流水线注入气泡（Bubble / NOP），迫使 <code>cmp</code> 等待 <code>ldr</code> 完成 Commit 写回寄存器后再继续（Slides 48–53），导致并发度从 4 条骤降为 3 条。注意，对于除法或 L3 Cache Miss 等长延迟指令，停顿依然无法彻底避免。</li>
+<li><strong>数据前递（Forwarding / Bypassing）</strong>：仔细观察数据产生时刻——<code>r3 + 4</code> 在 <code>ldr</code> 的 <strong>Execute 阶段末</strong>就已经算出来了，完全没必要苦等 Commit！通过专用旁路导线将 Execute 输出直接送入下一拍 <code>cmp</code> 的 Execute 输入端（Slide 54），即可零气泡消除该停顿。</li>
 </ul>
-<h3 id="23-分支预测失误的-cpi-惩罚公式定量推导">2.3 分支预测失误的 CPI 惩罚公式定量推导</h3>
-<p>在深度为 $D_{\text{pipe}}$（更精确地说，从 Fetch 到分支解析确认的分支惩罚周期数 $D_{\text{pipe}}$）的流水线中，每当发生一次分支误预测（Branch Misprediction），所有处于前端与执行流水线中的错误路径投机指令都必须被<strong>冲刷（Flush）</strong>，重新从正确目标 PC 填充流水线，白白损失 $D_{\text{pipe}}$ 个周期的发射机会。</p>
-<p>设：</p>
+<p>除了数据冒险，处理器还面临<strong>控制冒险</strong>（分支目标未决）与<strong>结构冒险</strong>（功能单元或发射端口被占满）。</p>
+<h3 id="23-控制冒险与分支误预测-cpi-惩罚公式推导">2.3 控制冒险与分支误预测 CPI 惩罚公式推导</h3>
+<p>在 <code>poly()</code> 中，静态内存布局里 <code>bne .L3</code> 后面紧跟着 <code>pop {r4, r5}</code> 和 <code>bx lr</code>。如果前端机械地顺序预取下一地址（Fall-through），等到 <code>bne</code> 在 Execute 阶段发现循环尚未结束、需要跳转回 <code>.L3</code> 时，流水线里已经涌入了错误的 <code>pop</code> 与 <code>bx</code>（Slides 58–61），处理器只能触发<strong>流水线冲刷</strong>（Pipeline Flush），丢弃全部错误指令并重新从 <code>.L3</code> 取指。</p>
+<p>现代 CPU 绝不坐等分支解析，而是采用<strong>分支投机</strong>（Speculation）：在 <strong>Fetch 阶段</strong>——甚至在指令尚未译码、CPU 根本不知道它是不是分支之前——就通过分支目标缓冲器（BTB）与动态分支预测器（如 TAGE）猜测跳转方向与目标地址，准确率通常超过 $95\%$（Slide 63）。</p>
+<p>然而一旦预测失败，仍需付出高昂的冲刷代价。设：</p>
 <ul>
-<li>$\text{CPI}_{\text{ideal}}$：无分支误预测时的理想每指令周期数（对于 $W$-wide 理想超标量，$\text{CPI}_{\text{ideal}} = \frac{1}{W}$）；</li>
-<li>$f_{\text{br}}$：动态指令流中分支指令的占比（通用整数程序通常为 $15\%\text{–}20\%$，即每 5–7 条指令出现 1 条分支；在 <code>poly()</code> 循环体 5 条指令中含 1 条 <code>bne</code>，故 $f_{\text{br}} = 1/5 = 0.20$）；</li>
+<li>$\text{CPI}_{\text{ideal}} = \frac{1}{W}$：$W$-wide 理想超标量在无分支失误时的每指令周期数；</li>
+<li>$f_{\text{br}}$：动态指令流中分支指令占比（通用整数程序约 $15\%\text{--}20\%$；<code>poly()</code> 循环 5 条指令含 1 条 <code>bne</code>，故 $f_{\text{br}} = 0.20$）；</li>
 <li>$p_{\text{miss}} = 1 - \text{Accuracy}$：分支误预测率；</li>
-<li>$D_{\text{pipe}}$：分支误预测冲刷惩罚周期数（Branch Misprediction Penalty）。</li>
+<li>$D_{\text{pipe}}$：分支误预测冲刷惩罚周期数（从取指到分支解析重定向的流水深度）。</li>
 </ul>
-<p>则平均每条指令因分支冲刷额外分摊的停顿周期数为 $f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}$，由此得到经典的<strong>分支误预测 CPI 惩罚方程</strong>：</p>
-<p>\[\text{CPI} = \text{CPI}_{\text{ideal}} + f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}\]</p>
-<p>对应到 $W$-wide 超标量处理器的有效每周期指令数（Effective IPC）为：</p>
-<p>\[\text{IPC}_{\text{eff}} = \frac{1}{\text{CPI}} = \frac{1}{\dfrac{1}{W} + f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}}\]</p>
-<p>下表以 $f_{\text{br}} = 0.20$（类似 <code>poly()</code> 循环密度）为例，定量对比不同流水线深度与发射宽度下的性能坍塌：</p>
+<p>平均每条指令因分支冲刷分摊的额外停顿周期为 $f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}$，由此得到核心定量方程：</p>
+<p>\[\text{CPI} = \text{CPI}_{\text{ideal}} + f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}, \qquad \text{IPC}_{\text{eff}} = \frac{1}{\dfrac{1}{W} + f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}}\]</p>
+<p>固定 $f_{\text{br}} = 0.20$，定量对比不同机器宽度与流水深度在误预测率恶化时的性能坍塌：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -199,12 +263,12 @@
 <th style="text-align:center">$D_{\text{pipe}}$</th>
 <th style="text-align:center">$p_{\text{miss}} = 1\%$（99% 预测率）</th>
 <th style="text-align:center">$p_{\text{miss}} = 5\%$（95% 预测率）</th>
-<th style="text-align:center">$p_{\text{miss}} = 20\%$（随机分支）</th>
+<th style="text-align:center">$p_{\text{miss}} = 20\%$（随机数据分支）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>1-wide, 4 级浅流水线</strong></td>
+<td style="text-align:left"><strong>1-wide, 4 级浅流水</strong></td>
 <td style="text-align:center">$1.00$</td>
 <td style="text-align:center">$3$</td>
 <td style="text-align:center">$\text{CPI}=1.006$（IPC $0.99$）</td>
@@ -216,110 +280,110 @@
 <td style="text-align:center">$0.25$</td>
 <td style="text-align:center">$15$</td>
 <td style="text-align:center">$\text{CPI}=0.280$（IPC $3.57$）</td>
-<td style="text-align:center">$\text{CPI}=0.400$（IPC $2.50$，降 37.5%）</td>
-<td style="text-align:center">$\text{CPI}=0.850$（IPC $1.18$，降 70.6%）</td>
+<td style="text-align:center">$\text{CPI}=0.400$（IPC $2.50$，跌 $37.5\%$）</td>
+<td style="text-align:center">$\text{CPI}=0.850$（IPC $1.18$，跌 $70.6\%$）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>4-wide, 30 级超深流水线</strong></td>
+<td style="text-align:left"><strong>4-wide, 30 级超深流水</strong></td>
 <td style="text-align:center">$0.25$</td>
 <td style="text-align:center">$30$</td>
 <td style="text-align:center">$\text{CPI}=0.310$（IPC $3.23$）</td>
-<td style="text-align:center">$\text{CPI}=0.550$（IPC $1.82$，降 54.5%）</td>
-<td style="text-align:center">$\text{CPI}=1.450$（IPC $0.69$，降 82.8%）</td>
+<td style="text-align:center">$\text{CPI}=0.550$（IPC $1.82$，跌 $54.5\%$）</td>
+<td style="text-align:center">$\text{CPI}=1.450$（IPC $0.69$，跌 $82.8\%$）</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>工程洞察</strong>：注意表格中一个反直觉的致命效应——<strong>机器越宽（$\text{CPI}_{\text{ideal}} = 1/W$ 越小），对分支误预测越敏感！</strong> 在 4-wide、15 级流水线上，即便预测准确率高达 $95\%$（$p_{\text{miss}} = 5\%$），实际 IPC 也会从 $4.0$ 暴跌至 $2.50$；而一旦遇到基于随机数据的不可预测分支（如未排序数组上的 <code>if (a[i] &lt; threshold)</code>，Slide 93），IPC 会直接腰斩甚至跌至 $1$ 附近。此时<strong>无分支编程（Branchless / Conditional Move <code>cmov</code>）</strong>或<strong>先排序再遍历</strong>往往能带来数倍加速。</p>
+<div class="callout"><p><strong>工程警示（Pitfall）：越宽越深的处理器，越害怕不可预测分支！</strong><br/>
+上表揭示了一个反直觉的阿姆达尔放大效应：由于 $\text{CPI}_{\text{ideal}} = 1/W$ 被压得极小，哪怕预测准确率高达 $95\%$，4-wide 15 级乱序核的有效 IPC 也会暴跌近四成。正如 Slide 93 特别警告的 <strong>Big Caveat</strong>：一旦热循环包含基于随机数据的条件判断（例如未排序数组上的 <code>if (a[i] &lt; threshold)</code>），前端将持续遭遇取指冲刷停顿，再庞大的乱序执行引擎也无米下锅。此时必须改用<strong>无分支编程</strong>（Branchless / 条件传送指令 <code>cmov</code> / 位掩码）或先排序再处理。</p>
+</div>
+<p>顺便指出 Slide 65 的现实背景：<strong>简单顺序流水线</strong>对静态指令编排极其敏感，需要编译器针对特定型号做精细调度甚至手写汇编；但今天除了极低功耗嵌入式微控制器外，几乎所有现代 CPU（包括手机移动端大核）都已采用<strong>乱序执行微架构</strong>。</p>
 <hr>
-<h2 id="三超标量乱序执行ooo微架构全景与逐周期追踪">三、超标量乱序执行（OoO）微架构全景与逐周期追踪</h2>
-<h3 id="31-现代超标量-ooo-处理器微架构框图ascii">3.1 现代超标量 OoO 处理器微架构框图（ASCII）</h3>
-<p>现代高性能 CPU 将“顺序前端 — 乱序执行引擎 — 顺序提交”封装在完整的硬件数据通路中，其核心组件协作关系如下：</p>
-<pre><code class="hljs language-text"> ======================== IN-ORDER FRONT-END (W-wide) ========================
- +---------------------+    +--------------------+    +----------------------+
- |  Fetch &amp; Speculate  |---&gt;|  Decode (W-wide)   |---&gt;|  Rename (W-wide)     |
- |  PC + I-Cache       |    |  ISA -&gt; micro-ops  |    |  Frontend RAT +      |
- |  BTB + TAGE Pred.   |    |  (src/dst arch reg)|    |  Free Physical List  |
- +---------------------+    +--------------------+    +----------+-----------+
-           ^                                                     |
-           | Redirect PC &amp; Rollback RAT on Mispredict            | Renamed uops
-           |                                                     | (WAR/WAW eliminated!)
-           |            +----------------------------------------+------------------+
-           |            |                                        |                  |
-           |            v                                        v                  v
-           |   +--------------------+                 +--------------------+  +------------+
-           |   | Issue Queue (IQ) / |                 |  Reorder Buffer    |  | Load/Store |
-           |   | Reservation Stat.  |                 |  (ROB, Ring FIFO)  |  | Queue(LSQ) |
-           |   | [src1_tag, rdy1,   |                 |  Head -&gt; ... Tail  |  | Mem Disamb.|
-           |   |  src2_tag, rdy2,   |                 |  Tracks prog order |  | &amp; St-&gt;Ld   |
-           |   |  dst_preg, rob_id] |                 |  &amp; exception flags |  | Forwarding |
-           |   +---------+----------+                 +---------+----------+  +------+-----+
-           |             |  Wakeup (CAM) &amp; Select               ^                    |
-           |   ==========|=== OUT-OF-ORDER ENGINE (M-wide) =====|====================|====
-           |             v                                      | Complete           |
-           |   +--------------------+    +-------------------+  | (mark ROB ready)   |
-           |   | Physical Register  |---&gt;| Functional Units  |--+                    |
-           |   | File (PRF, &gt;&gt;Arch) |    | ALU | Mult | AGU  |&lt;----------------------+
-           |   +---------^----------+    +---------+---------+
-           |             |                         |
-           |             +--- Bypass / CDB --------+ (Broadcast dst_preg tag &amp; result
-           |                  (Wakes IQ entries)      directly to dependent Execute inputs)
-           |
-           |   ================= IN-ORDER BACK-END (W-wide) =========================
-           |                                          | ROB Head Ready &amp; No Exception
-           |                                          v
-           |                             +--------------------------+
-           +-----------------------------|  Retire / Commit         |
-             Flush younger ROB entries   |  1. Update Arch RAT      |
-             on Branch Mispredict / Trap |  2. Free old overwritten |
-                                         |     physical register    |
-                                         |  3. Release Store to L1D |
-                                         +--------------------------+
-</code></pre>
-<h3 id="32-三大核心机制如何协同工作">3.2 三大核心机制如何协同工作？</h3>
+<h2 id="三数据流引擎与超标量乱序执行ooo微架构深度剖析">三、数据流引擎与超标量乱序执行（OoO）微架构深度剖析</h2>
+<h3 id="31-从程序顺序到理想数据流为什么-poly-的极限是-3-周期迭代">3.1 从程序顺序到理想数据流：为什么 <code>poly()</code> 的极限是 3 周期/迭代？</h3>
+<p>顺序流水线的最大枷锁在于：它强迫无关指令排队等待前面尚未就绪的指令。如果彻底抛开静态程序顺序与寄存器名复用，只保留<strong>真数据依赖</strong>（RAW），程序就化作一张有向无环<strong>数据流图</strong>（Dataflow Graph，Slides 67–69）。</p>
+<p>采用课件 Slide 70 设定的理想机器参数（无限执行单元、完美调度与分支预测），各指令执行延迟为：</p>
+<ul>
+<li><code>ldr</code> = <strong>2 周期</strong>，<code>mul</code> = <strong>2 周期</strong></li>
+<li><code>cmp</code> = <strong>1 周期</strong>，<code>bne</code> = <strong>1 周期</strong></li>
+<li><code>mla</code> = <strong>3 周期</strong></li>
+</ul>
+<p>观察下方 Slide 78 的 16 周期理想数据流展开图，可以发现 4 个极其清晰的结构特征：</p>
 <ol>
-<li><strong>寄存器重命名（Register Renaming: Frontend RAT + PRF）</strong>：
-<ul>
-<li>架构寄存器数量极少（如 ARM 仅 16 个通用寄存器），循环迭代反复写入同一个 <code>r0, r3, r4, r5</code>，制造了密集的 WAR 和 WAW 冲突。</li>
-<li>硬件内部配备容量大得多的<strong>物理寄存器堆（PRF，现代核心通常达 180–500+ 个）</strong>和一张<strong>前端寄存器别名表（Frontend RAT）</strong>。</li>
-<li>每条指令在 Rename 阶段执行两步原子操作：① 用当前 RAT 把<strong>源架构寄存器</strong>查表替换为<strong>物理寄存器编号</strong>（精确锁定 RAW 生产者）；② 为每个<strong>目的架构寄存器</strong>从空闲列表（Free List）分配一个<strong>全新物理寄存器</strong>，并立即更新 RAT，同时把被覆盖的“旧物理寄存器号”记录在 ROB 项中（供提交时安全回收）。</li>
-<li>结果：所有写入目标互不重叠，<strong>WAR 与 WAW 虚假依赖在进入发射队列之前即被彻底消灭</strong>！</li>
-</ul>
-</li>
-<li><strong>Tomasulo 动态调度（保留站 / 发射队列 IQ + 公共数据总线 CDB）</strong>：
-<ul>
-<li>重命名后的指令进入保留站 / 发射队列（Issue Queue），不再关心静态程序次序，只监听两个源物理寄存器标签的 <strong>Ready 位</strong>。</li>
-<li>每当某功能单元即将完成计算，其目的物理寄存器标签通过唤醒总线（经典论文中称为 <strong>Common Data Bus, CDB</strong>）向 IQ 内所有等待条目广播（CAM 内容寻址比对）。</li>
-<li>一旦某条指令的全部源操作数均变为 Ready，选择逻辑（Select Tree）在对应功能单元空闲时立即将其发射执行——这就是<strong>硬件数据流引擎</strong>。</li>
-</ul>
-</li>
-<li><strong>重排序缓冲区（Reorder Buffer, ROB）与精确异常（Precise Exceptions）</strong>：
-<ul>
-<li>指令在 Rename/Dispatch 时严格按程序顺序在环形队列 <strong>ROB 尾部</strong>申请槽位；执行完毕后仅将对应 ROB 项标记为 <code>Completed</code>（并记录是否触发除零、缺页或分支误预测），<strong>并不立即修改对外可见的架构状态或向数据缓存写回 Store</strong>。</li>
-<li>只有当指令推进到 <strong>ROB 头部</strong>且无异常时，才能按严格程序顺序 <strong>Retire / Commit</strong>：更新架构级 RAT（Arch RAT）、回收该架构寄存器此前绑定的旧物理寄存器，并允许 Store 写入内存层级。</li>
-<li><strong>精确异常与投机回滚</strong>：若某条乱序指令（例如晚于未完成 <code>mla</code> 的 <code>ldr</code>）触发缺页异常，它只是在自己的 ROB 项中置位异常标记，绝不立即触发陷阱；只有当它到达 ROB 头部（意味着此前全部老指令均已正常提交）时，处理器才清空其后所有更年轻的 ROB 项、用 Arch RAT 瞬间覆写回 Frontend RAT，并将控制权移交操作系统。若更老的分支发生误预测，该缺页指令甚至会在到达 ROB 头部前被直接冲刷，永远不会误报异常！</li>
-</ul>
-</li>
+<li><strong>第 1 列（<code>ldr</code> 链）与第 4 列（<code>mul</code> 链）同步起步</strong>：第 0 轮红色 <code>mul</code> 只依赖初始值 <code>r4 = 1</code> 与常量 <code>r2 = x</code>，与 <code>ldr</code> 毫无 RAW 依赖，因此在第 1–2 周期就能与 <code>ldr</code> 同时起跑！随后跨迭代的 <code>ldr</code>（经 <code>r3</code>）和 <code>mul</code>（经 <code>r4</code>）各自以 <strong>2 周期/迭代</strong> 的节奏紧贴前冲。</li>
+<li><strong>中间列（<code>cmp</code> 与 <code>bne</code>）紧随 <code>ldr</code></strong>：每轮 <code>ldr</code> 完成后的下一周期立即执行 <code>cmp</code>（1 周期），再下一周期执行 <code>bne</code>（1 周期），完全不阻塞计算主干。</li>
+<li><strong>关键路径列（<code>mla</code> 链）成为唯一减速带</strong>：第 0 轮红色 <code>mla</code> 在第 3 周期拿到红色 <code>ldr</code> 的 <code>r5</code> 后启动，占据第 3–5 周期；第 1 轮橙色 <code>mla</code> 尽管在第 4 周期末就备齐了橙色 <code>ldr</code>（C3–C4）和红色 <code>mul</code>（C1–C2），却必须苦等红色 <code>mla</code> 在第 5 周期末交出更新后的累加值 <code>r0</code>，于是只能在第 6–8 周期运行；第 2 轮黄色 <code>mla</code> 在第 9–11 周期运行……</li>
+<li><strong>跨迭代拉开时间差</strong>：由于 <code>ldr</code> 和 <code>mul</code> 每轮只需 2 周期而 <code>mla</code> 需要 3 周期，<code>ldr</code> 与 <code>mul</code> 迭代波前会不断甩开 <code>mla</code>——这也意味着真实硬件需要足够大的缓冲窗口来暂存提前算出的系数与幂次！</li>
 </ol>
-<h3 id="33-逐周期-tomasulo-rob-寄存器重命名执行追踪表">3.3 逐周期 Tomasulo + ROB + 寄存器重命名执行追踪表</h3>
-<p>下面我们直接追踪课件贯穿案例 ARM <code>poly()</code> 循环的<strong>连续两轮迭代（$j=0$ 与 $j=1$，共 10 条动态指令）</strong>在 Slide 100 / Slide 103 超标量 OoO 机器上的完整逐周期生命周期。</p>
-<p><strong>硬件参数（与 Slides 70, 100, 103 严格一致）</strong>：</p>
-<ul>
-<li>前端 Fetch/Decode/Rename：<strong>2-wide 顺序</strong>；后端 Commit：<strong>2-wide 顺序</strong>；执行引擎：<strong>3-wide 乱序通用执行单元</strong>（无结构冒险，完美前递与分支预测）；</li>
-<li>执行延迟：<code>ldr = 2</code> 周期，<code>cmp = 1</code> 周期，<code>mla = 3</code> 周期，<code>mul = 2</code> 周期，<code>bne = 1</code> 周期（假设 <code>ldr r5, [r3], #4</code> 同步产生加载值与自增地址，分别写入两个目的物理寄存器）。</li>
-</ul>
-<p><strong>初始 RAT 状态（进入循环前）</strong>：<code>r0-&gt;p0</code>, <code>r1-&gt;p1</code>, <code>r2-&gt;p2</code>, <code>r3-&gt;p3</code>, <code>r4-&gt;p4</code>, <code>r5-&gt;p5</code>, <code>NZCV-&gt;pf0</code>。</p>
+<figure class="book-figure"><img src="../../assets/images/02_ilp_s78.png" alt="Slide 78：多项式求值循环的理想数据流执行时序图（第 1–16 周期）——不同颜色代表连续迭代，ldr（2 周期）与 mul（2 周期）各自以 2 周期节奏并行前推，唯一串行瓶颈是每轮 3 周期的 mla 累加依赖链" loading="lazy" /><figcaption>Slide 78：多项式求值循环的理想数据流执行时序图（第 1–16 周期）——不同颜色代表连续迭代，ldr（2 周期）与 mul（2 周期）各自以 2 周期节奏并行前推，唯一串行瓶颈是每轮 3 周期的 mla 累加依赖链</figcaption></figure>
+<p>由此得出 Slide 79 的核心结论：理想数据流下 <code>poly()</code> 的稳态速度为 <strong>3 周期/迭代</strong>，每周期执行指令数 $\text{IPC} = 5 / 3 \approx \mathbf{1.67}$（相比完美 1-wide 顺序流水线的 $\text{IPC} = 1.0$ 提升 $67\%$）。瓶颈是跨迭代的 <code>mla -&gt; mla</code> 真依赖链——这类程序被称为<strong>延迟受限</strong>（Latency-Bound）。</p>
+<h3 id="32-现代超标量乱序ooo处理器微架构全景">3.2 现代超标量乱序（OoO）处理器微架构全景</h3>
+<p>为了在真实硅片上既实现接近数据流的乱序并发，又对外守住 ISA 顺序语义契约，现代 CPU 采用了经典的<strong>顺序前端 — 乱序执行核心 — 顺序提交后端</strong>三明治架构（Slides 81–83, 92）：</p>
+<pre><code class="hljs language-text">  ======================= IN-ORDER FRONT-END (W-wide) ========================
+  +----------------------+    +--------------------+    +--------------------+
+  |  Fetch &amp; Speculate   |---&gt;|  Decode (W-wide)   |---&gt;|  Rename (W-wide)   |
+  |  PC + I-Cache        |    |  ISA -&gt; micro-ops  |    |  Frontend RAT +    |
+  |  BTB + Branch Pred.  |    |  (arch src / dst)  |    |  Free List (PRF)   |
+  +----------------------+    +--------------------+    +---------+----------+
+             ^                                                    |
+             | Redirect PC &amp; Restore RAT on Mispredict / Trap     | Renamed uops
+             |                                                    | (WAR / WAW 彻底消除)
+             |            +---------------------------------------+-----------------+
+             |            |                                       |                 |
+             |            v                                       v                 v
+             |   +-------------------+                 +-------------------+  +-----------+
+             |   | Issue Queue (IQ)  |                 | Reorder Buffer    |  | Load/Store|
+             |   | / Reserv. Station |                 | (ROB, Ring FIFO)  |  | Queue LSQ |
+             |   | [src1_tag, rdy1,  |                 | Head -&gt; ... Tail  |  | Mem Order |
+             |   |  src2_tag, rdy2,  |                 | Program Order &amp;   |  | St -&gt; Ld  |
+             |   |  dst_preg, rob_id]|                 | Exception / Br    |  | Forward   |
+             |   +--------+----------+                 +---------+---------+  +-----+-----+
+             |            |  Wakeup (CAM) &amp; Select               ^                  |
+             |  ==========|=== OUT-OF-ORDER ENGINE (M-wide) =====|==================|====
+             |            v                                      | Complete         |
+             |   +-------------------+    +-------------------+  | (mark ROB ready) |
+             |   | Physical Register |---&gt;| Functional Units  |--+                  |
+             |   | File (PRF, &gt;&gt;Arch)|    | ALU | Mult | AGU  |&lt;--------------------+
+             |   +--------^----------+    +---------+---------+
+             |            |                         |
+             |            +--- Bypass / CDB --------+ (广播 dst_preg 标签唤醒 IQ，
+             |                 (唤醒等待中的指令)        并将结果直接前递给 Execute 输入)
+             |
+             |  ================== IN-ORDER BACK-END (W-wide) =======================
+             |                                         | ROB Head Completed &amp; No Exception
+             |                                         v
+             |                            +--------------------------+
+             +----------------------------|  Retire / Commit         |
+               Flush younger ROB entries  |  1. 更新 Arch RAT        |
+               on Branch Mispredict/Trap  |  2. 回收旧物理寄存器      |
+                                          |  3. 释放 Store 写入 L1D  |
+                                          +--------------------------+
+</code></pre>
+<p>这套数据通路依赖四大核心硬件机制严丝合缝地协同运转：</p>
+<ol>
+<li><strong>寄存器重命名（Register Renaming：Frontend RAT + PRF）</strong>：
+ARM 仅提供 16 个通用架构寄存器，循环迭代反复覆写 <code>r0, r3, r4, r5</code>，制造出密密麻麻的 WAR 与 WAW 虚假依赖。现代处理器内部配备容量庞大得多的<strong>物理寄存器堆</strong>（PRF，通常 180–500+ 个）与<strong>前端寄存器别名表</strong>（Frontend RAT）。在 Rename 阶段，每条指令原子执行两步：① 查当前 Frontend RAT，把所有<strong>源架构寄存器</strong>替换为对应的<strong>物理寄存器标签</strong>（精准锁定真正的 RAW 生产者）；② 为每个<strong>目的架构寄存器</strong>从 Free List 分配一个<strong>全新物理寄存器</strong>，立刻更新 Frontend RAT，并把被覆写的<strong>旧物理寄存器号</strong>记入 ROB 条目中。自此，所有在途指令的写入目标绝不撞车，<strong>WAR 与 WAW 虚假依赖被一次性消灭</strong>。</li>
+<li><strong>Tomasulo 动态调度（发射队列 IQ + 公共数据总线 CDB）</strong>：
+重命名后的微操作进入<strong>发射队列 / 保留站</strong>（Issue Queue / Reservation Station），不再受静态顺序束缚，只盯住两个源操作数标签的 Ready 位。每当功能单元即将算完，目的物理寄存器标签通过广播总线（经典 Tomasulo 算法中的 <strong>Common Data Bus, CDB</strong>）向 IQ 所有条目发起内容寻址比对（Wakeup CAM）；一旦某条目源操作数全部就绪，仲裁树（Select Tree）在对应功能单元空闲时立即发射执行。</li>
+<li><strong>重排序缓冲区（ROB）与精确异常（Precise Exceptions）</strong>：
+指令在派发时严格按程序顺序进入环形队列 <strong>ROB 尾部</strong>；乱序执行完毕后仅置位 <code>Completed</code>（及可能触发的异常/分支误预测标记），绝不立即改变架构可见状态或向缓存提交 Store。只有当指令推进到 <strong>ROB 头部</strong>且无异常时，才按严格程序顺序 <strong>Commit / Retire</strong>：更新架构级 <strong>Arch RAT</strong>、将 ROB 中记录的旧物理寄存器归还 Free List，并允许 Store 落盘至数据缓存。如果某条乱序指令（如提前执行的 <code>ldr</code>）触发缺页异常，它只在 ROB 内做标记；直到它到达 ROB 头部时，硬件才清空其后全部年轻指令、用完全干净的 Arch RAT 瞬间覆写回 Frontend RAT 并陷入操作系统——若它前面的分支其实预测错了，这条缺页指令甚至会在到达 ROB 头部前被直接冲刷，绝不会产生幽灵异常！</li>
+<li><strong>访存队列（LSQ）与内存歧义消解</strong>：
+寄存器依赖可在 Rename 阶段通过编号静态识别，但内存地址直到 Execute 阶段算完才揭晓。<strong>Load/Store Queue</strong>（LSQ）负责维护在途访存的程序序：新 Load 必须与更老的在途 Store 进行地址比对，若地址重叠则通过 <strong>Store-to-Load Forwarding</strong> 直接取数，防止绕过未提交写操作读到陈旧数据。</li>
+</ol>
+<h3 id="33-为什么-1-wide-ooo-毫无加速2-wide-超标量-ooo-逐周期追踪">3.3 为什么 1-wide OoO 毫无加速？2-wide 超标量 OoO 逐周期追踪</h3>
+<p>课件 Slides 84–91 故意设置了一个极具启发性的思维陷阱：如果我们给单发射（1-wide）处理器加上乱序指令缓冲，执行 <code>poly()</code> 会变快吗？答案是<strong>完全不会</strong>！因为前端每拍最多取 1 条、执行级每拍最多做 1 条、提交级每拍最多退 1 条，机器被宽度死死钉在 $\text{IPC} \le 1$ 上（Throughput-Limited）。<strong>乱序执行必须与超标量（Superscalar，宽度 $W > 1$）结合，才能突破 $\text{IPC} = 1$ 的天花板！</strong></p>
+<p>下面我们逐拍还原 Slide 100 与 Slide 103 展示的 <strong>2-wide 前端 / 3-wide 通用乱序执行 / 2-wide 提交</strong>机器运行 <code>poly()</code> 连续两轮迭代（$j=0$ 红色、$j=1$ 橙色，共 10 条动态指令）的完整生命周期，并显式标出底层 RAT 重命名过程（初始映射：<code>r0-&gt;p0, r1-&gt;p1, r2-&gt;p2, r3-&gt;p3, r4-&gt;p4, r5-&gt;p5, NZCV-&gt;pf0</code>）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:center">ROB#</th>
 <th style="text-align:center">迭代</th>
 <th style="text-align:left">原始 ARM 指令</th>
-<th style="text-align:left">重命名后微操作（RAT 映射）</th>
+<th style="text-align:left">重命名后微操作（RAT 更新）</th>
 <th style="text-align:left">破除的虚假依赖 / 保留的真依赖</th>
-<th style="text-align:center">F&amp;D / Rename</th>
-<th style="text-align:center">Execute 周期</th>
-<th style="text-align:center">完成 / CDB 广播</th>
-<th style="text-align:center">In-Order Commit</th>
+<th style="text-align:center">F&amp;D (2-wide)</th>
+<th style="text-align:center">Execute (3 通道)</th>
+<th style="text-align:center">完成 / 广播</th>
+<th style="text-align:center">Commit (2-wide)</th>
 </tr>
 </thead>
 <tbody>
@@ -329,8 +393,8 @@
 <td style="text-align:left"><code>ldr r5, [r3], #4</code></td>
 <td style="text-align:left"><code>p6 &lt;- Mem[p3]; p7 &lt;- p3+4</code> (<code>r5-&gt;p6, r3-&gt;p7</code>)</td>
 <td style="text-align:left">读初始 <code>p3</code></td>
-<td style="text-align:center">C1</td>
-<td style="text-align:center"><strong>C2–C3</strong></td>
+<td style="text-align:center"><strong>C1</strong></td>
+<td style="text-align:center">通道 1: <strong>C2–C3</strong></td>
 <td style="text-align:center">C3 末</td>
 <td style="text-align:center"><strong>C4</strong></td>
 </tr>
@@ -340,8 +404,8 @@
 <td style="text-align:left"><code>cmp r1, r3</code></td>
 <td style="text-align:left"><code>pf1 &lt;- cmp(p1, p7)</code> (<code>NZCV-&gt;pf1</code>)</td>
 <td style="text-align:left">RAW: 等 #0 的 <code>p7</code></td>
-<td style="text-align:center">C1</td>
-<td style="text-align:center"><strong>C4</strong></td>
+<td style="text-align:center"><strong>C1</strong></td>
+<td style="text-align:center">通道 1: <strong>C4</strong></td>
 <td style="text-align:center">C4 末</td>
 <td style="text-align:center"><strong>C5</strong></td>
 </tr>
@@ -351,8 +415,8 @@
 <td style="text-align:left"><code>mla r0, r4, r5, r0</code></td>
 <td style="text-align:left"><code>p8 &lt;- p4 * p6 + p0</code> (<code>r0-&gt;p8</code>)</td>
 <td style="text-align:left">RAW: 等 #0 的 <code>p6</code>（读旧 <code>p4, p0</code>）</td>
-<td style="text-align:center">C2</td>
-<td style="text-align:center"><strong>C4–C6</strong></td>
+<td style="text-align:center"><strong>C2</strong></td>
+<td style="text-align:center">通道 2: <strong>C4–C6</strong></td>
 <td style="text-align:center">C6 末</td>
 <td style="text-align:center"><strong>C7</strong></td>
 </tr>
@@ -361,9 +425,9 @@
 <td style="text-align:center">$j=0$</td>
 <td style="text-align:left"><code>mul r4, r2, r4</code></td>
 <td style="text-align:left"><code>p9 &lt;- p2 * p4</code> (<code>r4-&gt;p9</code>)</td>
-<td style="text-align:left"><strong>破除与 #2 在 <code>r4</code> 上的 WAR！</strong> 无需等 #2，提前乱序执行</td>
-<td style="text-align:center">C2</td>
-<td style="text-align:center"><strong>C3–C4</strong>（乱序！）</td>
+<td style="text-align:left"><strong>破除与 #2 在 <code>r4</code> 的 WAR</strong>，抢先乱序发射</td>
+<td style="text-align:center"><strong>C2</strong></td>
+<td style="text-align:center">通道 3: <strong>C3–C4</strong></td>
 <td style="text-align:center">C4 末</td>
 <td style="text-align:center"><strong>C7</strong>（在 ROB 等 #2）</td>
 </tr>
@@ -373,19 +437,19 @@
 <td style="text-align:left"><code>bne .L3</code></td>
 <td style="text-align:left"><code>branch(pf1)</code>（投机预测 Taken）</td>
 <td style="text-align:left">RAW: 等 #1 的 <code>pf1</code></td>
-<td style="text-align:center">C3</td>
-<td style="text-align:center"><strong>C5</strong></td>
+<td style="text-align:center"><strong>C3</strong></td>
+<td style="text-align:center">通道 1: <strong>C5</strong></td>
 <td style="text-align:center">C5 末</td>
-<td style="text-align:center"><strong>C8</strong>（等 #2,#3）</td>
+<td style="text-align:center"><strong>C8</strong>（等 #2, #3）</td>
 </tr>
 <tr>
 <td style="text-align:center"><strong>#5</strong></td>
 <td style="text-align:center">$j=1$</td>
 <td style="text-align:left"><code>ldr r5, [r3], #4</code></td>
 <td style="text-align:left"><code>p10 &lt;- Mem[p7]; p11 &lt;- p7+4</code> (<code>r5-&gt;p10, r3-&gt;p11</code>)</td>
-<td style="text-align:left">RAW: 等 #0 的 <code>p7</code>；<strong>破除与 #2 在 <code>r5</code> 的 WAR 及与 #0 在 <code>r5/r3</code> 的 WAW</strong></td>
-<td style="text-align:center">C3</td>
-<td style="text-align:center"><strong>C5–C6</strong>（C4 执行槽满）</td>
+<td style="text-align:left">RAW: 等 #0 的 <code>p7</code>；<strong>破除与 #2 的 WAR 及与 #0 的 WAW</strong></td>
+<td style="text-align:center"><strong>C3</strong></td>
+<td style="text-align:center">通道 3: <strong>C5–C6</strong></td>
 <td style="text-align:center">C6 末</td>
 <td style="text-align:center"><strong>C8</strong></td>
 </tr>
@@ -394,9 +458,9 @@
 <td style="text-align:center">$j=1$</td>
 <td style="text-align:left"><code>cmp r1, r3</code></td>
 <td style="text-align:left"><code>pf2 &lt;- cmp(p1, p11)</code> (<code>NZCV-&gt;pf2</code>)</td>
-<td style="text-align:left">RAW: 等 #5 的 <code>p11</code>；<strong>破除与 #4/#1 在 <code>NZCV</code> 的 WAR/WAW</strong></td>
-<td style="text-align:center">C4</td>
-<td style="text-align:center"><strong>C7</strong></td>
+<td style="text-align:left">RAW: 等 #5 的 <code>p11</code>；<strong>破除 <code>NZCV</code> 的 WAR/WAW</strong></td>
+<td style="text-align:center"><strong>C4</strong></td>
+<td style="text-align:center">通道 3: <strong>C7</strong></td>
 <td style="text-align:center">C7 末</td>
 <td style="text-align:center"><strong>C9</strong></td>
 </tr>
@@ -405,9 +469,9 @@
 <td style="text-align:center">$j=1$</td>
 <td style="text-align:left"><code>mla r0, r4, r5, r0</code></td>
 <td style="text-align:left"><code>p12 &lt;- p9 * p10 + p8</code> (<code>r0-&gt;p12</code>)</td>
-<td style="text-align:left">RAW: 等 #3(<code>p9</code>), #5(<code>p10</code>), <strong>#2(<code>p8</code>关键路径)</strong></td>
-<td style="text-align:center">C4</td>
-<td style="text-align:center"><strong>C7–C9</strong></td>
+<td style="text-align:left">RAW: 等 #3(<code>p9</code>), #5(<code>p10</code>), <strong>#2(<code>p8</code> 关键路径)</strong></td>
+<td style="text-align:center"><strong>C4</strong></td>
+<td style="text-align:center">通道 2: <strong>C7–C9</strong></td>
 <td style="text-align:center">C9 末</td>
 <td style="text-align:center"><strong>C10</strong></td>
 </tr>
@@ -416,9 +480,9 @@
 <td style="text-align:center">$j=1$</td>
 <td style="text-align:left"><code>mul r4, r2, r4</code></td>
 <td style="text-align:left"><code>p13 &lt;- p2 * p9</code> (<code>r4-&gt;p13</code>)</td>
-<td style="text-align:left">RAW: 等 #3(<code>p9</code>)；<strong>破除与 #7 在 <code>r4</code> 的 WAR 及与 #3 的 WAW</strong></td>
-<td style="text-align:center">C5</td>
-<td style="text-align:center"><strong>C6–C7</strong>（乱序！）</td>
+<td style="text-align:left">RAW: 等 #3(<code>p9</code>)；<strong>破除与 #7 的 WAR 及与 #3 的 WAW</strong></td>
+<td style="text-align:center"><strong>C5</strong></td>
+<td style="text-align:center">通道 1: <strong>C6–C7</strong></td>
 <td style="text-align:center">C7 末</td>
 <td style="text-align:center"><strong>C10</strong>（在 ROB 等 #7）</td>
 </tr>
@@ -428,188 +492,220 @@
 <td style="text-align:left"><code>bne .L3</code></td>
 <td style="text-align:left"><code>branch(pf2)</code>（投机预测 Taken）</td>
 <td style="text-align:left">RAW: 等 #6 的 <code>pf2</code></td>
-<td style="text-align:center">C5</td>
-<td style="text-align:center"><strong>C8</strong></td>
+<td style="text-align:center"><strong>C5</strong></td>
+<td style="text-align:center">通道 3: <strong>C8</strong></td>
 <td style="text-align:center">C8 末</td>
 <td style="text-align:center"><strong>C11</strong></td>
 </tr>
 </tbody>
 </table></div>
-<p>仔细观察这张追踪表中的<strong>三个教科书级微架构现象</strong>（与下方 Slide 100 和 Slide 103 的图像逐拍吻合）：</p>
+<p>对照下面两张原版课件时序图，仔细体味追踪表中肉眼可见的<strong>四个教科书级微架构细节</strong>：</p>
 <ol>
-<li><strong>乱序发射打破 WAR</strong>：<code>ROB#3</code>（<code>mul_0</code>）在第 3 周期便启动执行并写入新物理寄存器 <code>p9</code>，此时更老的 <code>ROB#2</code>（<code>mla_0</code>）甚至还没开始读取 <code>r4</code>（它在第 4 周期才开始读旧物理寄存器 <code>p4</code>）！没有寄存器重命名，这是绝对非法的。</li>
-<li><strong>跨迭代并行打破 WAW</strong>：<code>ROB#5</code>（<code>ldr_1</code>）在第 5–6 周期写入 <code>p10/p11</code>（对应 <code>r5/r3</code>），<code>ROB#8</code>（<code>mul_1</code>）在第 6–7 周期写入 <code>p13</code>（对应 <code>r4</code>），而此时第 0 轮的 <code>ROB#2</code>、<code>ROB#3</code> 尚未提交！物理寄存器堆同时保存着不同迭代中同一架构寄存器的多个历史版本。</li>
-<li><strong>ROB 强制顺序提交与吞吐恢复</strong>：<code>ROB#3</code>（C4 末完成）和 <code>ROB#4</code>（C5 末完成）虽然早已算完，却在 C5–C6 周期静静停留在 ROB 中等待更老的 <code>ROB#2</code>（<code>mla_0</code>，C6 末完成）。一旦 <code>ROB#2</code> 完成，2-wide 提交端口在 C7 周期一口气退休 <code>(#2, #3)</code>，C8 周期退休 <code>(#4, #5)</code>，随后第 1 轮 <code>bne_1</code>（#9）在 C11 退休——相邻两轮提交间隔恰好 $11 - 8 = \mathbf{3}$ <strong>周期/迭代</strong>！</li>
+<li><strong>乱序发射打破 WAR</strong>：<code>ROB#3</code>（红色 <code>mul</code>）在第 2 周期译码后，第 3 周期立即在通道 3 启动并写入全新物理寄存器 <code>p9</code>——此时更老的 <code>ROB#2</code>（红色 <code>mla</code>）要到第 4 周期才开始读取旧物理寄存器 <code>p4</code>！</li>
+<li><strong>物理版本共存打破 WAW</strong>：<code>ROB#5</code>（橙色 <code>ldr</code>）在第 5–6 周期抢先写入 <code>p10/p11</code>，<code>ROB#8</code>（橙色 <code>mul</code>）在第 6–7 周期抢先写入 <code>p13</code>，而此时第 0 轮的 <code>mla</code> 与 <code>mul</code> 甚至还没提交！PRF 内部同时存活着 <code>r4</code> 与 <code>r5</code> 的多个时间快照。</li>
+<li><strong>第 6 周期的空提交拍（ROB 头阻塞）</strong>：请注意 <code>02_ilp_s103.png</code> 最底部 Commit 行的第 6 列是<strong>空白的</strong>！尽管 <code>ROB#3</code>（<code>mul_0</code>）早在 C4 末算完、<code>ROB#4</code>（<code>bne_0</code>）在 C5 末算完，它们却全被堵在 ROB 中等待更老的头指令 <code>ROB#2</code>（<code>mla_0</code>，C6 末才完成）。</li>
+<li><strong>2-wide 批量退休与稳态追平理想数据流</strong>：一旦 <code>mla_0</code> 在 C6 末完成，2-wide 提交级立刻在 C7 一口气退休 <code>(#2, #3)</code>，C8 退休 <code>(#4, #5)</code>，C9 退休 <code>#6</code>，C10 退休 <code>(#7, #8)</code>，C11 退休 <code>(#9, ldr_2)</code>。观察红箭头标注的每次迭代终点 <code>bne</code> 提交时刻：<strong>C8 $\to$ C11 $\to$ C14</strong>，相邻间隔恰好 <strong>3 周期/迭代</strong>，完美追平了 Slide 78 无限资源理想数据流机的理论速度！</li>
 </ol>
-<figure class="book-figure"><img src="../../assets/images/02_ilp_s100.png" alt="Slide 100：超标量乱序执行多项式求值两轮迭代（红/黄）的流水线与真数据依赖（RAW）映射图——前端 2-wide 顺序取指译码，后端在 3 条执行通道上依据 r3/r4/r5/r0 依赖边动态乱序发射执行" loading="lazy" /><figcaption>Slide 100：超标量乱序执行多项式求值两轮迭代（红/黄）的流水线与真数据依赖（RAW）映射图——前端 2-wide 顺序取指译码，后端在 3 条执行通道上依据 r3/r4/r5/r0 依赖边动态乱序发射执行</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/02_ilp_s103.png" alt="Slide 103：超标量乱序执行多项式求值的稳态执行全貌——2-wide 顺序前端与 2-wide 顺序提交将乱序执行引擎封装其中，稳态吞吐达到每 3 周期完成 1 次循环迭代（IPC = 5/3），追平 mla 延迟下界" loading="lazy" /><figcaption>Slide 103：超标量乱序执行多项式求值的稳态执行全貌——2-wide 顺序前端与 2-wide 顺序提交将乱序执行引擎封装其中，稳态吞吐达到每 3 周期完成 1 次循环迭代（IPC = 5/3），追平 mla 延迟下界</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/02_ilp_s100.png" alt="Slide 100：超标量乱序执行多项式求值两轮迭代（红/橙）的流水线与真数据依赖（RAW）映射图——2-wide 顺序前端取指译码后，3 条执行通道严格按右侧红/橙 RAW 依赖边动态乱序执行" loading="lazy" /><figcaption>Slide 100：超标量乱序执行多项式求值两轮迭代（红/橙）的流水线与真数据依赖（RAW）映射图——2-wide 顺序前端取指译码后，3 条执行通道严格按右侧红/橙 RAW 依赖边动态乱序执行</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/02_ilp_s103.png" alt="Slide 103：超标量乱序执行多项式求值的稳态全貌——前端与提交严格按程序顺序（从左到右），中间乱序执行，第 6 周期 Commit 空拍等待 mla 完成后通过 2-wide 退休追平节奏，稳态达到每 3 周期完成 1 次迭代（IPC = 5/3）" loading="lazy" /><figcaption>Slide 103：超标量乱序执行多项式求值的稳态全貌——前端与提交严格按程序顺序（从左到右），中间乱序执行，第 6 周期 Commit 空拍等待 mla 完成后通过 2-wide 退休追平节奏，稳态达到每 3 周期完成 1 次迭代（IPC = 5/3）</figcaption></figure>
 <hr>
-<h2 id="四现代-ooo-性能双界心智模型延迟下界-vs-吞吐下界">四、现代 OoO 性能双界心智模型：延迟下界 vs. 吞吐下界</h2>
-<p>Slide 107 给出了每位高性能计算工程师都必须刻在脑中的核心分析工具：<strong>在现代超标量乱序 CPU 上，一个紧凑循环（在缓存命中、分支可预测前提下）的每轮迭代周期数 $T_{\text{iter}}$，可以极高精度地由两个理论下界的最大值近似</strong>：</p>
+<h2 id="四现代-ooo-性能双界心智模型软件破局与-ilp-扩展墙">四、现代 OoO 性能双界心智模型、软件破局与 ILP 扩展墙</h2>
+<h3 id="41-性能双界模型延迟下界-vs-吞吐下界">4.1 性能双界模型：延迟下界 vs. 吞吐下界</h3>
+<p>Slide 107 揭示了乱序执行带给软件工程师的最大红利：<strong>性能可移植性</strong>大幅增强，且紧凑循环的稳态性能分析反而变得异常简洁！在缓存命中、分支可预测的前提下，现代超标量乱序核上每轮迭代耗时 $T_{\text{iter}}$ 可以高精度地由两个理论下界的最大值刻画：</p>
+<div class="formula-card"><div class="box-label">现代 OoO 处理器双界性能模型</div>
 <p>\[T_{\text{iter}} \ge \max\!\Big(\underbrace{T_{\text{latency}}}_{\text{延迟下界}},\;\; \underbrace{T_{\text{throughput}}}_{\text{吞吐下界}}\Big)\]</p>
-<h3 id="41-延迟下界latency-bound数据流图中的循环携带关键路径">4.1 延迟下界（Latency Bound）：数据流图中的循环携带关键路径</h3>
-<p>若循环体内存在跨迭代的真数据依赖环（Loop-Carried RAW Cycle）$C$，环上各操作的总延迟为 $\sum_{op \in C} L(op)$，该环跨越的迭代距离为 $D(C)$（通常为 $1$ 轮），则延迟下界为所有环中比值的最大者：</p>
-<p>\[T_{\text{latency}} = \max_{C \in \text{RAW Cycles}} \frac{\sum_{op \in C} L(op)}{D(C)}\]</p>
-<p>在 <code>poly()</code> 循环的理想数据流图（Slide 78）中，恰好存在 <strong>3 条跨迭代依赖环</strong>：</p>
-<ol>
-<li>指针自增环（<code>r3</code>）：<code>ldr</code> $\to$ 下轮 <code>ldr</code>，延迟 $2 / 1 = 2$ 周期/迭代；</li>
-<li>幂次递推环（<code>r4</code>）：<code>mul</code> $\to$ 下轮 <code>mul</code>，延迟 $2 / 1 = 2$ 周期/迭代；</li>
-<li>累加求值环（<code>r0</code>）：<code>mla</code> $\to$ 下轮 <code>mla</code>，延迟 $3 / 1 = \mathbf{3}$ <strong>周期/迭代</strong>。</li>
-</ol>
-<p>三者取最大值得 $T_{\text{latency}} = 3\text{ cycles/iter}$，对应最高理论 $\text{IPC} = 5 / 3 \approx 1.67$。</p>
-<figure class="book-figure"><img src="../../assets/images/02_ilp_s78.png" alt="Slide 78：多项式求值循环的理想数据流执行时序图（第 1–16 周期）——在无限执行单元与完美调度下，跨迭代的 ldr（2 周期）、mul（2 周期）、cmp（1 周期）、bne（1 周期）并行展开，唯一串行瓶颈为每次迭代 3 周期的 mla 累加依赖链" loading="lazy" /><figcaption>Slide 78：多项式求值循环的理想数据流执行时序图（第 1–16 周期）——在无限执行单元与完美调度下，跨迭代的 ldr（2 周期）、mul（2 周期）、cmp（1 周期）、bne（1 周期）并行展开，唯一串行瓶颈为每次迭代 3 周期的 mla 累加依赖链</figcaption></figure>
-<h3 id="42-吞吐下界throughput-bound专用执行端口的结构冒险">4.2 吞吐下界（Throughput Bound）：专用执行端口的结构冒险</h3>
-<p>真实 CPU 的执行端口是专用化的（整数 ALU、乘法/FMA 单元、Load/Store 端口各自独立）。设每轮迭代需要类型 $u$ 的指令数为 $N_u$，处理器对类型 $u$ 的有效发射吞吐率为 $R_u$（单位：条/周期；若端口为非流水化且单次占用 $C_u$ 周期，则其消耗周期为 $\sum C_u$），则：</p>
-<p>\[T_{\text{throughput}} = \max_{u \in \text{Ports}} \frac{N_u}{R_u}\]</p>
-<p>对比本讲的两个配置（Slide 103 vs. Slide 105）：</p>
 <ul>
-<li><strong>Slide 103（3 个通用执行端口，无结构冒险）</strong>：每轮总计 5 条指令、总执行占槽 $2 + 1 + 3 + 2 + 1 = 9$ 端口·周期，3 端口均摊 $T_{\text{throughput}} = 9 / 3 = 3$ 周期/迭代，与 $T_{\text{latency}} = 3$ 恰好打平，实测 <strong>3 周期/迭代</strong>。</li>
-<li><strong>Slide 105（1 Mem + 1 Int + 1 非流水化 Mult 端口）</strong>：
+<li><strong>延迟下界</strong>（Latency Bound，Slide 80）：遍历数据流图中所有跨迭代真数据依赖环（Loop-Carried RAW Cycle）$C$，设环上指令总延迟为 $\sum_{op \in C} L(op)$，跨越迭代距离为 $D(C)$，则：
+\[T_{\text{latency}} = \max_{C \in \text{RAW Cycles}} \frac{\sum_{op \in C} L(op)}{D(C)}\]</li>
+<li><strong>吞吐下界</strong>（Throughput Bound，Slide 106）：遍历处理器每类专用执行端口 $u$，设每轮迭代消耗该类端口的操作数为 $N_u$、端口有效发射率为 $R_u$（条/周期；若端口非流水化且单次占槽 $C_u$ 周期，则总占用为 $\sum C_u$），则：
+\[T_{\text{throughput}} = \max_{u \in \text{Ports}} \frac{N_u}{R_u}\]</li>
+</ul>
+</div>
+<p>用本讲的两个真实配置（Slide 103 vs. Slide 105）做一次立竿见影的对比：</p>
 <ul>
-<li>Mem 端口：$1 \times \text{ldr}(2\text{ cyc}) = 2$ 周期/迭代；</li>
-<li>Int 端口：$1 \times \text{cmp}(1\text{ cyc}) + 1 \times \text{bne}(1\text{ cyc}) = 2$ 周期/迭代；</li>
-<li>Mult 端口：$1 \times \text{mla}(3\text{ cyc}) + 1 \times \text{mul}(2\text{ cyc}) = \mathbf{5}$ <strong>周期/迭代</strong>！</li>
-<li>于是 $T_{\text{iter}} \ge \max(3, 5) = 5$ 周期/迭代，程序由 Latency-Bound 剧烈退化为 <strong>Throughput-Bound（结构冒险主导）</strong>！</li>
+<li><strong>配置 A（Slide 103：3 个通用执行端口，无结构冒险）</strong>：
+<ul>
+<li>延迟下界：3 条跨迭代环分别为 <code>ldr</code>（$2/1 = 2$）、<code>mul</code>（$2/1 = 2$）、<code>mla</code>（$3/1 = 3$）$\implies T_{\text{latency}} = 3\text{ cyc/iter}$；</li>
+<li>吞吐下界：每轮 5 条指令总占槽 $2 + 1 + 3 + 2 + 1 = 9$ 端口·周期，3 端口均摊 $T_{\text{throughput}} = 9 / 3 = 3\text{ cyc/iter}$；</li>
+<li>结果：$\max(3, 3) = \mathbf{3\text{ 周期/迭代}}$。</li>
+</ul>
+</li>
+<li><strong>配置 B（Slide 105：专用化端口——1 Mem + 1 Int + 1 非流水化 Mult）</strong>：
+真实 CPU 的执行单元按功能特化（浮点、整数、访存、乘法各自独立）。当操作数已就绪却因对应端口被占而无法发射时，即爆发<strong>结构冒险</strong>（Structural Hazard，Slide 104）：
+<ul>
+<li>Mem 端口：$1 \times \text{ldr}(2) = 2\text{ cyc/iter}$；</li>
+<li>Int 端口：$1 \times \text{cmp}(1) + 1 \times \text{bne}(1) = 2\text{ cyc/iter}$；</li>
+<li>Mult 端口（非流水化）：$1 \times \text{mla}(3) + 1 \times \text{mul}(2) = \mathbf{5\text{ cyc/iter}}$！</li>
+<li>结果：$T_{\text{iter}} \ge \max(3, 5) = \mathbf{5\text{ 周期/迭代}}$，程序从 Latency-Bound 骤然退化为 <strong>Throughput-Bound</strong>，性能直降 $40\%$！</li>
 </ul>
 </li>
 </ul>
-<div class="callout"><p><strong>工程调优直觉：先判断 Bound，再动刀！</strong></p>
-<ul>
-<li>若程序是 <strong>Latency-Bound</strong>（如 Slide 78 / 103 卡在 <code>mla</code> 的 3 周期 <code>r0</code> 累加链）：增加更多执行端口或编译器重排指令毫无用处！必须通过<strong>循环展开 + 多路独立累加器（Multiple Accumulators）</strong>打破单条 RAW 依赖环，把环长分散到多条并行链上。</li>
-<li>若程序是 <strong>Throughput-Bound</strong>（如 Slide 105 卡在单个乘法端口）：多路累加器不会减少乘法总数，反而要靠<strong>减少冗余指令（强度削减）、利用 SIMD 向量化（一次处理 4/8/16 个元素）或改写算法（如 Horner 法则减少乘法次数）</strong>来降低瓶颈端口的总操作数。</li>
-</ul>
-</div>
-<hr>
-<h2 id="五ilp-扩展墙为何宽发射乱序核6text8-wide撞上-ow2-面积与功耗墙">五、ILP 扩展墙：为何宽发射乱序核（$>6\text{–}8$ Wide）撞上 $O(W^2)$ 面积与功耗墙？</h2>
-<p>既然 2-wide / 4-wide OoO 如此强大，为什么不直接造一个 16-wide 或 32-wide 的超级单核？Slide 109–112 揭示了硬件微架构中无情的<strong>二次方（乃至三次方）复杂度墙</strong>。</p>
-<p>设处理器发射宽度为 $W$，为填满宽度为 $W$、深度为 $D$ 的流水线，在途指令窗口（发射队列 IQ / ROB 容量）$N_{\text{win}}$ 至少需与 $W \cdot D$ 同阶增长。逐一审视 OoO 核心内部每个关键硬件模块随 $W$ 的扩展复杂度：</p>
+<h3 id="42-工程调优常见误区pitfalls与破局矩阵">4.2 工程调优常见误区（Pitfalls）与破局矩阵</h3>
+<p>许多工程师优化循环时盲目依赖“感觉”，反而越改越慢。对照双界模型，四类高频误区一清二楚：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">微架构核心模块</th>
-<th style="text-align:left">硬件操作本质</th>
-<th style="text-align:center">面积 / 比较器 / 连线复杂度</th>
-<th style="text-align:left">延迟与功耗瓶颈机制</th>
+<th style="text-align:left">常见工程误区（Pitfall）</th>
+<th style="text-align:left">为什么失效？</th>
+<th style="text-align:left">正确的第一性原理破局策略</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>同周期依赖检查与重命名（Rename Logic）</strong></td>
-<td style="text-align:left">对同拍进入的 $W$ 条指令的源/目的寄存器两两比对，解决组内 RAW 覆盖并更新 RAT</td>
-<td style="text-align:center"><strong>$O(W^2)$</strong></td>
-<td style="text-align:left">每条指令需与同拍更老指令比较（约 $2\binom{W}{2}$ 个比较器），且 RAT 读写端口数 $\propto W$，多端口 SRAM 单元面积按端口数平方 $\propto W^2$ 膨胀</td>
+<td style="text-align:left"><strong>在 Latency-Bound 循环里靠编译器重排指令</strong></td>
+<td style="text-align:left">乱序硬件自己就能跨迭代重排非关键路径；单条跨迭代 RAW 环长（如 <code>mla</code> 3 周期）纹丝未动</td>
+<td style="text-align:left">使用<strong>循环展开 + 多路独立累加器</strong>（Multiple Accumulators），把一条串行环拆成 $k$ 条独立链，将延迟下界降至 $L/k$</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>发射队列唤醒逻辑（Wakeup CAM）</strong></td>
-<td style="text-align:left">每周期向 $N_{\text{IQ}}$ 个等待条目广播 $W$ 个完成标签，每个条目有 2 个源操作数需比对</td>
-<td style="text-align:center"><strong>$O(N_{\text{IQ}} \cdot W) \sim O(W^2 \text{–} W^3)$</strong></td>
-<td style="text-align:left">内容寻址存储器（CAM）每周期全阵列放电比较，驱动长广播总线的 RC 延迟与动态能耗急剧恶化，是 OoO 核心头号“热点（Hotspot）”</td>
+<td style="text-align:left"><strong>在 Throughput-Bound 循环里狂加多路累加器</strong></td>
+<td style="text-align:left">多路累加器不减少瓶颈端口的总操作数（例如 Slide 105 的每轮 <code>mla + mul</code> 总数未变），还可能耗尽寄存器导致栈溢出（Spill）</td>
+<td style="text-align:left"><strong>减少瓶颈端口指令数</strong>：改用更省运算的算法（如 Horner 法则砍掉 <code>mul</code>）、强度削减，或升级为 <strong>SIMD 向量指令</strong>（见 <a href="../03_basicarch/">Lecture 03</a>）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>物理寄存器堆（PRF）</strong></td>
-<td style="text-align:left">同时向 $W$ 条发射指令提供 $2W$ 个读操作数，并接收 $W$ 个写回结果</td>
-<td style="text-align:center"><strong>$O(N_{\text{PRF}} \cdot W^2)$</strong></td>
-<td style="text-align:left">多端口 SRAM 单元的字线/位线面积与端口总数平方成正比（$(3W)^2 = 9W^2$），单次访问延迟迅速超过单个时钟周期</td>
+<td style="text-align:left"><strong>迷信 OoO 能掩盖一切控制流开销</strong></td>
+<td style="text-align:left">乱序引擎只能执行前端取进来的指令；随机数据分支导致频繁 Flush，前端饥饿（Fetch-Bound）</td>
+<td style="text-align:left">用 <code>cmov</code> / 位运算改写为<strong>无分支代码</strong>，或在批量处理前对数据按键值排序/分桶</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>前递 / 旁路交叉开关（Bypass Network）</strong></td>
-<td style="text-align:left">将 $W$ 个执行单元的输出结果全互连送往 $W$ 个执行单元的 $2W$ 个输入端</td>
-<td style="text-align:center"><strong>$O(W^2)$</strong></td>
-<td style="text-align:left">需 $2W$ 个 $W$-to-$1$ 宽位（64-bit）多路复用器与长跨距金属布线，线延迟直接决定核内最高主频上限</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>访存歧义消解（LSQ Store-to-Load Forwarding）</strong></td>
-<td style="text-align:left">每条 Load 需与更老的在途 Store 地址进行全相联比对，确保不违反内存序</td>
-<td style="text-align:center"><strong>$O(N_{\text{SQ}} \cdot W_{\text{mem}})$</strong></td>
-<td style="text-align:left">全相联地址比较器与字节级前递掩码电路能耗极高，严重限制单核每周期访存并发度</td>
+<td style="text-align:left"><strong>以为 1-wide OoO 或超大缓存就能解决一切</strong></td>
+<td style="text-align:left">1-wide OoO 仍受限于 $\text{IPC} \le 1$；宽超标量若遇到长延迟 Cache Miss 填满 ROB，窗口一样会停转（ROB Full Stall）</td>
+<td style="text-align:left">兼顾内存局部性与软硬件预取（详见 <a href="../08_progperf2/">Lecture 08</a>），用 Roofline 统筹计算与访存边界</td>
 </tr>
 </tbody>
 </table></div>
-<p>与此同时，<strong>程序侧的收益却呈边际递减</strong>：</p>
+<h3 id="43-ilp-扩展墙为什么宽发射乱序核w-6text--8必然走向多核">4.3 ILP 扩展墙：为什么宽发射乱序核（$W > 6\text{--}8$）必然走向多核？</h3>
+<p>既然 2-wide / 4-wide 超标量 OoO 如此神奇，为什么芯片架构师不直接造一颗 16-wide 或 32-wide 的超级单核，让所有串行程序躺赢？Slides 108–112 给出了硬核的电路复杂度账单。</p>
+<p>设超标量发射宽度为 $W$，流水深度为 $D$。要喂饱宽而深的流水线（例如 Slide 111 举的例子：4-wide $\times$ 20 级 = 80 条在途指令；现代高性能 OoO 核心更是动辄缓冲数百条在途微操作），指令窗口容量 $N_{\text{win}}$（发射队列 IQ / ROB）至少要随 $W \cdot D$ 同步扩张。审视核心内部五个核心硬件模块随 $W$ 的面积、连线与功耗增长率：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">微架构核心模块</th>
+<th style="text-align:left">硬件电路工作本质</th>
+<th style="text-align:center">复杂度阶数</th>
+<th style="text-align:left">物理与时序瓶颈</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>同拍依赖检查与重命名</strong>（Rename Logic）</td>
+<td style="text-align:left">对同周期进入的 $W$ 条指令的源/目的寄存器两两比对，处理组内 RAW 覆盖并并发更新 RAT</td>
+<td style="text-align:center"><strong>$O(W^2)$</strong></td>
+<td style="text-align:left">需要约 $2\binom{W}{2}$ 组比较器，且 RAT 多端口 SRAM 单元面积随端口数平方 $\propto W^2$ 暴涨</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>发射队列唤醒逻辑</strong>（Wakeup CAM）</td>
+<td style="text-align:left">每拍向 $N_{\text{IQ}}$ 个等待条目广播 $W$ 个完成物理寄存器标签，每条目比对 2 个源标签</td>
+<td style="text-align:center"><strong>$O(N_{\text{IQ}} \cdot W) \sim O(W^2\text{--}W^3)$</strong></td>
+<td style="text-align:left">内容寻址存储器（CAM）每拍全阵列放电比对，是 OoO 核心头号功耗热点与温度峰值区</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>物理寄存器堆</strong>（PRF）</td>
+<td style="text-align:left">每拍支撑 $2W$ 个并发读端口与 $W$ 个并发写端口</td>
+<td style="text-align:center"><strong>$O(N_{\text{PRF}} \cdot W^2)$</strong></td>
+<td style="text-align:left">多端口 SRAM 字线/位线面积按总端口数平方 $(3W)^2 = 9W^2$ 膨胀，单次读取很快突破单周期时序</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>旁路前递交叉开关</strong>（Bypass Network）</td>
+<td style="text-align:left">将 $W$ 个执行单元输出全互连送回 $2W$ 个执行单元输入端</td>
+<td style="text-align:center"><strong>$O(W^2)$</strong></td>
+<td style="text-align:left">需要 $2W$ 个 64-bit 宽 $W$-to-1 多路复用器与长跨距金属布线，RC 线延迟直接压低主频上限</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>访存歧义消解队列</strong>（LSQ）</td>
+<td style="text-align:left">每条 Load 与所有更老在途 Store 进行全相联地址比对并按字节掩码前递</td>
+<td style="text-align:center"><strong>$O(N_{\text{SQ}} \cdot W_{\text{mem}})$</strong></td>
+<td style="text-align:left">全相联地址比较阵列能耗极高，死死限制单核每周期并发 Load/Store 数量</td>
+</tr>
+</tbody>
+</table></div>
+<p>更致命的是，<strong>硬件代价按平方乃至立方爆炸，程序侧的可挖掘 ILP 却迅速枯竭</strong>：</p>
 <ul>
-<li>通用整数程序的基本块（Basic Block）平均仅 4–7 条指令，这意味着想要凑齐 16 条独立指令，前端必须连续跨越 3–4 个条件分支进行深度投机；只要其中任意一个分支预测失败（设单次准确率 $95\%$，连续 4 个全对的概率仅 $0.95^4 \approx 81.5\%$），庞大窗口中后续几十上百条指令的功劳与电量便瞬间付诸东流！</li>
-<li>正如 Slide 111 所总结的经验规律（亦印证了经典 Wall 1991 ILP 上限研究）：<strong>即便假设完美调度，超过 6–8 宽度的超标量发射对绝大多数串行程序几乎不再产生显著加速，而硬件面积与功耗却按 $O(W^2)$ 爆炸式上升</strong>。</li>
+<li>通用整数程序的平均基本块（Basic Block）仅 4–7 条指令。想在单拍凑齐 16 条独立指令，前端必须一口气连续跨过 3–4 个条件分支进行投机。即使单次分支预测准确率高达 $95\%$，连续 4 个分支全部猜对的概率也跌落至 $0.95^4 \approx \mathbf{81.5\%}$——窗口里近两成的庞大投机计算与电能全部白烧！</li>
+<li>Slide 111 给出经验定论：<strong>即便假设拥有完美硬件调度器，超过 6–8 宽度的超标量发射对绝大多数串行程序几乎不再带来实质加速</strong>。</li>
 </ul>
-<p>这就是计算机体系结构历史上最著名的转折点（Slide 112）：<strong>用 4 倍面积造 1 个更宽的单核，性能也许只提升 $1.4\times$（Pollack 法则：$\text{Perf} \propto \sqrt{\text{Area}}$）；而用同样面积复制 4 个稍简化的独立核心，理论峰值吞吐直接翻 $4\times$！</strong> 硬件能效逼迫全行业转向多核与众核（GPU），并把挖掘并行性的接力棒交给了并行算法与系统软件开发者。</p>
+<p>这正是推动计算机体系结构进入并行时代的分水岭（Slide 112）：正如 <a href="../01_whyparallelism/">Lecture 01</a> 推导的 <strong>Pollack 法则</strong>（$\text{Perf} \propto \sqrt{\text{Area}}$），花 $4\times$ 面积把单核拉宽，性能或许只涨 $1.4\times$ 甚至更少；而把同样面积复制为 4 颗精简独立核心（或数百个轻量 SIMD/GPU 通道），硬件面积效率与每瓦特峰值吞吐直接成倍跃升。产业界曾因为“并行软件太难写”而竭力推迟多核的到来，但物理与复杂度双重铁壁终究不可逾越——这也是下一讲 <a href="../03_basicarch/">Lecture 03：现代多核、SIMD 与硬件多线程</a> 以及 <a href="../05_cuda_programming/">Lecture 05：GPU 架构与 CUDA 编程</a> 登场的根本原因。</p>
 <hr>
-<h2 id="六深度推导与自测实战">六、深度推导与自测实战</h2>
-<details class="problem-details"><summary>练习 1：分支预测失误与深流水线的定量反噬（含完整推导）</summary><div class="details-body"><p><strong>题目</strong>：考虑两款同为 <strong>4-wide 超标量</strong>（$\text{CPI}_{\text{ideal}} = 0.25$）的乱序处理器：</p>
+<h2 id="五实践演练导引与工程自测思考题">五、实践演练导引与工程自测思考题</h2>
+<p>在翻开答案之前，建议拿出纸笔，沿着“<strong>画 RAW 数据流环 $\to$ 算 $T_{\text{latency}}$ 与 $T_{\text{throughput}}$ $\to$ 检查分支与重命名约束</strong>”的三步工作流亲手推演以下四道核心工程题。</p>
+<details class="problem-details">
+<summary>思考题 1：超深流水线的高主频红利何时被分支误预测反噬？（定量推导）</summary>
+<div class="details-body"><p><strong>题目</strong>：比较两款同为 <strong>4-wide 超标量</strong>（$\text{CPI}_{\text{ideal}} = 0.25$）的乱序 CPU：</p>
 <ul>
-<li><strong>架构 A</strong>：14 级流水线（分支误预测惩罚 $D_A = 14$ 周期），主频 $f_A = 3.0\text{ GHz}$；</li>
-<li><strong>架构 B</strong>：28 级超深流水线（分支误预测惩罚 $D_B = 28$ 周期），因每级逻辑更浅，主频提升至 $f_B = 4.2\text{ GHz}$。</li>
+<li><strong>处理器 A</strong>：14 级流水线（误预测惩罚 $D_A = 14$ 周期），主频 $f_A = 3.0\text{ GHz}$；</li>
+<li><strong>处理器 B</strong>：28 级超深流水线（误预测惩罚 $D_B = 28$ 周期），凭借更浅的级间组合逻辑将主频拉高至 $f_B = 4.2\text{ GHz}$。</li>
 </ul>
-<p>某程序分支指令占比 $f_{\text{br}} = 0.20$，忽略缓存缺失与其他停顿，仅考虑分支误预测惩罚 $\text{CPI} = \text{CPI}_{\text{ideal}} + f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}$。</p>
+<p>某程序分支指令占比 $f_{\text{br}} = 0.20$，忽略缓存缺失，仅计入分支冲刷惩罚 $\text{CPI} = \text{CPI}_{\text{ideal}} + f_{\text{br}} \cdot p_{\text{miss}} \cdot D_{\text{pipe}}$。</p>
 <ol>
-<li>当分支预测准确率为 $98\%$（$p_{\text{miss}} = 0.02$）时，分别计算 A 与 B 的有效 IPC 与实际指令吞吐率（GIPS = $\text{IPC} \times f$），哪款更快？</li>
-<li>当程序面临难以预测的随机数据分支（准确率降至 $85\%$，$p_{\text{miss}} = 0.15$）时，重新比较二者的 GIPS。</li>
-<li>求出架构 B 反被架构 A 反超的临界误预测率 $p_{\text{miss}}^*$。</li>
+<li>分支预测准确率为 $98\%$（$p_{\text{miss}} = 0.02$）时，分别计算 A 与 B 的有效 IPC 与指令吞吐率（$\text{GIPS} = \text{IPC} \times f$），谁更快？</li>
+<li>当负载切换为随机数据条件判断，准确率跌至 $85\%$（$p_{\text{miss}} = 0.15$）时，重新计算二者的 GIPS。</li>
+<li>求出处理器 B 反被处理器 A 反超的临界误预测率 $p_{\text{miss}}^*$。</li>
 </ol>
 <hr>
-<p><strong>完整推导解答</strong>：</p>
+<p><strong>完整解答</strong>：</p>
 <ol>
 <li>
 <p><strong>当 $p_{\text{miss}} = 0.02$（98% 准确率）时</strong>：</p>
 <ul>
-<li>架构 A：
-\[\text{CPI}_A = 0.25 + 0.20 \times 0.02 \times 14 = 0.25 + 0.056 = 0.306 \implies \text{IPC}_A = \frac{1}{0.306} \approx 3.268\]
-\[\text{GIPS}_A = 3.268 \times 3.0 \approx \mathbf{9.80\text{ GIPS}}\]</li>
-<li>架构 B：
-\[\text{CPI}_B = 0.25 + 0.20 \times 0.02 \times 28 = 0.25 + 0.112 = 0.362 \implies \text{IPC}_B = \frac{1}{0.362} \approx 2.762\]
-\[\text{GIPS}_B = 2.762 \times 4.2 \approx \mathbf{11.60\text{ GIPS}}\]</li>
-<li>此时 B 依靠高主频领先 A 约 $18.4\%$。</li>
+<li>处理器 A：
+\[\text{CPI}_A = 0.25 + 0.20 \times 0.02 \times 14 = 0.306 \implies \text{IPC}_A \approx 3.268, \quad \text{GIPS}_A = 3.268 \times 3.0 \approx \mathbf{9.80\text{ GIPS}}\]</li>
+<li>处理器 B：
+\[\text{CPI}_B = 0.25 + 0.20 \times 0.02 \times 28 = 0.362 \implies \text{IPC}_B \approx 2.762, \quad \text{GIPS}_B = 2.762 \times 4.2 \approx \mathbf{11.60\text{ GIPS}}\]</li>
+<li>在高可预测分支下，B 凭借 $40\%$ 主频优势实际领先 A 约 <strong>$18.4\%$</strong>。</li>
 </ul>
 </li>
 <li>
 <p><strong>当 $p_{\text{miss}} = 0.15$（85% 准确率）时</strong>：</p>
 <ul>
-<li>架构 A：
-\[\text{CPI}_A = 0.25 + 0.20 \times 0.15 \times 14 = 0.25 + 0.42 = 0.67 \implies \text{IPC}_A \approx 1.493,\quad \text{GIPS}_A = 1.493 \times 3.0 \approx \mathbf{4.48\text{ GIPS}}\]</li>
-<li>架构 B：
-\[\text{CPI}_B = 0.25 + 0.20 \times 0.15 \times 28 = 0.25 + 0.84 = 1.09 \implies \text{IPC}_B \approx 0.917,\quad \text{GIPS}_B = 0.917 \times 4.2 \approx \mathbf{3.85\text{ GIPS}}\]</li>
-<li>尽管 B 主频高出 $40\%$，实际吞吐却反被 A 超越 $16.4\%$！超深流水线的高主频红利被翻倍的冲刷惩罚彻底反噬。</li>
+<li>处理器 A：
+\[\text{CPI}_A = 0.25 + 0.20 \times 0.15 \times 14 = 0.67 \implies \text{IPC}_A \approx 1.493, \quad \text{GIPS}_A = 1.493 \times 3.0 \approx \mathbf{4.48\text{ GIPS}}\]</li>
+<li>处理器 B：
+\[\text{CPI}_B = 0.25 + 0.20 \times 0.15 \times 28 = 1.09 \implies \text{IPC}_B \approx 0.917, \quad \text{GIPS}_B = 0.917 \times 4.2 \approx \mathbf{3.85\text{ GIPS}}\]</li>
+<li>尽管 B 主频高出 $40\%$，实际吞吐却反被 A 甩开 <strong>$16.4\%$</strong>！翻倍的冲刷惩罚彻底吞噬了高主频红利。</li>
 </ul>
 </li>
 <li>
 <p><strong>临界误预测率 $p_{\text{miss}}^*$</strong>：令 $\text{GIPS}_A = \text{GIPS}_B$，即 $\frac{f_A}{\text{CPI}_A} = \frac{f_B}{\text{CPI}_B}$：
-\[\frac{3.0}{0.25 + 2.8 p} = \frac{4.2}{0.25 + 5.6 p} \implies 3.0(0.25 + 5.6p) = 4.2(0.25 + 2.8p)\]
-\[0.75 + 16.8p = 1.05 + 11.76p \implies 5.04p = 0.30 \implies p_{\text{miss}}^* \approx \mathbf{5.95\%}\]
-只要分支预测准确率低于 $94.05\%$，28 级高主频流水线就会全面败给 14 级中深度流水线——这正是 Intel 放弃 31 级 NetBurst（Pentium 4）回归 14 级 Core 微架构的核心数学原因之一。</p>
+\[\frac{3.0}{0.25 + 2.8 p} = \frac{4.2}{0.25 + 5.6 p} \implies 0.75 + 16.8 p = 1.05 + 11.76 p \implies 5.04 p = 0.30 \implies p_{\text{miss}}^* \approx \mathbf{5.95\%}\]
+只要分支预测准确率低于 $94.05\%$，28 级高主频流水线就会全面败北——这正是 Intel 放弃 31 级 NetBurst（Pentium 4）回归 14 级 Core 微架构的定量数学注脚。</p>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>练习 2：寄存器重命名与 ROB 精确异常机制手写演练</summary><div class="details-body"><p><strong>题目</strong>：考虑下面这段含多种数据冒险及潜在异常的指令序列（初始 RAT 映射：<code>r1-&gt;p1, r2-&gt;p2, r3-&gt;p3, r4-&gt;p4</code>，空闲物理寄存器列表依次为 <code>p5, p6, p7, p8</code>）：</p>
-<pre><code class="hljs language-arm"><span class="hljs-symbol">I1:</span> div  <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r3</span>     <span class="hljs-comment">; 延迟 12 周期，设 r3 == 0 会在执行完毕时触发除零异常</span>
+</div>
+</details>
+<details class="problem-details">
+<summary>思考题 2：寄存器重命名、WAR/WAW 消除与 ROB 精确异常恢复演练</summary>
+<div class="details-body"><p><strong>题目</strong>：给定如下指令序列（初始 RAT 映射 <code>r1-&gt;p1, r2-&gt;p2, r3-&gt;p3, r4-&gt;p4</code>，空闲物理寄存器列表依次为 <code>p5, p6, p7, p8, p9</code>）：</p>
+<pre><code class="hljs language-arm"><span class="hljs-symbol">I1:</span> div  <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r3</span>     <span class="hljs-comment">; 延迟 12 周期，假设 r3 == 0 会在执行完毕时触发除零异常</span>
 <span class="hljs-symbol">I2:</span> <span class="hljs-keyword">add</span>  <span class="hljs-built_in">r4</span>, <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r2</span>     <span class="hljs-comment">; 延迟 1 周期</span>
-<span class="hljs-symbol">I3:</span> <span class="hljs-keyword">mul</span>  <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r4</span>     <span class="hljs-comment">; 延迟 3 周期（注意：此处先读的是 I2 写后的 r4）</span>
+<span class="hljs-symbol">I3:</span> <span class="hljs-keyword">mul</span>  <span class="hljs-built_in">r2</span>, <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r4</span>     <span class="hljs-comment">; 延迟 3 周期</span>
 <span class="hljs-symbol">I4:</span> <span class="hljs-keyword">sub</span>  <span class="hljs-built_in">r1</span>, <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r4</span>     <span class="hljs-comment">; 延迟 1 周期</span>
-<span class="hljs-symbol">I5:</span> <span class="hljs-keyword">add</span>  <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r3</span>, <span class="hljs-number">#1</span>     <span class="hljs-comment">; 延迟 1 周期（无任何 RAW 依赖前 4 条指令）</span>
+<span class="hljs-symbol">I5:</span> <span class="hljs-keyword">add</span>  <span class="hljs-built_in">r3</span>, <span class="hljs-built_in">r3</span>, <span class="hljs-number">#1</span>     <span class="hljs-comment">; 延迟 1 周期（无任何 RAW 依赖 I1–I4）</span>
 </code></pre>
 <ol>
-<li>指出 <code>I1</code>–<code>I5</code> 之间全部的 RAW、WAR、WAW 依赖关系。</li>
-<li>写出经过 Rename 阶段后的物理寄存器版本指令流，以及最终的 Frontend RAT 状态与每条指令在 ROB 中记录的“待释放旧物理寄存器”。</li>
-<li>说明在 OoO 机器上：<code>I5</code> 在第 2 周期就完成了计算，而 <code>I1</code> 直到第 13 周期才发现除零异常。ROB 与双 RAT（Frontend RAT + Architectural RAT）如何保证程序呈现<strong>精确异常</strong>（即操作系统接管时 <code>r3</code> 仍是旧值，且 <code>I2</code>–<code>I5</code> 仿佛从未执行）？</li>
+<li>列出 <code>I1</code>–<code>I5</code> 之间全部的 RAW、WAR 与 WAW 依赖关系。</li>
+<li>写出经过 Rename 阶段后的物理寄存器版本指令流、每步 RAT 更新以及 ROB 中记录的<strong>待释放旧物理寄存器</strong>。</li>
+<li>在 OoO 核上，<code>I5</code> 在第 2 周期就已算完写回，而 <code>I1</code> 直到第 13 周期才检测出除零异常。ROB 与双 RAT（Frontend RAT + Arch RAT）如何确保操作系统接管时呈现<strong>精确异常</strong>（即 <code>r3</code> 仍是旧值，<code>I2</code>–<code>I5</code> 仿佛从未发生）？</li>
 </ol>
 <hr>
-<p><strong>完整推导解答</strong>：</p>
+<p><strong>完整解答</strong>：</p>
 <ol>
 <li>
-<p><strong>依赖关系分类</strong>：</p>
+<p><strong>三类数据依赖全集</strong>：</p>
 <ul>
 <li><strong>RAW（真依赖）</strong>：<code>I1 -&gt; I2</code>（经 <code>r1</code>）；<code>I2 -&gt; I3</code>（经 <code>r4</code>）；<code>I2 -&gt; I4</code>（经 <code>r4</code>）。</li>
-<li><strong>WAR（反依赖）</strong>：<code>I1 -&gt; I3</code>（<code>I1</code> 读 <code>r2</code>，<code>I3</code> 写 <code>r2</code>）；<code>I2 -&gt; I3</code>（<code>I2</code> 读 <code>r2</code>，<code>I3</code> 写 <code>r2</code>）；<code>I1/I3/I4 -&gt; I5</code>（<code>I1/I3/I4</code> 读 <code>r3</code>，<code>I5</code> 写 <code>r3</code>）。</li>
-<li><strong>WAW（输出依赖）</strong>：<code>I1 -&gt; I4</code>（同写 <code>r1</code>）。</li>
+<li><strong>WAR（反依赖）</strong>：<code>I1 -&gt; I3</code> 与 <code>I2 -&gt; I3</code>（读 <code>r2</code> 先于写 <code>r2</code>）；<code>I1/I3/I4 -&gt; I5</code>（读 <code>r3</code> 先于写 <code>r3</code>）。</li>
+<li><strong>WAW（输出依赖）</strong>：<code>I1 -&gt; I4</code>（先后写 <code>r1</code>）。</li>
 </ul>
 </li>
 <li>
-<p><strong>寄存器重命名结果与 ROB 旧寄存器追踪</strong>：</p>
+<p><strong>重命名映射与 ROB 旧物理寄存器追踪</strong>：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:center">ROB#</th>
 <th style="text-align:left">原指令</th>
 <th style="text-align:left">重命名后微操作</th>
-<th style="text-align:center">分配新 preg</th>
-<th style="text-align:center">RAT 更新</th>
+<th style="text-align:center">新分配 preg</th>
+<th style="text-align:center">Frontend RAT 更新</th>
 <th style="text-align:center">ROB 记录的 old preg（提交时回收）</th>
 </tr>
 </thead>
@@ -656,98 +752,118 @@
 </tr>
 </tbody>
 </table></div>
-<p>（注：假设空闲列表续有 <code>p9</code>。）可见 <code>I5</code> 写入全新的 <code>p9</code>，既不影响 <code>I1/I3/I4</code> 读取旧 <code>p3</code>（WAR 消除），也不受 <code>I1</code> 阻塞，因此可以在第 2 周期立即乱序执行完毕；<code>I4</code> 写入 <code>p8</code>，与 <code>I1</code> 写入 <code>p5</code> 互不覆盖（WAW 消除）。</p>
+<p>可见 <code>I5</code> 写入全新物理寄存器 <code>p9</code>，既不破坏 <code>I1/I3/I4</code> 读取旧 <code>p3</code>（WAR 消除），又无需等待 <code>I1</code>，故可在第 2 周期直接乱序执行完毕；<code>I4</code> 写 <code>p8</code> 与 <code>I1</code> 写 <code>p5</code> 互不覆写（WAW 消除）。</p>
 </li>
 <li>
-<p><strong>ROB 精确异常恢复过程</strong>：</p>
+<p><strong>精确异常的硬件恢复时序</strong>：</p>
 <ul>
-<li>第 2 周期末，<code>I5</code> 将结果写入物理寄存器 <code>p9</code>，并在 <code>ROB#4</code> 标记 <code>Completed = 1</code>。但因为 <code>ROB#0</code>（<code>I1</code>）仍位于 ROB 头部且尚未完成，<code>I5</code> <strong>不能提交</strong>，架构级 <code>Arch RAT</code> 此时仍保持初始映射 <code>{r1-&gt;p1, r2-&gt;p2, r3-&gt;p3, r4-&gt;p4}</code>，旧物理寄存器 <code>p3</code> 未被覆盖也未被释放。</li>
-<li>第 13 周期末，<code>I1</code> 完成除法检测到除零，在 <code>ROB#0</code> 置位 <code>Exception = DIV_ZERO</code>。</li>
-<li>第 14 周期，<code>ROB#0</code> 处于队列头部且带有异常标记，提交级触发<strong>精确异常冲刷</strong>：
-<ol>
-<li>取消 <code>ROB#0</code> 及其后全部年轻条目（<code>#1–#4</code>），释放它们投机分配的物理寄存器 <code>p5, p6, p7, p8, p9</code> 归还 Free List；</li>
-<li>将当前完全干净的 <code>Arch RAT</code>（<code>{r1-&gt;p1, r2-&gt;p2, r3-&gt;p3, r4-&gt;p4}</code>）整体拷贝覆盖 <code>Frontend RAT</code>；</li>
-<li>将 <code>PC</code> 重定向至操作系统的除零异常处理入口。</li>
-</ol>
-</li>
-<li>操作系统读取到的 <code>r1, r2, r3, r4</code> 仍严格停留在 <code>I1</code> 执行之前的状态（<code>p1, p2, p3, p4</code>），完美实现精确异常。</li>
+<li>第 2 周期末，<code>I5</code> 将结果写入 <code>p9</code> 并在 <code>ROB#4</code> 置位 <code>Completed = 1</code>。但此时 <code>ROB#0</code>（<code>I1</code>）仍卡在 ROB 头部未完成，故 <code>I5</code> <strong>严禁提交</strong>——架构级 <code>Arch RAT</code> 依旧维持初始映射 <code>{r1-&gt;p1, r2-&gt;p2, r3-&gt;p3, r4-&gt;p4}</code>，旧物理寄存器 <code>p3</code> 完好无损。</li>
+<li>第 13 周期末，<code>I1</code> 完成除法发现除零，在 <code>ROB#0</code> 置位 <code>Exception = DIV_ZERO</code>。</li>
+<li>第 14 周期，<code>ROB#0</code> 位于队列头部且携带异常标记，提交级触发<strong>精确异常冲刷</strong>：① 作废 <code>ROB#0</code> 及全部年轻条目 <code>#1–#4</code>，把投机分配的 <code>p5–p9</code> 全部归还 Free List；② 用干净的 <code>Arch RAT</code> 瞬间覆写 <code>Frontend RAT</code>；③ 将 PC 重定向至操作系统除零异常处理程序。操作系统读到的 <code>r1–r4</code> 严格停留在 <code>I1</code> 之前的状态（<code>p1–p4</code>）。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>练习 3：多项式求值循环的双界诊断与软件破局（2 路展开 + Horner 法则）</summary><div class="details-body"><p><strong>题目</strong>：回到课件核心循环 <code>poly()</code>，假设我们拥有一台现代超标量 OoO 处理器，其执行端口配置如下：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>思考题 3：多项式求值循环的双界诊断与软件破局（2 路展开 + Horner 法则）</summary>
+<div class="details-body"><p><strong>题目</strong>：回到本讲贯穿循环 <code>poly()</code>，设目标现代超标量 OoO 处理器的执行端口配置如下：</p>
 <ul>
-<li>1 个 <strong>Load 端口</strong>：支持流水化发射，每周期可发射 1 条 <code>ldr</code>（执行延迟 2 周期，吞吐 1 条/周期）；</li>
-<li>2 个 <strong>整数 ALU 端口</strong>：支持 <code>cmp</code>、<code>bne</code>、<code>add</code>（延迟 1 周期，总吞吐 2 条/周期）；</li>
-<li>1 个 <strong>全流水化乘法/乘加端口（Pipelined Mult/MLA）</strong>：每周期可发射 1 条 <code>mul</code> 或 <code>mla</code>（注意：虽然单条 <code>mul</code> 延迟 2 周期、<code>mla</code> 延迟 3 周期，但端口已全流水化，吞吐为 <strong>1 条乘法类指令/周期</strong>）。</li>
+<li><strong>1 个全流水化 Load 端口</strong>：<code>ldr</code> 延迟 2 周期，吞吐 <strong>1 条/周期</strong>；</li>
+<li><strong>2 个整数 ALU 端口</strong>：<code>cmp</code>、<code>bne</code>、<code>add</code> 延迟 1 周期，总吞吐 <strong>2 条/周期</strong>；</li>
+<li><strong>1 个全流水化乘/乘加端口（Pipelined Mult/MLA）</strong>：<code>mul</code> 延迟 2 周期、<code>mla</code> 延迟 3 周期，但端口内部已全流水化，每周期可新发射 <strong>1 条</strong>乘法类指令（即 <code>mul</code> 或 <code>mla</code> 吞吐合计 1 条/周期）。</li>
 </ul>
+<p>请用<strong>每元素周期数</strong>（Cycles Per Element, CPE）作为统一指标回答：</p>
 <ol>
-<li>计算<strong>原始 <code>poly()</code> 循环</strong>在该处理器上的延迟下界 $T_{\text{latency}}$、吞吐下界 $T_{\text{throughput}}$ 与预计稳态每项周期数（Cycles Per Element, CPE）。指出它属于 Latency-Bound 还是 Throughput-Bound。</li>
-<li>若在 C 代码中采用 <strong>2 路循环展开 + 双独立累加器（<code>val0</code>, <code>val1</code>）与双步幂次（<code>x2 = x * x</code>）</strong>：<pre><code class="hljs language-c"><span class="hljs-type">int</span> x2 = x * x;
+<li>计算原始 <code>poly()</code> 循环的 $T_{\text{latency}}$、$T_{\text{throughput}}$ 与稳态 CPE，判断它属于 Latency-Bound 还是 Throughput-Bound。</li>
+<li>改用 <strong>2 路循环展开 + 双独立累加器</strong>（<code>val0, val1</code> 与步长 <code>x2 = x * x</code>）：<pre><code class="hljs language-c"><span class="hljs-type">int</span> x2 = x * x;
 <span class="hljs-type">int</span> p0 = <span class="hljs-number">1</span>, p1 = x;
 <span class="hljs-type">int</span> val0 = <span class="hljs-number">0</span>, val1 = <span class="hljs-number">0</span>;
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; terms; j += <span class="hljs-number">2</span>) {
-  val0 += coef[j] * p0;
-  val1 += coef[j + <span class="hljs-number">1</span>] * p1;
-  p0 *= x2;
-  p1 *= x2;
+    val0 += coef[j]     * p0;
+    val1 += coef[j + <span class="hljs-number">1</span>] * p1;
+    p0 *= x2;
+    p1 *= x2;
 }
 <span class="hljs-keyword">return</span> val0 + val1;
 </code></pre>
-重新计算展开后每轮迭代（处理 2 个元素）的 $T_{\text{latency}}$ 与 $T_{\text{throughput}}$，并换算为新的 <strong>CPE（周期/元素）</strong>。此时瓶颈转移到哪里了？</li>
-<li>若进一步改用 <strong>Horner 法则</strong>（从高次项向低次项迭代：<code>value = value * x + coef[j]</code>，每元素仅需 1 条 <code>ldr</code> + 1 条 <code>mla</code>，不再需要 <code>mul</code>），请比较单路 Horner 法则与 2 路拆分 Horner 法则（偶次项 + 奇次项并行）的 CPE！</li>
+重新计算新的 CPE，并指出性能瓶颈发生了什么转移。</li>
+<li>改用 <strong>Horner 法则</strong>（从高次项向低次项迭代：<code>value = value * x + coef[j]</code>，每元素仅需 1 条 <code>ldr</code> + 1 条 <code>mla</code>，彻底砍掉 <code>mul</code>！）。对比<strong>单路 Horner</strong> 与 <strong>3 路拆分 Horner</strong>（对 $j \equiv 0, 1, 2 \pmod 3$ 以步长 $x^3$ 并行三条链，最后合并 <code>v0 + v1*x + v2*x^2</code>）的 CPE！</li>
 </ol>
 <hr>
-<p><strong>完整推导解答</strong>：</p>
+<p><strong>完整解答</strong>：</p>
 <ol>
 <li>
-<p><strong>原始 <code>poly()</code> 循环（每迭代 1 元素）</strong>：</p>
+<p><strong>原始 <code>poly()</code>（每迭代 1 元素）</strong>：</p>
 <ul>
-<li><strong>延迟下界</strong>：3 条跨迭代 RAW 环分别为 <code>ldr</code>（2 周期）、<code>mul</code>（2 周期）、<code>mla</code>（3 周期）$\implies T_{\text{latency}} = \mathbf{3.0\text{ CPE}}$。</li>
-<li><strong>吞吐下界</strong>：
-<ul>
-<li>Load 端口：$1 / 1 = 1.0\text{ CPE}$；</li>
-<li>Int 端口：$2 / 2 = 1.0\text{ CPE}$；</li>
-<li>Pipelined Mult 端口：每元素含 1 条 <code>mla</code> + 1 条 <code>mul</code> 共 2 条乘法类指令 $\implies 2 / 1 = \mathbf{2.0\text{ CPE}}$。</li>
-</ul>
-</li>
-<li><strong>预计性能</strong>：$\text{CPE} = \max(3.0, 2.0) = \mathbf{3.0\text{ CPE}}$，属于 <strong>Latency-Bound</strong>（卡在单条 <code>mla</code> 依赖链，全流水化乘法端口有 $33\%$ 空闲）。</li>
+<li>延迟下界：跨迭代 RAW 环分别为 <code>ldr</code>（2）、<code>mul</code>（2）、<code>mla</code>（3）$\implies T_{\text{latency}} = \mathbf{3.0\text{ CPE}}$。</li>
+<li>吞吐下界：Load 端口 $1/1 = 1.0$；Int 端口 $2/2 = 1.0$；Mult 端口每元素需 1 <code>mla</code> + 1 <code>mul</code> = 2 条乘法类指令 $\implies 2/1 = \mathbf{2.0\text{ CPE}}$。</li>
+<li>预计性能：$\text{CPE} = \max(3.0, 2.0) = \mathbf{3.0\text{ CPE}}$，属于 <strong>Latency-Bound</strong>（全流水化乘法端口浪费了 $33\%$ 吞吐）。</li>
 </ul>
 </li>
 <li>
-<p><strong>2 路循环展开 + 双累加器（每迭代 2 元素）</strong>：</p>
+<p><strong>2 路展开 + 双独立累加器（每迭代 2 元素）</strong>：</p>
 <ul>
-<li><strong>延迟下界</strong>（每迭代处理 2 个元素）：
-<ul>
-<li><code>val0</code> 与 <code>val1</code> 是两条完全独立的 <code>mla</code> 累加链，各自跨 1 次展开迭代（即 2 个元素）耗时 3 周期 $\implies T_{\text{latency}} = 3 / 2 = \mathbf{1.5\text{ CPE}}$；</li>
-<li><code>p0</code> 与 <code>p1</code> 两条独立 <code>mul</code> 链各耗时 2 周期 $\implies 2 / 2 = 1.0\text{ CPE}$。</li>
-</ul>
-</li>
-<li><strong>吞吐下界</strong>（每迭代处理 2 个元素）：
-<ul>
-<li>Load 端口：2 条 <code>ldr</code> / 1 端口 $= 2$ 周期/迭代 $= 1.0\text{ CPE}$；</li>
-<li>Pipelined Mult 端口：2 条 <code>mla</code> + 2 条 <code>mul</code> = 4 条乘法类指令 / 1 端口 $= 4$ 周期/迭代 $= \mathbf{2.0\text{ CPE}}$！</li>
-</ul>
-</li>
-<li><strong>预计性能</strong>：$\text{CPE} = \max(1.5, 2.0) = \mathbf{2.0\text{ CPE}}$（较原始版本提速 <strong>$1.5\times$</strong>）！此时瓶颈从 Latency-Bound 成功转为 <strong>Multiplication Port Throughput-Bound</strong>。</li>
+<li>延迟下界：<code>val0</code> 与 <code>val1</code> 构成两条互不依赖的 <code>mla</code> 链，各自每处理 2 元素耗时 3 周期 $\implies T_{\text{latency}} = 3 / 2 = \mathbf{1.5\text{ CPE}}$；双 <code>mul</code> 链 $2 / 2 = 1.0\text{ CPE}$。</li>
+<li>吞吐下界：Load 端口 $2\text{ ldr} / 2\text{ elem} = 1.0\text{ CPE}$；Mult 端口每迭代 2 <code>mla</code> + 2 <code>mul</code> = 4 条指令 $\implies 4 / 2 = \mathbf{2.0\text{ CPE}}$！</li>
+<li>预计性能：$\text{CPE} = \max(1.5, 2.0) = \mathbf{2.0\text{ CPE}}$（提速 <strong>$1.5\times$</strong>）。瓶颈已成功从 Latency-Bound 转移为 <strong>Multiplication Port Throughput-Bound</strong>——此时即使继续展开到 4 路或 8 路，CPE 也不会再低于 $2.0$！</li>
 </ul>
 </li>
 <li>
-<p><strong>Horner 法则的威力</strong>：</p>
+<p><strong>Horner 法则双界对比</strong>：</p>
 <ul>
-<li><strong>单路 Horner 法则</strong>（<code>value = value * x + coef[j]</code>）：每元素只需 1 条 <code>mla</code>（彻底省去 <code>mul</code>！），故 Mult 吞吐下界骤降至 $1 / 1 = 1.0\text{ CPE}$；但单条 <code>mla</code> 依赖链仍有延迟下界 $3.0\text{ CPE}$，故单路 Horner 反而仍卡在 $\max(3.0, 1.0) = \mathbf{3.0\text{ CPE}}$（Latency-Bound）！</li>
-<li><strong>3 路拆分 Horner 法则</strong>（分别对 $j \equiv 0, 1, 2 \pmod 3$ 用步长 $x^3$ 并行做 3 条独立 Horner 链，最终合并 <code>v0 + v1*x + v2*x^2</code>）：
+<li><strong>单路 Horner</strong>：彻底消除了 <code>mul</code>，Mult 端口吞吐下界从 $2.0$ 骤降至 $1/1 = 1.0\text{ CPE}$；但单条 <code>mla</code> 依赖链仍有 $T_{\text{latency}} = 3.0\text{ CPE}$，因此单路 Horner 反而卡在 $\max(3.0, 1.0) = \mathbf{3.0\text{ CPE}}$（比 2 路展开还慢！这是典型的“降了吞吐下界却没破延迟环”陷阱）。</li>
+<li><strong>3 路拆分 Horner（每迭代 3 元素）</strong>：
 <ul>
-<li>延迟下界：3 周期 / 3 元素 $= \mathbf{1.0\text{ CPE}}$；</li>
-<li>Load 吞吐下界：3 条 <code>ldr</code> / 3 元素 $= \mathbf{1.0\text{ CPE}}$；</li>
-<li>Mult 吞吐下界：3 条 <code>mla</code> / 3 元素 $= \mathbf{1.0\text{ CPE}}$；</li>
-<li>最终实现 $\mathbf{1.0\text{ CPE}}$——较原始代码提速整整 <strong>$3\times$</strong>，同时打满延迟与全部执行端口吞吐上限！这正是将微架构双界模型反哺算法改写的最佳范例。</li>
+<li>延迟下界：3 条独立 <code>mla</code> 链 $\implies 3 / 3 = \mathbf{1.0\text{ CPE}}$；</li>
+<li>Load 吞吐下界：$3 / 3 = \mathbf{1.0\text{ CPE}}$；</li>
+<li>Mult 吞吐下界：3 条 <code>mla</code> $\implies 3 / 3 = \mathbf{1.0\text{ CPE}}$；</li>
+<li>最终实现 $\mathbf{1.0\text{ CPE}}$——较原始代码提速整整 <strong>$3\times$</strong>，同时打满延迟下界与全部关键执行端口的吞吐上限！</li>
 </ul>
 </li>
 </ul>
 </li>
 </ol>
-</div></details>
+</div>
+</details>
+<details class="problem-details">
+<summary>思考题 4：架构师定量权衡——为什么拉宽到 16-wide 乱序单核必败给 4 核并行？</summary>
+<div class="details-body"><p><strong>题目</strong>：假设一块芯片拥有固定硅片面积 $A$，基准核心是一颗面积为 $A/4$ 的 <strong>4-wide 乱序核心</strong>（单核性能记为 $1.0$）。现考虑两种芯片架构方案：</p>
+<ul>
+<li><strong>方案 I（巨型单核）</strong>：把全部面积 $A$ 投入打造一颗极宽乱序单核。依据 Pollack 经验法则（$\text{Perf} \propto \sqrt{\text{Area}}$），单核性能最多提升至基准核的 $\sqrt{4} = 2.0\times$；此外，若该核心试图凑齐 16 条独立指令，平均需连续跨越 $k = 3$ 个条件分支（单次分支预测准确率 $95\%$）。</li>
+<li><strong>方案 II（四核对称多核）</strong>：直接复制 4 颗面积为 $A/4$ 的基准 4-wide 乱序核。</li>
+</ul>
+<ol>
+<li>在方案 I 中，连续跨过 3 个条件分支全部预测命中的概率是多少？说明这对超大乱序窗口能效的直接打击。</li>
+<li>设待运行程序中有比例 $p$ 的工作可完美并行化（Amdahl 定律），$(1-p)$ 为严格串行部分。分别写出方案 I 与方案 II 相对于单颗基准核的加速比 $S_{\text{I}}$ 与 $S_{\text{II}}(p)$，并求出方案 II 反超方案 I 所需的最小并行度阈值 $p^*$。</li>
+<li>结合本讲的 $O(W^2)$ 复杂度墙，解释为什么现实中即便串行代码仍占一定比例，业界最终也没有选择方案 I，而是走向了多核甚至大小核异构（见 <a href="../20_heterogeneity/">Lecture 20B</a>）？</li>
+</ol>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>跨多分支投机命中率</strong>：
+\[P(\text{3 分支全中}) = 0.95^3 \approx \mathbf{85.7\%}\]
+这意味着每 7 次大窗口投机里就有约 1 次全盘作废。更糟的是，宽度 $W$ 翻倍会使 Rename、Wakeup CAM、PRF 与 Bypass 网络的动态能耗按 $O(W^2)$ 增长，大窗口中大量投机指令在被冲刷前已经消耗了惊人的动态电量，导致<strong>每瓦特有效性能</strong>急剧恶化。</p>
+</li>
+<li>
+<p><strong>Amdahl 定律加速比临界点</strong>：</p>
+<ul>
+<li>方案 I（纯单核加速 $2\times$）：无论并行度 $p$ 为何值，均获得 $S_{\text{I}} = 2.0$。</li>
+<li>方案 II（4 颗基准核）：由 Amdahl 定律，
+\[S_{\text{II}}(p) = \frac{1}{(1 - p) + \dfrac{p}{4}}\]</li>
+<li>令 $S_{\text{II}}(p) > S_{\text{I}} = 2.0$：
+\[(1 - p) + \frac{p}{4} < \frac{1}{2} \implies 1 - \frac{3}{4} p < \frac{1}{2} \implies p > \frac{2}{3} \approx \mathbf{66.7\%}\]</li>
+<li>只要程序的可并行比例超过 $66.7\%$，4 核方案即可在同等硅面积下击败理想 Pollack 巨核；而在 $p \to 1$ 的数据并行场景（图像、科学计算、深度学习）中，4 核性能更是巨核的 $2\times$（且功耗显著更低）。</li>
+</ul>
+</li>
+<li>
+<p><strong>现实工程定论</strong>：
+实际上，超过 6–8 宽度的超标量核连 Pollack 法则的 $\sqrt{\text{Area}}$ 曲线都难以维持——$O(W^2)$ 的旁路布线与多端口寄存器堆延迟反而会拉低主频，热密度也直接撞上散热上限。因此现代芯片的最佳解是<strong>保留适度宽度的乱序核</strong>（4–8 wide，用可承受的硬件代价守住串行延迟底线），再将剩余晶体管全面投入<strong>多核、宽 SIMD 向量单元与专用众核加速器</strong>，由并行算法与系统软件释放吞吐红利。</p>
+</li>
+</ol>
+</div>
+</details>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -755,7 +871,7 @@
         <a class="pager-card next" href="../03_basicarch/"><span class="pager-dir">下一节 (Lec 03) →</span><span class="pager-title">L03 现代多核与 SIMD/SMT</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一体系结构全景定位隐式-ilp-vs-显式并行">一、体系结构全景定位：隐式 ILP vs. 显式并行</a></li><li class="toc-h2"><a href="#二流水线三大冒险与分支误预测-cpi-惩罚推导">二、流水线、三大冒险与分支误预测 CPI 惩罚推导</a></li><li class="toc-h3"><a href="#21-流水线的延迟吞吐权衡与深度上限">2.1 流水线的延迟—吞吐权衡与深度上限</a></li><li class="toc-h3"><a href="#22-三大数据依赖与流水线冒险形式化定义">2.2 三大数据依赖与流水线冒险形式化定义</a></li><li class="toc-h3"><a href="#23-分支预测失误的-cpi-惩罚公式定量推导">2.3 分支预测失误的 CPI 惩罚公式定量推导</a></li><li class="toc-h2"><a href="#三超标量乱序执行ooo微架构全景与逐周期追踪">三、超标量乱序执行（OoO）微架构全景与逐周期追踪</a></li><li class="toc-h3"><a href="#31-现代超标量-ooo-处理器微架构框图ascii">3.1 现代超标量 OoO 处理器微架构框图（ASCII）</a></li><li class="toc-h3"><a href="#32-三大核心机制如何协同工作">3.2 三大核心机制如何协同工作？</a></li><li class="toc-h3"><a href="#33-逐周期-tomasulo-rob-寄存器重命名执行追踪表">3.3 逐周期 Tomasulo + ROB + 寄存器重命名执行追踪表</a></li><li class="toc-h2"><a href="#四现代-ooo-性能双界心智模型延迟下界-vs-吞吐下界">四、现代 OoO 性能双界心智模型：延迟下界 vs. 吞吐下界</a></li><li class="toc-h3"><a href="#41-延迟下界latency-bound数据流图中的循环携带关键路径">4.1 延迟下界（Latency Bound）：数据流图中的循环携带关键路径</a></li><li class="toc-h3"><a href="#42-吞吐下界throughput-bound专用执行端口的结构冒险">4.2 吞吐下界（Throughput Bound）：专用执行端口的结构冒险</a></li><li class="toc-h2"><a href="#五ilp-扩展墙为何宽发射乱序核6text8-wide撞上-ow2-面积与功耗墙">五、ILP 扩展墙：为何宽发射乱序核（$&gt;6\text{–}8$ Wide）撞上 $O(W^2)$ 面积与功耗墙？</a></li><li class="toc-h2"><a href="#六深度推导与自测实战">六、深度推导与自测实战</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与直觉建立隐式-ilp-的本质与体系结构分野">一、核心脉络与直觉建立：隐式 ILP 的本质与体系结构分野</a></li><li class="toc-h3"><a href="#11-为什么存在如此多处理器隐式-ilp-与显式并行的硅片博弈">1.1 为什么存在如此多处理器？隐式 ILP 与显式并行的硅片博弈</a></li><li class="toc-h3"><a href="#12-isa-与微架构契约顺序假象下的并发魔法">1.2 ISA 与微架构契约：顺序假象下的并发魔法</a></li><li class="toc-h3"><a href="#13-贯穿全讲的解剖样本多项式求值-poly">1.3 贯穿全讲的解剖样本：多项式求值 poly()</a></li><li class="toc-h3"><a href="#14-知识图谱单核-ilp-演进与多核转向">1.4 知识图谱：单核 ILP 演进与多核转向</a></li><li class="toc-h2"><a href="#二流水线三大冒险与分支投机的定量分析">二、流水线、三大冒险与分支投机的定量分析</a></li><li class="toc-h3"><a href="#21-流水线的延迟吞吐权衡与深度上限">2.1 流水线的延迟—吞吐权衡与深度上限</a></li><li class="toc-h3"><a href="#22-三类数据依赖数据冒险与前递机制">2.2 三类数据依赖、数据冒险与前递机制</a></li><li class="toc-h3"><a href="#23-控制冒险与分支误预测-cpi-惩罚公式推导">2.3 控制冒险与分支误预测 CPI 惩罚公式推导</a></li><li class="toc-h2"><a href="#三数据流引擎与超标量乱序执行ooo微架构深度剖析">三、数据流引擎与超标量乱序执行（OoO）微架构深度剖析</a></li><li class="toc-h3"><a href="#31-从程序顺序到理想数据流为什么-poly-的极限是-3-周期迭代">3.1 从程序顺序到理想数据流：为什么 poly() 的极限是 3 周期/迭代？</a></li><li class="toc-h3"><a href="#32-现代超标量乱序ooo处理器微架构全景">3.2 现代超标量乱序（OoO）处理器微架构全景</a></li><li class="toc-h3"><a href="#33-为什么-1-wide-ooo-毫无加速2-wide-超标量-ooo-逐周期追踪">3.3 为什么 1-wide OoO 毫无加速？2-wide 超标量 OoO 逐周期追踪</a></li><li class="toc-h2"><a href="#四现代-ooo-性能双界心智模型软件破局与-ilp-扩展墙">四、现代 OoO 性能双界心智模型、软件破局与 ILP 扩展墙</a></li><li class="toc-h3"><a href="#41-性能双界模型延迟下界-vs-吞吐下界">4.1 性能双界模型：延迟下界 vs. 吞吐下界</a></li><li class="toc-h3"><a href="#42-工程调优常见误区pitfalls与破局矩阵">4.2 工程调优常见误区（Pitfalls）与破局矩阵</a></li><li class="toc-h3"><a href="#43-ilp-扩展墙为什么宽发射乱序核w-6text--8必然走向多核">4.3 ILP 扩展墙：为什么宽发射乱序核（$W &gt; 6\text{--}8$）必然走向多核？</a></li><li class="toc-h2"><a href="#五实践演练导引与工程自测思考题">五、实践演练导引与工程自测思考题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

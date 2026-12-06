@@ -75,33 +75,69 @@
           <a href="../guide/03_basicarch/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲系统梳理现代多核处理器微架构的四个核心基础概念：其中两个关于<strong>并行执行</strong>（多核复制与 SIMD 向量化执行），另外两个关于<strong>访存挑战</strong>（访存延迟隐藏与访存带宽限制）。理解这些底层硬件机制，是分析与优化并行程序性能、判断特定工作负载能否受益于并行硬件的前提。</p>
+      <article class="prose"><p>本讲系统剖析现代多核处理器与 GPU 体系结构的底层工作机制，围绕<strong>并行执行</strong>与<strong>访存挑战</strong>两大主线展开四个核心概念：多核线程级并行、SIMD 向量化执行、基于硬件多线程的访存延迟隐藏，以及制约现代高吞吐芯片的访存带宽瓶颈。下文严格按照 CMU 15-418/618 Fall 2026 第 3 讲原版全部 81 页幻灯片逐页呈现并对照精译。</p>
 <hr>
-<h2 id="一第一部分并行执行parallel-execution">一、第一部分：并行执行（Parallel Execution）</h2>
-<h3 id="11-基准示例程序与标量单核执行">1.1 基准示例程序与标量单核执行</h3>
-<p>我们以一个计算数组逐元素正弦值的 C 函数 <code>sinx</code> 作为贯穿本讲的示例程序。该函数利用泰勒级数展开：</p>
-<p>\[\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots\]</p>
-<p>对长度为 $N$ 的浮点数组 <code>x</code> 中的每个元素计算 $\sin(x_i)$ 并写入 <code>result[i]</code>：</p>
-<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-{ 
-   <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) 
-   { 
-    <span class="hljs-type">float</span> value = x[i]; 
-    <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i]; 
-    <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom; 
-       numer *= x[i] * x[i]; 
-       denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[i] = value; 
-   } 
+<h2 id="一课程导览与体系结构主线slides-0102">一、课程导览与体系结构主线（Slides 01–02）</h2>
+<h3 id="slide-01-现代多核处理器">Slide 01 · 现代多核处理器</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-01.jpg" alt="Slide 01：现代多核处理器封面页" loading="lazy" /><figcaption>Slide 01：现代多核处理器封面页</figcaption></figure>
+<ul>
+<li><strong>课程名称</strong>：并行计算机体系结构与编程（Parallel Computer Architecture and Programming）</li>
+<li><strong>课程编号与学期</strong>：CMU 15-418 / 15-618，2026 年秋季学期（Fall 2026）</li>
+<li><strong>第 3 讲主题</strong>：<strong>现代多核处理器</strong>（A Modern Multi-Core Processor）</li>
+<li><strong>副标题</strong>：并行的多种形态，以及对延迟与带宽的深入理解（Forms of parallelism + understanding latency and bandwidth）</li>
+</ul>
+<h3 id="slide-02-本讲内容概览">Slide 02 · 本讲内容概览</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-02.jpg" alt="Slide 02：本讲四个核心计算机体系结构概念" loading="lazy" /><figcaption>Slide 02：本讲四个核心计算机体系结构概念</figcaption></figure>
+<ul>
+<li><strong>今日主题</strong>：今天我们将讨论计算机体系结构（computer architecture）。</li>
+<li><strong>关于现代计算机工作原理的四个核心概念</strong>：
+<ul>
+<li>其中<strong>两个概念</strong>关乎<strong>并行执行</strong>（parallel execution）；</li>
+<li>另外<strong>两个概念</strong>关乎<strong>访问内存的挑战</strong>（challenges of accessing memory）。</li>
+</ul>
+</li>
+<li><strong>理解这些体系结构基础将帮助你</strong>：
+<ul>
+<li>理解并优化并行程序的性能；</li>
+<li>建立直觉，判断哪些类型的工作负载（workloads）能够从高速并行机器中获益。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="二第一部分并行执行单核标量与超标量基础slides-0312">二、第一部分：并行执行——单核标量与超标量基础（Slides 03–12）</h2>
+<h3 id="slide-03-第一部分并行执行">Slide 03 · 第一部分：并行执行</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-03.jpg" alt="Slide 03：第一部分并行执行章节扉页" loading="lazy" /><figcaption>Slide 03：第一部分并行执行章节扉页</figcaption></figure>
+<p>本节正式进入<strong>第一部分：并行执行</strong>（Part 1: parallel execution）。我们将从一个具体的串行 C 程序出发，先观察它在极简标量处理器与超标量处理器上的运行方式，再逐步演化出多核与 SIMD 两种现代并行硬件范式。</p>
+<h3 id="slide-04-示例程序sinx-泰勒展开">Slide 04 · 示例程序：<code>sinx</code> 泰勒展开</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-04.jpg" alt="Slide 04：逐元素计算正弦值的示例程序 sinx" loading="lazy" /><figcaption>Slide 04：逐元素计算正弦值的示例程序 sinx</figcaption></figure>
+<p>本讲以如下 C 语言函数 <code>sinx</code> 作为贯穿全讲的示例程序：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
 }
 </code></pre>
-<p>将上述标量程序编译为机器指令后，每个数组元素 <code>x[i]</code> 到 <code>result[i]</code> 的计算被翻译为一段按序执行的标量指令流（操作 32 位标量浮点寄存器）：</p>
+<ul>
+<li><strong>程序功能</strong>：对包含 $N$ 个浮点数的数组中的每一个元素，利用泰勒级数展开计算 $\sin(x)$：</li>
+</ul>
+<p>\[\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots\]</p>
+<p>其中 <code>terms</code> 控制累加的级数项数，外层循环遍历每个输入元素 <code>x[i]</code>，并将计算结果写入输出数组 <code>result[i]</code>。</p>
+<h3 id="slide-05-编译示例程序">Slide 05 · 编译示例程序</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-05.jpg" alt="Slide 05：将 sinx 循环体编译为单元素标量汇编指令序列" loading="lazy" /><figcaption>Slide 05：将 sinx 循环体编译为单元素标量汇编指令序列</figcaption></figure>
+<p>左侧用红框标出了外层 <code>for</code> 循环内部针对单个数组元素的全部计算代码；右侧展示了将该循环体编译后得到的标量汇编指令序列：</p>
 <pre><code class="hljs">ld   r0, addr[r1]
 mul  r1, r0, r0
 mul  r1, r1, r0
@@ -113,190 +149,484 @@ mul  r1, r1, r0
 ...
 st   addr[r2], r0
 </code></pre>
-<p>在一个最简化的标量处理器核心上，微架构主要由三大部件组成：<strong>取指/译码单元（Fetch/Decode）</strong>、<strong>执行上下文（Execution Context，包含程序计数器 PC 与寄存器文件）</strong>以及<strong>算术逻辑单元（ALU / Execute）</strong>。该简单处理器每个时钟周期仅执行一条指令：PC 依次从 <code>ld r0, addr[r1]</code> 推进到 <code>mul r1, r0, r0</code>、<code>mul r1, r1, r0</code>，直至 <code>st addr[r2], r0</code> 完成该元素的写回。</p>
-<h3 id="12-回顾超标量处理器与指令级并行ilp">1.2 回顾：超标量处理器与指令级并行（ILP）</h3>
-<p>回顾上一讲的<strong>指令级并行（Instruction-Level Parallelism, ILP）</strong>：<strong>超标量处理器（Superscalar Processor）</strong>在单个执行上下文内部配置多个取指/译码前端（<code>Fetch/Decode 1</code>、<code>Fetch/Decode 2</code>）与多个执行单元（<code>Exec 1</code>、<code>Exec 2</code>），试图在单指令流中每个时钟周期译码并执行两条（或更多条）相互独立的指令。</p>
-<p>然而，在 <code>sinx</code> 的上述代码片段中：</p>
 <ul>
-<li><code>ld r0, addr[r1]</code> 加载 <code>x[i]</code> 到 <code>r0</code>；</li>
-<li><code>mul r1, r0, r0</code> 依赖 <code>r0</code> 的加载结果；</li>
-<li><code>mul r1, r1, r0</code> 依赖上一条 <code>mul</code> 写入的 <code>r1</code>。</li>
+<li><strong>图示解读</strong>：输入元素 <code>x[i]</code> 经由向下的箭头流入该指令序列，首先由 <code>ld r0, addr[r1]</code> 从内存载入寄存器 <code>r0</code>，随后依次执行乘法（<code>mul r1, r0, r0</code> 计算 $x^2$，<code>mul r1, r1, r0</code> 计算 $x^3$）及后续泰勒级数算术运算，最后通过 <code>st addr[r2], r0</code> 将计算结果写回输出元素 <code>result[i]</code>。</li>
 </ul>
-<p>在这一程序区域内存在严格的数据依赖链，<strong>不存在可挖掘的 ILP</strong>，超标量硬件的第二个执行槽只能空转。</p>
-<p>回顾多核时代之前的单核处理器（如 Intel Pentium 4 芯片裸片所示），处理器设计者将绝大多数芯片晶体管投入到加速<strong>单条指令流</strong>的复杂控制与缓冲结构中：</p>
+<h3 id="slide-06-执行程序极简处理器微架构模型">Slide 06 · 执行程序：极简处理器微架构模型</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-06.jpg" alt="Slide 06：极简单核处理器的三大组成部件与指令流映射" loading="lazy" /><figcaption>Slide 06：极简单核处理器的三大组成部件与指令流映射</figcaption></figure>
+<p>左侧给出了一个高度抽象的极简单核处理器微架构模型，包含三大核心模块：</p>
+<ol>
+<li><strong>取指/译码单元</strong>（Fetch/Decode，橙色框）：从内存中读取指令并解析操作类型与操作数；</li>
+<li><strong>算术逻辑单元</strong>（ALU / Execute，黄色框）：执行实际算术与逻辑运算的功能部件；</li>
+<li><strong>执行上下文</strong>（Execution Context，蓝灰色框）：保存当前执行线程的架构状态，包括程序计数器（PC）以及若干组寄存器（图中以两列蓝色网格条表示寄存器文件）。</li>
+</ol>
+<p>右侧为等待在该核心上顺序执行的单元素标量指令序列（输入 <code>x[i]</code>，输出 <code>result[i]</code>）。</p>
+<h3 id="slide-07-逐步执行第-1-步加载输入元素">Slide 07 · 逐步执行（第 1 步）：加载输入元素</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-07.jpg" alt="Slide 07：PC 指向第一条加载指令从内存载入输入元素" loading="lazy" /><figcaption>Slide 07：PC 指向第一条加载指令从内存载入输入元素</figcaption></figure>
 <ul>
-<li><strong>大容量数据缓存（Data Cache）</strong>；</li>
-<li><strong>复杂的乱序执行控制逻辑（Out-of-Order Control Logic）</strong>；</li>
-<li><strong>精密的分支预测器（Fancy Branch Predictor）</strong>；</li>
-<li><strong>硬件内存预取器（Memory Pre-fetcher）</strong>。</li>
+<li><strong>核心假设</strong>：这颗非常简单的处理器<strong>每个时钟周期执行一条指令</strong>（My very simple processor: executes one instruction per clock）。</li>
+<li><strong>执行状态图示</strong>：橙色三角形标记的程序计数器 <strong>PC</strong> 指向第一条指令 <code>ld r0, addr[r1]</code>（整行高亮为橙色），处理器从内存读取 <code>x[i]</code> 并载入寄存器 <code>r0</code>。</li>
 </ul>
-<p>在当时的摩尔定律与登纳德缩放红利下，更多晶体管意味着更大的缓存、更智能的乱序/预测逻辑，同时晶体管尺寸微缩也带来了更高的主频。</p>
+<h3 id="slide-08-逐步执行第-2-步计算-x2">Slide 08 · 逐步执行（第 2 步）：计算 $x^2$</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-08.jpg" alt="Slide 08：PC 推进至第二条乘法指令计算平方" loading="lazy" /><figcaption>Slide 08：PC 推进至第二条乘法指令计算平方</figcaption></figure>
+<ul>
+<li><strong>核心假设</strong>：这颗非常简单的处理器每个时钟周期执行一条指令。</li>
+<li><strong>执行状态图示</strong>：进入下一个时钟周期，程序计数器 <strong>PC</strong> 顺序下移至第二条指令 <code>mul r1, r0, r0</code>（高亮为橙色），由 ALU 执行乘法计算 $x^2$ 并将结果存入寄存器 <code>r1</code>。</li>
+</ul>
+<h3 id="slide-09-逐步执行第-3-步计算-x3">Slide 09 · 逐步执行（第 3 步）：计算 $x^3$</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-09.jpg" alt="Slide 09：PC 推进至第三条乘法指令计算立方" loading="lazy" /><figcaption>Slide 09：PC 推进至第三条乘法指令计算立方</figcaption></figure>
+<ul>
+<li><strong>核心假设</strong>：这颗非常简单的处理器每个时钟周期执行一条指令。</li>
+<li><strong>执行状态图示</strong>：再下一个时钟周期，程序计数器 <strong>PC</strong> 继续顺序下移至第三条指令 <code>mul r1, r1, r0</code>（高亮为橙色），将上一步得到的 <code>r1</code>（即 $x^2$）与 <code>r0</code>（即 $x$）相乘得到 $x^3$，随后按此节奏逐条推进，直至 <code>st addr[r2], r0</code> 将最终结果写回 <code>result[i]</code>。</li>
+</ul>
+<h3 id="slide-10-超标量处理器与指令级并行ilp">Slide 10 · 超标量处理器与指令级并行（ILP）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-10.jpg" alt="Slide 10：双发射超标量处理器结构与相邻指令间的数据依赖链" loading="lazy" /><figcaption>Slide 10：双发射超标量处理器结构与相邻指令间的数据依赖链</figcaption></figure>
+<ul>
+<li><strong>回顾上一讲</strong>：<strong>指令级并行</strong>（Instruction-Level Parallelism, ILP）。</li>
+<li><strong>超标量处理器</strong>（Superscalar processor）：在单个执行上下文（Execution Context）之上配备两套取指/译码前端（<code>Fetch/Decode 1</code>、<code>Fetch/Decode 2</code>）与两个执行单元（<code>Exec 1</code>、<code>Exec 2</code>），试图<strong>在可能的情况下每个时钟周期译码并执行两条指令</strong>（Decode and execute two instructions per clock, if possible）。</li>
+<li><strong>图示依赖分析与关键结论</strong>：
+<ul>
+<li>右侧红圈标出了前三条指令，并用紫色箭头清晰标示了相邻指令间的真数据依赖链：第一条指令 <code>ld r0, addr[r1]</code> 写入的 <code>r0</code> 是第二条指令 <code>mul r1, r0, r0</code> 的源操作数；第二条指令写入的 <code>r1</code> 又是第三条指令 <code>mul r1, r1, r0</code> 的源操作数。</li>
+<li><strong>注意</strong>：<strong>程序的这一区域不存在任何 ILP</strong>（Note: No ILP exists in this region of the program）。因此即便硬件提供了双发射通路，在此处也无法同时执行两条指令。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-11-旁注intel-pentium-4-微架构框图">Slide 11 · 旁注：Intel Pentium 4 微架构框图</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-11.jpg" alt="Slide 11：Intel Pentium 4 处理器微架构模块框图与功能部件彩色映射" loading="lazy" /><figcaption>Slide 11：Intel Pentium 4 处理器微架构模块框图与功能部件彩色映射</figcaption></figure>
+<p>本页以经典的 <strong>Intel Pentium 4</strong> 处理器微架构框图作为真实硬件对照，展示复杂单核微架构中的各模块如何对应到前文简化模型（图中彩色粗框与简化模型颜色一一对应）：</p>
+<ul>
+<li><strong>橙色粗框——指令译码器</strong>（Instruction Decoder）：包含两个简单指令译码器（Simple Instruction Decoder）与一个复杂指令译码器（Complex Instruction Decoder），对应简化模型中的 <strong>Fetch/Decode</strong>；</li>
+<li><strong>蓝色粗框——退役寄存器文件</strong>（Retirement Register File, Intel Arch. Registers）：对应简化模型中的 <strong>Execution Context</strong>；</li>
+<li><strong>黄色粗框——执行单元</strong>（Execution Unit）：框选浮点单元（Floating-Point Unit, FPU）、两个整数单元（Integer Unit）以及访存接口单元（Memory Interface Unit），其左侧紧邻 SIMD 浮点单元（SIMD FP Unit, FPU），对应简化模型中的 <strong>ALU (Execute)</strong>；</li>
+<li><strong>黑色粗框——复杂控制与推测逻辑</strong>：包括<strong>分支目标缓冲区</strong>（Branch Target Buffer）以及<strong>退役单元与重排序缓冲区</strong>（Retirement Unit / Reorder Buffer, Instruction Pool）；</li>
+<li><strong>其余外围支撑模块</strong>：外部系统总线（System Bus External）、L2 缓存（L2 Cache）与缓存总线（Cache Bus）、总线接口单元（Bus Interface Unit）、取指单元（Instruction Fetch Unit）与 L1 指令缓存（Instruction Cache L1）、下一条指令指针单元（Next IP Unit）、微码指令定序器（Microcode Instruction Sequencer）、寄存器别名表（Register Alias Table）、保留站（Reservation Station）、L1 数据缓存单元（Data Cache Unit L1）、访存重排序缓冲区（Memory Reorder Buffer）以及内部数据结果总线（Internal Data-Results Buses）。</li>
+<li><strong>图片来源</strong>：<code>http://ixbtlabs.com/articles/pentium4/index.html</code></li>
+</ul>
+<p>由此可见，在复杂单核处理器中，真正承担算术运算的执行单元仅占芯片的一小部分，绝大部分硅片复杂度都消耗在了围绕单条指令流构建的乱序调度、推测执行与缓存结构上。</p>
+<h3 id="slide-12-多核时代之前的处理器设计哲学">Slide 12 · 多核时代之前的处理器设计哲学</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-12.jpg" alt="Slide 12：多核时代之前单核芯片晶体管预算的分配方式" loading="lazy" /><figcaption>Slide 12：多核时代之前单核芯片晶体管预算的分配方式</figcaption></figure>
+<ul>
+<li><strong>设计焦点</strong>：芯片上绝大多数晶体管都投入到了辅助加速单条指令流的各类复杂操作中（图顶副标：Majority of chip transistors used to perform operations）。</li>
+<li><strong>图示剖析</strong>：左侧依然只有单一的 <code>Fetch/Decode</code>、<code>ALU (Execute)</code> 与 <code>Execution Context</code>，而右侧占据绝大部分芯片面积的是四大单核加速部件：
+<ol>
+<li><strong>大容量数据缓存</strong>（Data cache — a big one）；</li>
+<li><strong>乱序执行控制逻辑</strong>（Out-of-order control logic）；</li>
+<li><strong>精密的分支预测器</strong>（Fancy branch predictor）；</li>
+<li><strong>硬件内存预取器</strong>（Memory pre-fetcher）。</li>
+</ol>
+</li>
+<li><strong>历史演进路径</strong>：
+<ul>
+<li>更多晶体管 = 更大的缓存、更聪明的乱序控制逻辑、更聪明的分支预测器等；</li>
+<li>（此外，半导体工艺微缩还带来：更多晶体管 $\to$ 更小的晶体管 $\to$ 更高的时钟频率）。</li>
+</ul>
+</li>
+</ul>
 <hr>
-<h2 id="二核心思想一多核处理multi-core-era">二、核心思想一：多核处理（Multi-Core Era）</h2>
-<p>随着单核频率与 ILP 收益逼近物理与功耗极限，处理器架构进入<strong>多核时代</strong>。</p>
-<h3 id="21-用晶体管预算复制核心而非堆砌单核复杂度">2.1 用晶体管预算复制核心而非堆砌单核复杂度</h3>
-<p><strong>思想 #1（Idea #1）</strong>：将持续增长的晶体管数量用于<strong>在单颗芯片上集成更多处理器核心（Cores）</strong>，而不是继续投入晶体管去堆砌更复杂的单指令流加速逻辑（例如更深的乱序执行与激进推测执行）。</p>
-<p>以<strong>双核处理器（Two Cores）</strong>为例，芯片上拥有两套独立的 <code>Fetch/Decode</code> + <code>Execution Context</code> + <code>ALU</code>，可以同时并行计算两个数组元素 <code>x[i] -&gt; result[i]</code> 与 <code>x[j] -&gt; result[j]</code>：</p>
+<h2 id="三核心思想一多核处理与线程级并行slides-1323">三、核心思想一：多核处理与线程级并行（Slides 13–23）</h2>
+<h3 id="slide-13-多核时代的处理器核心思想一">Slide 13 · 多核时代的处理器：核心思想一</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-13.jpg" alt="Slide 13：核心思想一将新增晶体管用于增加处理器核心数" loading="lazy" /><figcaption>Slide 13：核心思想一将新增晶体管用于增加处理器核心数</figcaption></figure>
+<p>进入<strong>多核时代</strong>（multi-core era）后，处理器芯片的晶体管分配发生了根本性范式转移。图中移除了右侧庞大的单核加速逻辑，引出本讲第一个核心架构思想：</p>
 <ul>
-<li><strong>简化单核的代价与多核收益</strong>：由于单个核心更简单，每个核心执行单条指令流的速度可能慢于原先那颗复杂的“豪华大核”（例如仅为原大核的 $0.75\times$ 速度）。</li>
-<li><strong>双核聚合潜能</strong>：但芯片现在拥有两个核心，理论总吞吐达到 $2 \times 0.75 = 1.5\times$，具备显著的加速潜力。</li>
+<li><strong>核心思想 1</strong>（Idea #1）：
+<ul>
+<li><strong>利用不断增长的晶体管数量，在处理器芯片上增加更多核心</strong>（Use increasing transistor count to add more cores to the processor）；</li>
+<li><strong>而不是继续消耗晶体管去堆砌更复杂的单指令流加速逻辑</strong>（例如更激进的乱序执行与推测执行机制，Rather than use transistors to increase sophistication of processor logic that accelerates a single instruction stream, e.g., out-of-order and speculative operations）。</li>
 </ul>
-<h3 id="22-软件显式表达并行的必要性">2.2 软件显式表达并行的必要性</h3>
-<p>硬件多核并不能自动加速未修改的串行代码。直接用 <code>gcc</code> 编译最初的串行 <code>sinx</code> 程序，它只会在其中一个核心上以<strong>单线程</strong>运行。如果每个简化核心的速度仅为原先单核的 $0.75\times$，该串行程序获得的“加速比”反而是 $0.75\times$（即运行变慢了）。</p>
-<p>为了利用双核处理器，程序员必须显式表达线程级并行，例如使用 <strong>POSIX Threads（<code>pthreads</code>）</strong> API 将数组划分为两半，由两个线程并发执行：</p>
-<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-{ 
-   <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) 
-   { 
-    <span class="hljs-type">float</span> value = x[i]; 
-    <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i]; 
-    <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom 
-       numer *= x[i] * x[i]; 
-       denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[i] = value; 
-   } 
-}
-
-<span class="hljs-keyword">typedef</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span> 
-   <span class="hljs-type">int</span> N; 
-   <span class="hljs-type">int</span> terms; 
-   <span class="hljs-type">float</span>* x; 
-   <span class="hljs-type">float</span>* result; 
-} my_args; 
-
-<span class="hljs-type">void</span> <span class="hljs-title function_">parallel_sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-{ 
-    <span class="hljs-type">pthread_t</span> thread_id; 
-    my_args args; 
-    args.N = N/<span class="hljs-number">2</span>; 
-    args.terms = terms; 
-    args.x = x; 
-    args.result = result; 
-    pthread_create(&amp;thread_id, <span class="hljs-literal">NULL</span>, my_thread_start, &amp;args); <span class="hljs-comment">// launch thread   </span>
-    sinx(N - args.N, terms, x + args.N, result + args.N); <span class="hljs-comment">// do work </span>
-    pthread_join(thread_id, <span class="hljs-literal">NULL</span>); 
-} 
-
-<span class="hljs-type">void</span> <span class="hljs-title function_">my_thread_start</span><span class="hljs-params">(<span class="hljs-type">void</span>* thread_arg)</span> 
-{ 
-   my_args* thread_args = (my_args*)thread_arg; 
-   sinx(args-&gt;N, args-&gt;terms, args-&gt;x, args-&gt;result); <span class="hljs-comment">// do work </span>
+</li>
+</ul>
+<h3 id="slide-14-双核处理器并行计算两个元素">Slide 14 · 双核处理器：并行计算两个元素</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-14.jpg" alt="Slide 14：双核处理器各自独立计算两个数组元素" loading="lazy" /><figcaption>Slide 14：双核处理器各自独立计算两个数组元素</figcaption></figure>
+<p>图示在芯片上并排布置了两个更简洁的处理器核心，每个核心拥有各自独立的 <code>Fetch/Decode</code>、<code>ALU (Execute)</code> 和 <code>Execution Context</code>：</p>
+<ul>
+<li>左侧核心独立运行一条指令流，加载 <code>x[i]</code> 并计算写回 <code>result[i]</code>；</li>
+<li>右侧核心同时独立运行另一条指令流，加载 <code>x[j]</code> 并计算写回 <code>result[j]</code>。</li>
+<li><strong>核心权衡与加速潜力</strong>：
+<ul>
+<li><strong>更简单的核心</strong>：每个简化核心在执行单条指令流时，速度会慢于原先那颗“豪华复杂”的单核（例如只有原速度的 $0.75$ 倍）；</li>
+<li><strong>双核聚合算力</strong>：但由于现在芯片上有两个核心，总吞吐潜能可达 $2 \times 0.75 = 1.5$ 倍——<strong>具备获得显著加速比的潜力</strong>（potential for speedup!）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-15-现实困境原有串行程序未表达任何并行性">Slide 15 · 现实困境：原有串行程序未表达任何并行性</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-15.jpg" alt="Slide 15：未改写的串行 sinx 程序在简化双核处理器上反而变慢" loading="lazy" /><figcaption>Slide 15：未改写的串行 sinx 程序在简化双核处理器上反而变慢</figcaption></figure>
+<p>左侧再次展示了未作任何改写的串行 C 函数 <code>sinx</code>：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
 }
 </code></pre>
-<div class="callout"><p><strong>代码说明</strong>：原课件第 16 页（以及第 74、75 页复习代码）保留了 <code>my_thread_start</code> 中将形参解包为 <code>thread_args</code> 后调用 <code>args-&gt;...</code> 的笔误，且循环内少一处分号；在实际编译的 C 代码中，函数签名应返回 <code>void*</code> 且参数引用应统一为 <code>thread_args-&gt;N</code> 等。此处按课件原貌忠实保留。</p>
-</div>
-<h3 id="23-数据并行语言抽象与多核扩展实例">2.3 数据并行语言抽象与多核扩展实例</h3>
-<p>除了手动编写底层的 <code>pthread_create</code> / <code>pthread_join</code>，我们也可以在一种假想的数据并行语言中通过 <code>forall</code> 关键字声明<strong>循环各次迭代彼此独立</strong>：</p>
-<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-{ 
-   <span class="hljs-comment">// declare independent loop iterations </span>
-   forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)  
-   { 
-    <span class="hljs-type">float</span> value = x[i]; 
-    <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i]; 
-    <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-    <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       value += sign * numer / denom; 
-       numer *= x[i] * x[i]; 
-       denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      result[i] = value; 
-   } 
+<ul>
+<li><strong>性能反退的陷阱</strong>：
+<ul>
+<li>这段程序直接用 <code>gcc</code> 编译后，只会作为<strong>单个线程</strong>运行在其中一颗处理器核心上，另一颗核心全程闲置；</li>
+<li>如果每个简化核心的速度只有原先复杂单核的 $0.75\times$，那么我们的程序最终获得的“加速比”仅为 $0.75$——<strong>也就是说，程序反而变慢了</strong>（i.e. it is slower）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-16-使用-pthreads-显式表达线程级并行">Slide 16 · 使用 <code>pthreads</code> 显式表达线程级并行</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-16.jpg" alt="Slide 16：使用 POSIX 线程 API 将数组一分为二在双核上并行计算" loading="lazy" /><figcaption>Slide 16：使用 POSIX 线程 API 将数组一分为二在双核上并行计算</figcaption></figure>
+<p>为了把双核硬件的算力转化为实际加速，软件必须显式创建多线程。左侧保留核心计算函数 <code>sinx</code>，右侧通过 POSIX 线程库（<code>pthreads</code>）将长度为 $N$ 的数组拆分为前半段与后半段，由子线程与主线程并行处理：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
 }
 </code></pre>
-<p>当程序员向编译器显式声明迭代独立性后，编译器即可自动生成多线程并行代码，并无缝扩展到更多核心：</p>
+<pre><code class="hljs language-c"><span class="hljs-keyword">typedef</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span>
+    <span class="hljs-type">int</span> N;
+    <span class="hljs-type">int</span> terms;
+    <span class="hljs-type">float</span>* x;
+    <span class="hljs-type">float</span>* result;
+} my_args;
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">parallel_sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-type">pthread_t</span> thread_id;
+    my_args args;
+    args.N = N / <span class="hljs-number">2</span>;
+    args.terms = terms;
+    args.x = x;
+    args.result = result;
+
+    pthread_create(&amp;thread_id, <span class="hljs-literal">NULL</span>, my_thread_start, &amp;args); <span class="hljs-comment">// 启动工作线程</span>
+    sinx(N - args.N, terms, x + args.N, result + args.N);     <span class="hljs-comment">// 主线程执行后半段</span>
+    pthread_join(thread_id, <span class="hljs-literal">NULL</span>);                            <span class="hljs-comment">// 等待工作线程结束</span>
+}
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">my_thread_start</span><span class="hljs-params">(<span class="hljs-type">void</span>* thread_arg)</span>
+{
+    my_args* thread_args = (my_args*)thread_arg;
+    sinx(args-&gt;N, args-&gt;terms, args-&gt;x, args-&gt;result);        <span class="hljs-comment">// 工作线程执行前半段</span>
+}
+</code></pre>
+<blockquote>
+<p>注：原幻灯片代码为教学示意伪码，<code>sinx</code> 内循环首行省略了分号，且 <code>my_thread_start</code> 中将形参指针 <code>thread_args</code> 笔误写作了 <code>args</code>（实际 C 代码应使用 <code>thread_args-&gt;N</code> 等，函数签名返回 <code>void*</code>）。</p>
+</blockquote>
+<h3 id="slide-17-数据并行语言表达forall">Slide 17 · 数据并行语言表达：<code>forall</code></h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-17.jpg" alt="Slide 17：在假想数据并行语言中使用 forall 声明循环迭代相互独立" loading="lazy" /><figcaption>Slide 17：在假想数据并行语言中使用 forall 声明循环迭代相互独立</figcaption></figure>
+<p>为了避免手动编写繁琐的线程切分与同步样板代码，本页引入了一种<strong>假想的数据并行语言</strong>（in our fictitious data-parallel language），使用 <code>forall</code> 关键字直接声明循环迭代彼此独立：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// 声明各次循环迭代彼此独立</span>
+    forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
+}
+</code></pre>
 <ul>
-<li><strong>四核（Four Cores）</strong>：并行计算 4 个数组元素（4 条同时执行的指令流）。</li>
-<li><strong>十六核（Sixteen Cores）</strong>：并行计算 16 个数组元素（16 条同时执行的指令流）。</li>
+<li><strong>核心语义</strong>：程序员明确向系统声明<strong>循环的每一次迭代都是相互独立的</strong>（Loop iterations declared by the programmer to be independent）。</li>
+<li><strong>编译器自动并行化</strong>：有了这一高层信息，你可以自然地设想编译器能够自动生成适配多核硬件的并行多线程代码（With this information, you could imagine how a compiler might automatically generate parallel threaded code）。</li>
 </ul>
-<p>现代商用芯片的核心规模已经远远超过这一抽象示例：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">处理器芯片（年份）</th>
-<th style="text-align:left">核心规模与异构配置</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>Intel Arrow Lake (2025)</strong></td>
-<td style="text-align:left">20 个 CPU 核心（8 个性能核 Performance + 12 个能效核 Efficiency）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>Apple M4 (2024)</strong></td>
-<td style="text-align:left">10 个 CPU 核心（4 个性能核 + 6 个能效核）+ 10 个 GPU 核心</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>NVIDIA B200 GPU (2025)</strong></td>
-<td style="text-align:left">144 个流式多处理器（SM），共计 18,944 个“CUDA 核心”</td>
-</tr>
-</tbody>
-</table></div>
+<h3 id="slide-18-四核处理器并行计算四个元素">Slide 18 · 四核处理器：并行计算四个元素</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-18.jpg" alt="Slide 18：四核处理器同时运行四条独立指令流并行计算四个元素" loading="lazy" /><figcaption>Slide 18：四核处理器同时运行四条独立指令流并行计算四个元素</figcaption></figure>
+<p>将双核扩展为 <strong>2×2 布局的四核处理器</strong>（Four cores）：</p>
+<ul>
+<li>右侧芯片包含 4 个独立核心，每个核心各自配备一套完整的 <code>Fetch/Decode</code>、<code>ALU (Execute)</code> 和 <code>Execution Context</code>；</li>
+<li>左侧对应 4 条并行的输入 $\to$ 指令流 $\to$ 输出数据通路，同一时刻并行计算 4 个数组元素。</li>
+</ul>
+<h3 id="slide-19-十六核处理器并行计算十六个元素">Slide 19 · 十六核处理器：并行计算十六个元素</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-19.jpg" alt="Slide 19：十六核处理器以 4x4 阵列同时运行十六条指令流" loading="lazy" /><figcaption>Slide 19：十六核处理器以 4x4 阵列同时运行十六条指令流</figcaption></figure>
+<p>继续扩展至 <strong>4×4 布局的十六核处理器</strong>（Sixteen cores）：</p>
+<ul>
+<li><strong>图示底注</strong>：<strong>十六个核心，十六条同时执行的指令流</strong>（Sixteen cores, sixteen simultaneous instruction streams）；</li>
+<li>左侧 4×4 阵列表示 16 个元素同时经由 16 条独立指令流完成从输入到输出的并行计算；右侧对应 16 个完整核心，每个核心都可独立取指、译码并运行属于自己的指令流。</li>
+</ul>
+<h3 id="slide-20-真实芯片案例intel-arrow-lake2025">Slide 20 · 真实芯片案例：Intel Arrow Lake（2025）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-20.jpg" alt="Slide 20：Intel Arrow Lake 处理器裸片布局图展示性能核与能效核集群" loading="lazy" /><figcaption>Slide 20：Intel Arrow Lake 处理器裸片布局图展示性能核与能效核集群</figcaption></figure>
+<ul>
+<li><strong>幻灯片标注规格</strong>：<strong>20 个 CPU 核心</strong>（8 个性能核 + 12 个能效核，20 CPU cores: 8 performance + 12 efficiency）。</li>
+<li><strong>裸片布局解析</strong>：
+<ul>
+<li>芯片上下两排分布着 <strong>8 颗 Lion Cove 性能核</strong>（P-core #1 至 #8，蓝色区域），单核硅片面积大、面向高单线程性能；</li>
+<li>其间穿插排布着多组 <strong>Skymont 能效核集群</strong>（E-core cluster，绿色区域；左上角集群进一步标出了 4 颗 Skymont 小核及其共享的 1 MB + 1.5 MB + 1.5 MB = 4 MB L2 缓存，整个 4 核能效集群所占面积大致仅与 1 颗性能核相当；完整裸片照片共含 4 组集群，20 核 SKU 启用其中 3 组即 12 颗能效核）；</li>
+<li>芯片中轴线上是一条贯穿左右的 <strong>Ring Agent + L3 缓存标签</strong>（Ring Agent + L3 Cache Tags）环形互联总线，上下两侧整齐排列着 12 块紫色 <strong>2×1.5 MB L3 缓存</strong>切片（合计 36 MB L3），底缘可见 <code>PCI-Express 5.0</code> 接口区域。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-21-笔记本芯片案例apple-m42024">Slide 21 · 笔记本芯片案例：Apple M4（2024）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-21.jpg" alt="Slide 21：Apple M4 芯片裸片标注图集成异构 CPU 核心与 GPU 核心" loading="lazy" /><figcaption>Slide 21：Apple M4 芯片裸片标注图集成异构 CPU 核心与 GPU 核心</figcaption></figure>
+<ul>
+<li><strong>核心规格</strong>：
+<ul>
+<li><strong>10 个 CPU 核心</strong>（4 个性能核 + 6 个能效核，4 performance + 6 efficiency）；</li>
+<li><strong>10 个 GPU 核心</strong>（10 GPU Cores）。</li>
+</ul>
+</li>
+<li><strong>裸片模块标注解析</strong>：
+<ul>
+<li>上方大片蓝色区域为 <strong>10 颗 GPU 核心</strong>（<code>GPU1</code> 至 <code>GPU10</code>）及中央的 <code>GPU MISC</code> 控制逻辑；</li>
+<li>左侧红色区域为 <strong>4 颗性能核</strong>（<code>CPU Perf1</code> 至 <code>CPU Perf4</code>），上下两对核心之间夹着共享的 <code>Perf CPU cache</code> 与 <code>AMX</code> 矩阵加速单元；</li>
+<li>中下方紧凑排布的红色小块为 <strong>6 颗能效核</strong>（<code>eco1</code> 至 <code>eco6</code>，总标为 <code>CPU Eff.</code>），紧邻 <code>Eco CPU cache</code> 与 <code>AMX</code>；</li>
+<li>中上部黄色区域为系统级缓存（<code>SLC cache</code>），右侧深蓝色块分别为媒体引擎（<code>Media Engines</code>）和显示引擎（<code>Display Engine</code>），底部为 <code>Thunderbolt x4</code> 及其他 <code>I/O</code> 接口。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-22-数据中心-gpu-案例nvidia-b2002025">Slide 22 · 数据中心 GPU 案例：NVIDIA B200（2025）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-22.jpg" alt="Slide 22：NVIDIA B200 Blackwell 双裸片架构框图与高带宽互联标注" loading="lazy" /><figcaption>Slide 22：NVIDIA B200 Blackwell 双裸片架构框图与高带宽互联标注</figcaption></figure>
+<ul>
+<li><strong>幻灯片主标规格</strong>：<strong>144 个流多处理器</strong>（144 streaming multiprocessors, SMs），共计 <strong>18,944 个 CUDA 核心</strong>（原题写作 18944 &quot;CUDA cores&quot;）。</li>
+<li><strong>Blackwell 双裸片架构图关键标注</strong>：
+<ul>
+<li><strong>双裸片超高带宽互联</strong>：左右两颗对称裸片通过中缝的 <strong>NV-HBI</strong>（High Bandwidth Interface）以 <strong>10 TB/s</strong> 的 Die-to-Die 带宽融合为单一统一 GPU；</li>
+<li><strong>海量并行计算集群</strong>：每颗裸片含 4 个图形处理集群（<code>GRAPHICS PROCESSOR CLUSTER, GPC</code>），整卡共计 8 个 GPC（满血构型标注为 160 SMs per GPU: 640 Tensor Cores*，稠密 NVFP4 算力达 15 PetaFLOPS），由中央的 <code>GIGATHREAD ENGINE WITH MIG CONTROL</code> 负责大规模线程块调度与多实例隔离，两侧附带 <code>NVDEC</code> 视频解码单元；</li>
+<li><strong>高带宽存储与高速外部互联</strong>：上下边缘布置 8 组 <code>HBM CTRL</code>（支持高达 <strong>288 GB HBM3E</strong> 内存，12 层堆叠，带宽最高达 <strong>8 TB/s</strong>），芯片内部分布大容量 <code>L2 CACHE</code>；左侧提供 <strong>NVLink v5</strong>（1,800 GB/s 至 NVLink Switch）与 <strong>x16 PCIe Gen 6</strong>（256 GB/s CPU 主机接口），右侧提供 <strong>NVLink-C2C</strong>（900 GB/s 一致性 CPU-GPU 互联），左下角标注支持机密计算（Confidential Computing, TEE-I/O Capable）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-23-大规模-gpu-内部流多处理器阵列透视">Slide 23 · 大规模 GPU 内部流多处理器阵列透视</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-23.jpg" alt="Slide 23：144 个流多处理器 SM 规则排列的 GPU 内部逻辑阵列示意图" loading="lazy" /><figcaption>Slide 23：144 个流多处理器 SM 规则排列的 GPU 内部逻辑阵列示意图</figcaption></figure>
+<ul>
+<li><strong>标题与核心规模</strong>：NVIDIA B200 GPU（2025）——144 个流多处理器（SMs），18,944 个 CUDA 核心。</li>
+<li><strong>图示细节说明</strong>：本页引用了一张高度规整的 144-SM GPU 内部结构示意图（图顶原始标签为 <code>Nvidia GH100, 8x GPC, 72x TPC, 144x SM, 48MB L2 Cache, 6144-Bit HBM, 5nm TSMC (Estimate)</code>），直观展现旗舰数据中心 GPU 极度规整的硅片复制哲学：
+<ul>
+<li>顶部为 <code>16x Lane PCIe Host Interface</code> 与橙色的 <code>GigaThread Engine</code>（标注负责 Thread Block Scheduling to SMs）；</li>
+<li>主体由上下各 4 个、共 <strong>8 个 GPC</strong> 构成（左上角为 3D GPC，其余 7 个为 Compute GPC），细分为 <strong>72 个 TPC</strong> 与 <strong>144 个 SM</strong>（大片紧密排列的亮绿色计算单元阵列）；</li>
+<li>芯片正中为两块各 24 MB、合计 <strong>48 MB 的共享 L2 缓存</strong>（每个 512-bit 内存控制器对应 4 MB）；</li>
+<li>左右两侧对称排布 <strong>6 组 1024-bit HBM 堆栈</strong>（共 6144-bit 显存位宽），底部为 <strong>NVLinks</strong> 高速互联接口。</li>
+</ul>
+</li>
+</ul>
 <hr>
-<h2 id="三核心思想二simd-向量化执行与控制流分歧">三、核心思想二：SIMD 向量化执行与控制流分歧</h2>
-<h3 id="31-通过共享指令流摊薄控制开销">3.1 通过共享指令流摊薄控制开销</h3>
-<p>重新审视上面的 <code>forall</code> 版 <code>sinx</code> 程序，它还有一个极其关键的结构特征：<strong>并行性存在于循环的各个迭代之间，且所有迭代执行的指令序列完全相同</strong>——都在对单个输入浮点数求 $\sin(x)$。</p>
-<p><strong>思想 #2（Idea #2）</strong>：增加 ALU 数量以提升算力，同时<strong>将管理单条指令流的硬件成本与复杂度均摊（Amortize）到多个 ALU 上</strong>。</p>
-<p>这就是 <strong>SIMD（Single Instruction, Multiple Data，单指令多数据）</strong>处理模式：</p>
-<ul>
-<li>核心内仅需一套 <code>Fetch/Decode</code> 单元和一套扩展后的 <code>Execution Context</code>（向量寄存器文件）；</li>
-<li>同一条指令被同时广播给 8 个 ALU（<code>ALU 0</code> 至 <code>ALU 7</code>）；</li>
-<li>所有 ALU 在同一时钟周期并行对各自通道的数据执行相同运算。</li>
-</ul>
-<h3 id="32-从标量代码到-avx-向量内联函数intrinsics">3.2 从标量代码到 AVX 向量内联函数（Intrinsics）</h3>
-<p>回顾原始标量程序，编译后的标量指令（<code>ld r0</code>、<code>mul r1, r0, r0</code>、<code>st</code>）每次在 32 位标量寄存器上处理 1 个数组元素。</p>
-<p>在现代 x86 CPU 上，C 程序员可以使用 <strong>AVX 内联函数（Intrinsics）</strong>直接操控 256 位向量寄存器（<code>__m256</code>，可同时容纳 8 个 32 位单精度 <code>float</code>），每次循环步进 <code>i += 8</code>，同时计算 8 个元素的正弦值：</p>
-<pre><code class="hljs language-c"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;immintrin.h&gt;</span> </span>
-<span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span> 
-{ 
-   <span class="hljs-type">float</span> three_fact = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3! </span>
-   <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i+=<span class="hljs-number">8</span>) 
-   { 
-       __m256 origx = _mm256_load_ps(&amp;x[i]); 
-    __m256 value = origx; 
-    __m256 numer = _mm256_mul_ps(origx, _mm256_mul_ps(origx, origx)); 
-    __m256 denom = _mm256_broadcast_ss(&amp;three_fact); 
-    <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>; 
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++) 
-    {  
-       <span class="hljs-comment">// value += sign * numer / denom </span>
-       __m256 tmp = _mm256_div_ps(_mm256_mul_ps(_mm256_set1ps(sign), numer), denom); 
-       value = _mm256_add_ps(value, tmp); 
-       numer = _mm256_mul_ps(numer, _mm256_mul_ps(origx, origx)); 
-       denom = _mm256_mul_ps(denom, _mm256_broadcast_ss((<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>))); 
-       sign *= <span class="hljs-number">-1</span>; 
-      } 
-      _mm256_store_ps(&amp;result[i], value); 
-   } 
+<h2 id="四核心思想二simd-向量执行与控制流发散slides-2441">四、核心思想二：SIMD 向量执行与控制流发散（Slides 24–41）</h2>
+<h3 id="slide-24-观察数据并行代码的另一重要性质">Slide 24 · 观察数据并行代码的另一重要性质</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-24.jpg" alt="Slide 24：forall 循环中所有迭代执行完全相同的运算逻辑" loading="lazy" /><figcaption>Slide 24：forall 循环中所有迭代执行完全相同的运算逻辑</figcaption></figure>
+<p>再次审视我们在假想数据并行语言中的 <code>sinx</code> 程序：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// 声明各次循环迭代彼此独立</span>
+    forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
 }
 </code></pre>
-<div class="callout"><p><strong>课件代码说明</strong>：以上严格保留课件第 28 页代码原貌（第 29 页同步将 <code>_mm256_set1ps(sign)</code> 写作 <code>_mm256_broadcast_ss(sign)</code> 且将参数名写作 <code>sinx</code>）。在标准 Intel AVX C Intrinsics 中，广播标量浮点数的接口为 <code>_mm256_set1_ps(float)</code>，而 <code>_mm256_broadcast_ss(float const*)</code> 接受指向浮点数的指针。</p>
-</div>
-<p>该向量程序编译后生成真正的 SIMD 向量机器指令，操作 256 位向量寄存器（课件汇编示意写作 <code>vloadps</code> / <code>vmulps</code> / <code>vstoreps</code> 与 <code>xmm</code> 寄存器，实际 AVX 256 位架构寄存器为 <code>ymm0</code>–<code>ymm15</code>），单条指令即可并行处理 8 个数组元素：</p>
-<pre><code class="hljs">vloadps   xmm0, addr[r1]
-vmulps    xmm1, xmm0, xmm0
-vmulps    xmm1, xmm1, xmm0
+<ul>
+<li><strong>关键观察</strong>：这段代码还具有另一个极为重要的性质——<strong>并行性存在于循环的各个迭代之间，且所有迭代执行的都是完全相同的操作：对单个输入数值求正弦值</strong>（Another interesting property of this code: Parallelism is across iterations of the loop. All the iterations of the loop do the same thing: evaluate the sine of a single input number）。</li>
+<li>既然成百上千个数据元素都在执行同一套运算步骤，我们就不必为每个元素都重复配置一套昂贵的取指与译码控制电路。</li>
+</ul>
+<h3 id="slide-25-核心思想二增加-alu-实现-simd-向量处理">Slide 25 · 核心思想二：增加 ALU 实现 SIMD 向量处理</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-25.jpg" alt="Slide 25：单核内部配备 8 个 ALU 共享同一取指译码单元的 SIMD 核心结构" loading="lazy" /><figcaption>Slide 25：单核内部配备 8 个 ALU 共享同一取指译码单元的 SIMD 核心结构</figcaption></figure>
+<ul>
+<li><strong>核心思想 2</strong>（Idea #2）：<strong>将管理单条指令流的成本与硬件复杂度分摊到许多个 ALU 上</strong>（Amortize cost/complexity of managing an instruction stream across many ALUs）。</li>
+<li><strong>SIMD 处理</strong>（Single Instruction, Multiple Data，单指令多数据）：
+<ul>
+<li><strong>同一条指令被广播给核心内的所有 ALU</strong>（Same instruction broadcast to all ALUs）；</li>
+<li><strong>在所有 ALU 上同步并行执行</strong>（Executed in parallel on all ALUs）。</li>
+</ul>
+</li>
+<li><strong>图示剖析</strong>：左侧单核内部依然只有 <strong>1 套</strong>橙色的 <code>Fetch/Decode</code> 前端，但下方原本的 1 个 ALU 扩展成了 <strong>8 个并排的 ALU</strong>（<code>ALU 0</code> 至 <code>ALU 7</code>）；底部的蓝灰色 <code>Execution Context</code> 寄存器也相应加宽为 <strong>8 路向量寄存器</strong>（每条寄存器细分为 8 个数据通道），以便在同一时钟周期同时供给 8 组操作数。</li>
+</ul>
+<h3 id="slide-26-传统标量指令流无法自动利用-simd-硬件">Slide 26 · 传统标量指令流无法自动利用 SIMD 硬件</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-26.jpg" alt="Slide 26：传统标量指令流在 8 宽 SIMD 核心上每次仅处理一个元素" loading="lazy" /><figcaption>Slide 26：传统标量指令流在 8 宽 SIMD 核心上每次仅处理一个元素</figcaption></figure>
+<p>右侧列出原先编译得到的标量汇编序列：</p>
+<pre><code class="hljs">ld   r0, addr[r1]
+mul  r1, r0, r0
+mul  r1, r1, r0
 ...
-...
-...
-...
-...
-...
-vstoreps  addr[xmm2], xmm0
+st   addr[r2], r0
 </code></pre>
-<p>将<strong>多核（Idea #1）</strong>与 <strong>SIMD（Idea #2）</strong>叠加：一颗 <strong>16 核、每核 8 宽 SIMD</strong> 的处理器芯片共拥有 <strong>128 个 ALU</strong>，运行 <strong>16 条同时执行的指令流</strong>，每个时钟周期可并行处理 <strong>128 个数组元素</strong>。同时，采用 <code>forall</code> 这样的数据并行抽象，使得编译器能够同时知晓“迭代间相互独立”和“大量数据执行同一循环体”，从而自动生成兼顾<strong>跨核多线程</strong>与<strong>核内 SIMD 向量指令</strong>的高效代码。</p>
-<h3 id="33-条件分支执行与-simd-掩码masking">3.3 条件分支执行与 SIMD 掩码（Masking）</h3>
-<p>当数据并行代码包含条件分支（<code>if / else</code>）时，SIMD 硬件如何处理？考虑对输入数组 <code>A</code> 的每个元素执行如下逻辑并输出至 <code>result</code>：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// &lt;unconditional code&gt;</span>
+<ul>
+<li><strong>问题回顾</strong>：回顾最初编译生成的程序——该指令流使用<strong>标量指令</strong>操作<strong>标量寄存器</strong>（例如 32 位浮点数），<strong>每次只处理一个数组元素</strong>（Instruction stream processes one array element at a time using scalar instructions on scalar registers, e.g., 32-bit floats）。</li>
+<li>若直接将该标量二进制程序放到左侧拥有 8 个 ALU 的 SIMD 核心上运行，每个时钟周期仅有 1 个 ALU 在工作，其余 7 个 ALU 全部闲置。</li>
+</ul>
+<h3 id="slide-27-标量程序对照视图">Slide 27 · 标量程序对照视图</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-27.jpg" alt="Slide 27：标量 C 代码与标量汇编指令的对应关系" loading="lazy" /><figcaption>Slide 27：标量 C 代码与标量汇编指令的对应关系</figcaption></figure>
+<p>本页将原始标量 C 代码与编译所得的标量汇编并排呈现，作为后续向量化版本的对照基准：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
+}
+</code></pre>
+<pre><code class="hljs">ld   r0, addr[r1]
+mul  r1, r0, r0
+mul  r1, r1, r0
+...
+st   addr[r2], r0
+</code></pre>
+<ul>
+<li><strong>原始编译程序</strong>：使用标量指令操作标量寄存器（例如 32 位 <code>float</code>），每次循环仅处理一个数组元素。</li>
+</ul>
+<h3 id="slide-28-向量程序使用-avx-内建函数intrinsics">Slide 28 · 向量程序：使用 AVX 内建函数（Intrinsics）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-28.jpg" alt="Slide 28：使用 x86 AVX Intrinsics 改写的 8 路向量化 sinx 程序" loading="lazy" /><figcaption>Slide 28：使用 x86 AVX Intrinsics 改写的 8 路向量化 sinx 程序</figcaption></figure>
+<p>C 语言程序员可以直接调用处理器提供的 <strong>AVX 内建函数</strong>（Intrinsics available to C programmers），手动将 <code>sinx</code> 改写为每次步进 8 个元素（图中红框重点标出 <code>i+=8</code>）的 8 路单精度浮点向量程序：</p>
+<pre><code class="hljs language-c"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;immintrin.h&gt;</span></span>
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-type">float</span> three_fact = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i += <span class="hljs-number">8</span>)
+    {
+        __m256 origx = _mm256_load_ps(&amp;x[i]);
+        __m256 value = origx;
+        __m256 numer = _mm256_mul_ps(origx, _mm256_mul_ps(origx, origx));
+        __m256 denom = _mm256_broadcast_ss(&amp;three_fact);
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            <span class="hljs-comment">// value += sign * numer / denom</span>
+            __m256 tmp = _mm256_div_ps(_mm256_mul_ps(_mm256_set1ps(sign), numer), denom);
+            value = _mm256_add_ps(value, tmp);
+
+            numer = _mm256_mul_ps(numer, _mm256_mul_ps(origx, origx));
+            denom = _mm256_mul_ps(denom, _mm256_broadcast_ss((<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>)));
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        _mm256_store_ps(&amp;result[i], value);
+    }
+}
+</code></pre>
+<ul>
+<li><strong>代码要点</strong>：<code>__m256</code> 表示 256 位向量寄存器类型，可容纳 8 个 32 位单精度浮点数；<code>_mm256_load_ps</code> 与 <code>_mm256_store_ps</code> 一次性读写 8 个连续元素；<code>_mm256_mul_ps</code>、<code>_mm256_div_ps</code> 与 <code>_mm256_add_ps</code> 对全部 8 个通道并行执行算术运算。（注：原幻灯片为示意写法，实际 AVX 头文件中的广播函数名为 <code>_mm256_set1_ps</code>，而 <code>_mm256_broadcast_ss</code> 接收 <code>float const*</code> 指针。）</li>
+</ul>
+<h3 id="slide-29-向量程序及其编译生成的向量汇编指令">Slide 29 · 向量程序及其编译生成的向量汇编指令</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-29.jpg" alt="Slide 29：AVX 向量化 C 程序编译生成 256 位向量汇编指令序列" loading="lazy" /><figcaption>Slide 29：AVX 向量化 C 程序编译生成 256 位向量汇编指令序列</figcaption></figure>
+<p>左侧展示向量化 <code>sinx</code> 代码（本页输出参数名写作 <code>float* sinx</code>，符号广播写作 <code>_mm256_broadcast_ss(sign)</code>）；右侧给出编译生成的 256 位向量汇编指令序列：</p>
+<pre><code class="hljs language-c"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;immintrin.h&gt;</span></span>
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* sinx)</span>
+{
+    <span class="hljs-type">float</span> three_fact = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i += <span class="hljs-number">8</span>)
+    {
+        __m256 origx = _mm256_load_ps(&amp;x[i]);
+        __m256 value = origx;
+        __m256 numer = _mm256_mul_ps(origx, _mm256_mul_ps(origx, origx));
+        __m256 denom = _mm256_broadcast_ss(&amp;three_fact);
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            <span class="hljs-comment">// value += sign * numer / denom</span>
+            __m256 tmp = _mm256_div_ps(_mm256_mul_ps(_mm256_broadcast_ss(sign), numer), denom);
+            value = _mm256_add_ps(value, tmp);
+
+            numer = _mm256_mul_ps(numer, _mm256_mul_ps(origx, origx));
+            denom = _mm256_mul_ps(denom, _mm256_broadcast_ss((<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>)));
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        _mm256_store_ps(&amp;sinx[i], value);
+    }
+}
+</code></pre>
+<pre><code class="hljs">vloadps  xmm0, addr[r1]
+vmulps   xmm1, xmm0, xmm0
+vmulps   xmm1, xmm1, xmm0
+...
+...
+...
+...
+...
+...
+vstoreps addr[xmm2], xmm0
+</code></pre>
+<ul>
+<li><strong>编译结果说明</strong>：编译后的程序使用<strong>向量指令</strong>操作 <strong>256 位向量寄存器</strong>，<strong>同时处理八个数组元素</strong>（Processes eight array elements simultaneously using vector instructions on 256-bit vector registers）。（注：幻灯片汇编示意沿用了 <code>xmm</code> 命名，实际 x86 AVX 256 位寄存器名为 <code>ymm0</code>–<code>ymm15</code>。）</li>
+</ul>
+<h3 id="slide-30-16-个-simd-核心同时并行处理-128-个元素">Slide 30 · 16 个 SIMD 核心：同时并行处理 128 个元素</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-30.jpg" alt="Slide 30：16 核与每核 8 宽 SIMD 结合总计 128 个 ALU 并行处理 128 个元素" loading="lazy" /><figcaption>Slide 30：16 核与每核 8 宽 SIMD 结合总计 128 个 ALU 并行处理 128 个元素</figcaption></figure>
+<p>将<strong>多核</strong>（Idea #1）与<strong>核内 SIMD</strong>（Idea #2）正交组合：</p>
+<ul>
+<li><strong>硬件规模</strong>：右侧为 4×4 阵列的 <strong>16 个核心</strong>，每颗核心配备 1 套 <code>Fetch/Decode</code> 前端、<strong>8 个 SIMD ALU</strong> 以及 8 宽向量执行上下文；</li>
+<li><strong>图示底部汇总</strong>：<strong>16 个核心、128 个 ALU、16 条同时执行的指令流</strong>（16 cores, 128 ALUs, 16 simultaneous instruction streams）；</li>
+<li><strong>数据吞吐</strong>：左侧 16 条指令流中，每条指令流一次读入 8 个小方框代表的数据元素、输出 8 个计算结果，整颗芯片在同一时钟周期可并行推进 <strong>128 个元素</strong>的计算。</li>
+</ul>
+<h3 id="slide-31-数据并行抽象对多核与-simd-的统一价值">Slide 31 · 数据并行抽象对多核与 SIMD 的统一价值</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-31.jpg" alt="Slide 31：forall 数据并行抽象同时赋能编译器生成多核线程与 SIMD 向量代码" loading="lazy" /><figcaption>Slide 31：forall 数据并行抽象同时赋能编译器生成多核线程与 SIMD 向量代码</figcaption></figure>
+<p>回到假想数据并行语言的 <code>forall</code> 程序：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// 声明各次循环迭代彼此独立</span>
+    forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
+}
+</code></pre>
+<ul>
+<li><strong>编译器洞察</strong>：编译器既知道所有循环迭代相互独立，又知道<strong>同一段循环体将被反复执行在大量数据元素上</strong>（Compiler understands loop iterations are independent, and that same loop body will be executed on a large number of data elements）。</li>
+<li><strong>双重代码生成</strong>：这一高层数据并行抽象使编译器能够<strong>同时自动生成多核并行线程代码以及核内 SIMD 向量指令</strong>（Abstraction facilitates automatic generation of both multi-core parallel code, and vector instructions to make use of SIMD processing capabilities within a core），而无需程序员手写底层 <code>pthreads</code> 与 AVX 内建函数。</li>
+</ul>
+<h3 id="slide-32-条件分支在-simd-上如何执行第-1-步分支前">Slide 32 · 条件分支在 SIMD 上如何执行？（第 1 步：分支前）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-32.jpg" alt="Slide 32：SIMD 面临 if-else 条件分支时的无条件代码执行阶段" loading="lazy" /><figcaption>Slide 32：SIMD 面临 if-else 条件分支时的无条件代码执行阶段</figcaption></figure>
+<p>假设下面这段包含 <code>if-else</code> 条件分支的逻辑要对输入数组 <code>A</code> 的每一个元素执行，并将结果写入输出数组 <code>result</code>：</p>
+<pre><code class="hljs language-c">&lt;unconditional code&gt;
 <span class="hljs-type">float</span> x = A[i];
 
 <span class="hljs-keyword">if</span> (x &gt; <span class="hljs-number">0</span>) {
@@ -308,337 +638,774 @@ vstoreps  addr[xmm2], xmm0
     x = <span class="hljs-number">2.f</span> * tmp;
 }
 
-<span class="hljs-comment">// &lt;resume unconditional code&gt;</span>
+&lt;resume unconditional code&gt;
 result[i] = x;
 </code></pre>
-<p>假设 8 个 SIMD ALU 同时处理 8 个元素，条件 <code>x &gt; 0</code> 的求值结果在 8 条通道上依次为 <code>T, T, F, T, F, F, F, F</code>（3 个通道为真，5 个通道为假）。由于 8 个 ALU 共享同一条指令流，处理器无法让不同 ALU 同时取不同的指令，只能采用<strong>掩码执行（Predication / Masking）</strong>：</p>
-<ol>
-<li><strong>执行 <code>if</code> 分支</strong>：广播 <code>if</code> 分支的 3 条指令到全部 8 个 ALU，仅保留掩码为 <code>T</code> 的 ALU 1、ALU 2、ALU 4 的输出结果，<strong>屏蔽（丢弃）其余 5 个 ALU 的输出</strong>；</li>
-<li><strong>执行 <code>else</code> 分支</strong>：反转掩码，广播 <code>else</code> 分支的 2 条指令到全部 8 个 ALU，仅保留掩码为 <code>F</code> 的 5 个 ALU 的输出，<strong>屏蔽 ALU 1、ALU 2、ALU 4 的输出</strong>；</li>
-<li><strong>分支汇合之后</strong>：恢复全 1 掩码，在 <code>&lt;resume unconditional code&gt;</code> 处（<code>result[i] = x;</code>）重新以全 8 个 ALU 的满性能继续执行。</li>
-</ol>
-<figure class="book-figure"><img src="../assets/images/03_basicarch_s34.png" alt="课件 Slide 34：8 宽 SIMD 条件分支的掩码执行示意图。当条件 x &gt; 0 在 8 条通道上求值为 T, T, F, T, F, F, F, F 时，执行 if 分支期间有 5 个 ALU 被红色叉号屏蔽，执行 else 分支期间有 3 个 ALU 被屏蔽；并非所有 ALU 都在做有效工作，最坏情况下仅能发挥 1/8 的峰值性能。" loading="lazy" /><figcaption>课件 Slide 34：8 宽 SIMD 条件分支的掩码执行示意图。当条件 x &gt; 0 在 8 条通道上求值为 T, T, F, T, F, F, F, F 时，执行 if 分支期间有 5 个 ALU 被红色叉号屏蔽，执行 else 分支期间有 3 个 ALU 被屏蔽；并非所有 ALU 都在做有效工作，最坏情况下仅能发挥 1/8 的峰值性能。</figcaption></figure>
-<p>由此可见，条件分支期间并非所有 ALU 都在做有效功——在最坏情况下（例如 8 条通道中仅 1 条进入极长分支），8 宽 SIMD 仅能达到 <strong>$1/8$ 的峰值算力</strong>。</p>
-<h3 id="34-关键术语指令流一致性-vs-分歧执行">3.4 关键术语：指令流一致性 vs 分歧执行</h3>
 <ul>
-<li><strong>指令流一致性（Instruction Stream Coherence / Coherent Execution）</strong>：同一指令序列适用于所有被同时操作的数据元素。
+<li><strong>图示解读</strong>：左侧向下箭头表示时间轴（Time / clocks），横排为同一核心内的 8 个 SIMD 执行通道（<code>ALU 1</code>、<code>ALU 2</code>、…、<code>ALU 8</code>）。在抵达条件语句 <code>if (x &gt; 0)</code> 之前，所有 8 个 ALU 同步满载执行 <code>&lt;unconditional code&gt;</code> 与 <code>float x = A[i];</code>。</li>
+</ul>
+<h3 id="slide-33-条件分支在-simd-上如何执行第-2-步条件求值">Slide 33 · 条件分支在 SIMD 上如何执行？（第 2 步：条件求值）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-33.jpg" alt="Slide 33：8 个 SIMD 通道各自求值条件得到真假掩码" loading="lazy" /><figcaption>Slide 33：8 个 SIMD 通道各自求值条件得到真假掩码</figcaption></figure>
 <ul>
-<li>指令流一致性是高效利用 <strong>SIMD</strong> 计算资源的必要条件；</li>
-<li>指令流一致性<strong>不是</strong>高效利用<strong>多核</strong>并行化的必要条件，因为每个核心都拥有独立的取指/译码器，可以并行执行完全不同的指令流。</li>
+<li><strong>执行步进</strong>：时间推进至条件判断 <code>if (x &gt; 0)</code>。</li>
+<li><strong>图示解读</strong>：8 个 ALU 各自对本通道负责的 <code>x</code> 求值，得到 8 位布尔掩码（图中从左到右依次为 <strong>T、T、F、T、F、F、F、F</strong>）：
+<ul>
+<li><code>ALU 1</code>、<code>ALU 2</code>、<code>ALU 4</code> 判定为 <strong>T</strong>（True，黄色字母），需要走 <code>if</code> 分支；</li>
+<li><code>ALU 3</code>、<code>ALU 5</code>、<code>ALU 6</code>、<code>ALU 7</code>、<code>ALU 8</code> 判定为 <strong>F</strong>（False，灰白色字母），需要走 <code>else</code> 分支。</li>
 </ul>
 </li>
-<li><strong>分歧执行（Divergent Execution）</strong>：缺乏指令流一致性的状态（同一 SIMD 向量组内的不同元素走向不同的控制流路径）。</li>
-<li><strong>重要辨析</strong>：切勿将“指令流一致性（Instruction Stream Coherence）”与课程后续核心主题<strong>“缓存一致性（Cache Coherence）”</strong>相混淆。</li>
+<li>由于这 8 个 ALU 共享唯一一条指令流，核心不可能在同一周期内让一部分 ALU 执行 <code>if</code> 体、另一部分同时执行 <code>else</code> 体。</li>
 </ul>
-<h3 id="35-现代-cpu-显式-simd-vs-现代-gpu-隐式-simd">3.5 现代 CPU 显式 SIMD vs 现代 GPU 隐式 SIMD</h3>
-<h4>现代 CPU 上的显式 SIMD（Explicit SIMD）</h4>
-<ul>
-<li><strong>指令集宽度</strong>：SSE 指令为 128 位运算（$4 \times 32$ 位单精度或 $2 \times 64$ 位双精度）；AVX 指令为 256 位运算（$8 \times 32$ 位或 $4 \times 64$ 位）。</li>
-<li><strong>编译期向量化</strong>：向量指令由编译器在编译期生成，来源有三：
+<h3 id="slide-34-掩码屏蔽maskalu-输出与性能折损">Slide 34 · 掩码屏蔽（Mask）ALU 输出与性能折损</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-34.jpg" alt="Slide 34：通过执行掩码先后串行执行 if 与 else 分支并丢弃未激活 ALU 输出" loading="lazy" /><figcaption>Slide 34：通过执行掩码先后串行执行 if 与 else 分支并丢弃未激活 ALU 输出</figcaption></figure>
+<p>面对通道间的条件分化，SIMD 核心通过<strong>掩码屏蔽并丢弃未命中 ALU 的输出</strong>（Mask / discard output of ALU），<strong>先后串行执行两个分支的指令</strong>：</p>
 <ol>
-<li>程序员通过内联函数（Intrinsics）显式指定；</li>
-<li>程序员借助并行语言语义（如 <code>forall</code>）显式传达；</li>
-<li>编译器对循环做自动依赖分析推断（难题——即便最顶级的编译器在任意 C/C++ 代码上也表现不佳）。</li>
+<li><strong>先执行 <code>if</code> 分支</strong>（右侧黄色高亮的三行语句：<code>float tmp = exp(x, 5.f);</code>、<code>tmp *= kMyConst1;</code>、<code>x = tmp + kMyConst2;</code>）：仅判定为 <code>T</code> 的 <code>ALU 1</code>、<code>ALU 2</code>、<code>ALU 4</code> 执行有效计算（黄色实心竖条），其余 5 个 ALU 被掩码屏蔽（标以红色 <code>×</code>），其计算结果被丢弃；</li>
+<li><strong>再执行 <code>else</code> 分支</strong>（右侧浅蓝色高亮的两行语句：<code>float tmp = kMyConst1;</code>、<code>x = 2.f * tmp;</code>）：此时判定为 <code>F</code> 的 <code>ALU 3</code>、<code>ALU 5</code>、<code>ALU 6</code>、<code>ALU 7</code>、<code>ALU 8</code> 执行有效计算（浅蓝色实心竖条），而 <code>ALU 1</code>、<code>ALU 2</code>、<code>ALU 4</code> 则被屏蔽（标以红色 <code>×</code>）。</li>
 </ol>
-</li>
-<li><strong>为何称“显式 SIMD”</strong>：SIMD 并行化在<strong>编译期</strong>完成，反汇编二进制程序可以直接看到 <code>vstoreps</code>、<code>vmulps</code> 等向量指令。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/03_basicarch_s39.png" alt="课件 Slide 39：Intel Core i9 (Coffee Lake) 架构示意图及 CMU 校内实验机器配置。芯片包含 8 个核心，每个核心拥有 1 套取指/译码单元、8 个 SIMD ALU（对应 AVX2 向量指令）与 1 套执行上下文。右侧列出 CMU 校内机器参数：GHC 机器为 4 核 × 8 宽 SIMD；GHC 5207（旧 GHC 3000）为 6 核 × 4 宽 SIMD；latedays 集群 CPU 为 6 核 × 8 宽 SIMD。" loading="lazy" /><figcaption>课件 Slide 39：Intel Core i9 (Coffee Lake) 架构示意图及 CMU 校内实验机器配置。芯片包含 8 个核心，每个核心拥有 1 套取指/译码单元、8 个 SIMD ALU（对应 AVX2 向量指令）与 1 套执行上下文。右侧列出 CMU 校内机器参数：GHC 机器为 4 核 × 8 宽 SIMD；GHC 5207（旧 GHC 3000）为 6 核 × 4 宽 SIMD；latedays 集群 CPU 为 6 核 × 8 宽 SIMD。</figcaption></figure>
-<h4>现代 GPU 上的隐式 SIMD（Implicit SIMD）</h4>
 <ul>
-<li><strong>运行期硬件向量化</strong>：编译器生成的是<strong>标量二进制代码</strong>（标量指令），但处理器硬件接口本身就是数据并行的——<strong>永远将程序的 $N$ 个实例捆绑在一起同时运行</strong>：<pre><code class="hljs language-c">execute(my_function, N)  <span class="hljs-comment">// execute my_function N times</span>
+<li><strong>核心代价</strong>：
+<ul>
+<li><strong>并非所有 ALU 都在做有用功</strong>（Not all ALUs do useful work!）；</li>
+<li><strong>最坏情况：仅发挥峰值性能的 $1/8$</strong>（Worst case: 1/8 peak performance —— 例如 8 个元素中仅有 1 个落入开销巨大的分支，其余 7 个 ALU 全程陪跑浪费）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-35-分支汇合后恢复满载性能">Slide 35 · 分支汇合后：恢复满载性能</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-35.jpg" alt="Slide 35：if-else 结束后所有 8 个 ALU 重新汇合全速执行后续无条件代码" loading="lazy" /><figcaption>Slide 35：if-else 结束后所有 8 个 ALU 重新汇合全速执行后续无条件代码</figcaption></figure>
+<ul>
+<li><strong>分支汇合恢复全速</strong>：<strong>分支之后继续以全性能执行</strong>（After branch: continue at full performance）。</li>
+<li><strong>图示解读</strong>：当 <code>if</code> 与 <code>else</code> 两条路径均执行完毕、控制流重新汇合到 <code>&lt;resume unconditional code&gt;</code> 与 <code>result[i] = x;</code> 后，掩码全部解除，所有 8 个 ALU 重新同步满载运行，恢复 100% 的 SIMD 吞吐效率。</li>
+</ul>
+<h3 id="slide-36-核心术语指令流一致性与发散执行">Slide 36 · 核心术语：指令流一致性与发散执行</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-36.jpg" alt="Slide 36：指令流一致性与发散执行定义" loading="lazy" /><figcaption>Slide 36：指令流一致性与发散执行定义</figcaption></figure>
+<ul>
+<li><strong>指令流一致性</strong>（Instruction stream coherence，又称一致执行 / coherent execution）：
+<ul>
+<li>同一段指令序列适用于同时被处理的所有数据元素；</li>
+<li>一致执行是高效利用 <strong>SIMD 处理资源</strong>的必要条件；</li>
+<li>但一致执行<strong>并不是跨核心并行化的必要条件</strong>，因为每个核心都具备独立取指与译码不同指令流的能力。</li>
+</ul>
+</li>
+<li><strong>发散执行</strong>（Divergent execution）：
+<ul>
+<li>缺乏指令流一致性的状态（同一 SIMD 向量内各通道走向不同的控制流分支）。</li>
+</ul>
+</li>
+<li><strong>重要区分</strong>：切勿将这里的<strong>指令流一致性</strong>（instruction stream coherence）与<strong>缓存一致性</strong>（cache coherence，本课程后续的重大核心主题）混淆。</li>
+</ul>
+<h3 id="slide-37-现代-cpu-上的-simd-执行显式-simd">Slide 37 · 现代 CPU 上的 SIMD 执行（显式 SIMD）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-37.jpg" alt="Slide 37：现代 CPU 的 SSE 与 AVX 显式 SIMD 指令集及编译期向量化机制" loading="lazy" /><figcaption>Slide 37：现代 CPU 的 SSE 与 AVX 显式 SIMD 指令集及编译期向量化机制</figcaption></figure>
+<ul>
+<li><strong>主流 x86 SIMD 指令集宽度</strong>：
+<ul>
+<li><strong>SSE 指令</strong>：128 位运算，可处理 $4 \times 32\text{ bit}$ 或 $2 \times 64\text{ bit}$（即 4 宽单精度浮点向量）；</li>
+<li><strong>AVX 指令</strong>：256 位运算，可处理 $8 \times 32\text{ bit}$ 或 $4 \times 64\text{ bit}$（即 8 宽单精度浮点向量）。</li>
+</ul>
+</li>
+<li><strong>向量指令由编译器生成</strong>（Instructions are generated by the compiler），常见来源有三种：
+<ul>
+<li>程序员调用内建函数（intrinsics）显式请求向量化；</li>
+<li>通过并行语言语义传达并行性（如前文的 <code>forall</code> 示例）；</li>
+<li>编译器通过对普通循环进行依赖分析自动推断并行性（自动向量化非常困难，即便是顶尖编译器面对任意 C/C++ 代码也往往力不从心）。</li>
+</ul>
+</li>
+<li><strong>核心术语——显式 SIMD</strong>（explicit SIMD）：SIMD 并行化是在<strong>编译期</strong>完成的：
+<ul>
+<li>你可以直接检查生成的程序二进制文件，在反汇编结果中亲眼看到向量指令（例如 <code>vstoreps</code>、<code>vmulps</code> 等）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-38-现代-gpu-上的-simd-执行隐式-simd">Slide 38 · 现代 GPU 上的 SIMD 执行（隐式 SIMD）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-38.jpg" alt="Slide 38：现代 GPU 的隐式 SIMD 执行模式与数据并行硬件接口" loading="lazy" /><figcaption>Slide 38：现代 GPU 的隐式 SIMD 执行模式与数据并行硬件接口</figcaption></figure>
+<ul>
+<li><strong>隐式 SIMD</strong>（Implicit SIMD）：
+<ul>
+<li>编译器生成的是<strong>标量二进制指令</strong>（scalar instructions，指令流本身仅描述单个数据实例的计算）；</li>
+<li>但在硬件上，该程序的 $N$ 个实例<strong>总是被同时一起运行</strong>：<pre><code class="hljs language-c">execute(my_function, N) <span class="hljs-comment">// 同时执行 my_function N 次</span>
 </code></pre>
 </li>
-<li><strong>硬件负责锁步执行</strong>：由硬件（而非编译器）负责在 SIMD ALU 上同时执行来自多个程序实例的相同指令，分别操作各自的数据。</li>
-<li><strong>更宽的 SIMD 宽度与更严重的分歧代价</strong>：现代 GPU 的 SIMD 宽度通常在 <strong>8 到 32</strong> 之间（例如 NVIDIA GTX 480 拥有 15 个核心，每核 32 个 SIMD ALU，峰值 1.3 TFLOPS）。在 32 宽 SIMD 上，控制流分歧会成为严重性能瓶颈——编写糟糕的代码可能仅能发挥机器峰值算力的 <strong>$1/32$</strong>！</li>
+<li>换言之，<strong>硬件本身的接口就是数据并行的</strong>（the interface to the hardware itself is data-parallel）；</li>
+<li>由<strong>硬件</strong>（而非编译器）负责把来自多个程序实例的同一条指令，同时调度到 SIMD ALU 上对不同数据执行。</li>
 </ul>
-<h3 id="36-并行执行机制阶段总结">3.6 并行执行机制阶段总结</h3>
-<p>现代处理器中同时存在三种层次的并行执行机制：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">并行形态</th>
-<th style="text-align:left">作用域</th>
-<th style="text-align:left">并行粒度与机制</th>
-<th style="text-align:left">并行性发现与表达方式</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>多核（Multi-Core）</strong></td>
-<td style="text-align:left">跨核心</td>
-<td style="text-align:left"><strong>线程级并行（TLP）</strong>：每个核心同时执行完全不同的指令流</td>
-<td style="text-align:left">软件显式决定何时创建线程（如 <code>pthreads</code> API）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>SIMD 向量化</strong></td>
-<td style="text-align:left">核心内部</td>
-<td style="text-align:left"><strong>数据级并行</strong>：多个 ALU 受同一条指令流控制，摊薄控制开销</td>
-<td style="text-align:left">编译期显式 SIMD 或硬件运行期隐式 SIMD；无依赖性须在执行前已知（通常由程序员声明，或高级编译器循环分析推断）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>超标量（Superscalar）</strong></td>
-<td style="text-align:left">核心内部</td>
-<td style="text-align:left"><strong>指令级并行（ILP）</strong>：同一指令流内多条独立指令并行执行</td>
-<td style="text-align:left">硬件在运行期自动动态发现，对程序员透明（深入微架构细节见 CMU 18-447）</td>
-</tr>
-</tbody>
-</table></div>
+</li>
+<li><strong>GPU 的 SIMD 宽度与发散风险</strong>：
+<ul>
+<li>绝大多数现代 GPU 的 SIMD 宽度介于 <strong>8 到 32</strong> 之间；</li>
+<li>因此，<strong>控制流发散会成为极为严重的性能瓶颈</strong>——编写不佳的代码可能只能达到机器峰值能力的 <strong>$1/32$</strong>！</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-39-实例intel-core-i9coffee-lake与-cmu-校园机器">Slide 39 · 实例：Intel Core i9（Coffee Lake）与 CMU 校园机器</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-39.jpg" alt="Slide 39：Intel Core i9 Coffee Lake 8 核 8 宽 SIMD 架构及 CMU 实验室机器参数" loading="lazy" /><figcaption>Slide 39：Intel Core i9 Coffee Lake 8 核 8 宽 SIMD 架构及 CMU 实验室机器参数</figcaption></figure>
+<p>左侧绘出了 2×4 共 8 颗核心，每颗核心包含 1 个 <code>Fetch/Decode</code>、8 个 SIMD ALU（<code>ALU 0</code> 至 <code>ALU 7</code>）和 8 宽 <code>Execution Context</code>：</p>
+<ul>
+<li><strong>代表处理器</strong>：<strong>Intel Core i9（Coffee Lake）</strong>
+<ul>
+<li><strong>8 个核心</strong>（8 cores）；</li>
+<li><strong>每个核心 8 个 SIMD ALU</strong>（支持 AVX2 指令，全芯片共 64 路浮点 SIMD 通道）。</li>
+</ul>
+</li>
+<li><strong>CMU 校园计算资源参考</strong>（On campus）：
+<ul>
+<li><strong>GHC 机房机器</strong>：4 个核心，每核 8 个 SIMD ALU；</li>
+<li><strong>GHC 5207 机房机器</strong>（旧 GHC 3000 机器）：6 个核心，每核 4 个 SIMD ALU；</li>
+<li><strong>latedays 集群 CPU</strong>：6 个核心，每核 8 个 SIMD ALU（注：原图此处拼写笔误写作 <code>per code</code>，意为 <code>per core</code>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-40-实例nvidia-gtx-480-gpu">Slide 40 · 实例：NVIDIA GTX 480 GPU</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-40.jpg" alt="Slide 40：NVIDIA GTX 480 的 15 个核心与每核 32 个 SIMD ALU 架构示意" loading="lazy" /><figcaption>Slide 40：NVIDIA GTX 480 的 15 个核心与每核 32 个 SIMD ALU 架构示意</figcaption></figure>
+<ul>
+<li><strong>机器定位</strong>：CMU Gates 5 实验室的 GPU（in the Gates 5 lab）。</li>
+<li><strong>硬件规格与图示结构</strong>：
+<ul>
+<li><strong>15 个核心</strong>（15 cores，图中按 4×4 缺右下角排列了 15 颗流多处理器 SM）；</li>
+<li><strong>每个核心 32 个 SIMD ALU</strong>（32 SIMD ALUs per core，每颗核心内部分为上下两组，每组由 1 个橙色取指译码模块控制 16 个黄色 ALU，总计 $15 \times 32 = 480$ 个 ALU）；</li>
+<li>峰值单精度算力：<strong>1.3 TFLOPS</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-41-第一部分总结并行执行的多种形态">Slide 41 · 第一部分总结：并行执行的多种形态</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-41.jpg" alt="Slide 41：现代处理器中多核、SIMD 与超标量三种并行执行形态汇总" loading="lazy" /><figcaption>Slide 41：现代处理器中多核、SIMD 与超标量三种并行执行形态汇总</figcaption></figure>
+<p>现代处理器同时融合了多种并行执行机制：</p>
+<ul>
+<li><strong>多核</strong>（Multi-core）：使用多个处理器核心
+<ul>
+<li>提供<strong>线程级并行</strong>（thread-level parallelism）：在各个核心上同时运行完全不同的指令流；</li>
+<li>由<strong>软件决定</strong>何时创建线程（例如调用 <code>pthreads</code> API）。</li>
+</ul>
+</li>
+<li><strong>SIMD</strong>：在单个核心内由同一条指令流控制多个 ALU
+<ul>
+<li>面向数据并行工作负载的高效硬件设计：将取指与控制开销分摊到众多 ALU 上；</li>
+<li>向量化既可由编译器在编译期完成（<strong>显式 SIMD</strong>），也可由硬件在运行时完成（<strong>隐式 SIMD</strong>）；</li>
+<li>元素间缺乏依赖这一事实在<strong>执行前已知</strong>（通常由程序员显式声明，或由高级编译器通过循环分析推断）。</li>
+</ul>
+</li>
+<li><strong>超标量</strong>（Superscalar）：在单个核心内挖掘同一条指令流中的指令级并行（ILP），并行执行来自同一指令流的不同指令
+<ul>
+<li>并行性由<strong>硬件在运行期自动且动态地发现</strong>（对程序员透明不可见）。</li>
+</ul>
+</li>
+<li><strong>延伸课程</strong>：更多底层微架构设计细节可参见计算机体系结构设计课程（如 CMU 18-447）。</li>
+</ul>
 <hr>
-<h2 id="四第二部分访问内存accessing-memory">四、第二部分：访问内存（Accessing Memory）</h2>
-<p>仅仅把算力做大远远不够。在真实处理器中，<strong>内存访问</strong>往往成为决定实际吞吐的第一瓶颈。</p>
-<h3 id="41-核心术语访存延迟与访存带宽">4.1 核心术语：访存延迟与访存带宽</h3>
+<h2 id="五第二部分访存挑战延迟带宽缓存与预取slides-4249">五、第二部分：访存挑战——延迟、带宽、缓存与预取（Slides 42–49）</h2>
+<h3 id="slide-42-第二部分访问内存">Slide 42 · 第二部分：访问内存</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-42.jpg" alt="Slide 42：第二部分访问内存章节扉页" loading="lazy" /><figcaption>Slide 42：第二部分访问内存章节扉页</figcaption></figure>
+<p>本节进入<strong>第二部分：访问内存</strong>（Part 2: accessing memory）。第一部分大幅扩张了芯片的计算吞吐能力，但算术单元能否吃饱，完全取决于存储系统能否克服延迟与带宽的双重约束。</p>
+<h3 id="slide-43-核心术语内存延迟与内存带宽">Slide 43 · 核心术语：内存延迟与内存带宽</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-43.jpg" alt="Slide 43：内存延迟与内存带宽定义" loading="lazy" /><figcaption>Slide 43：内存延迟与内存带宽定义</figcaption></figure>
 <ul>
-<li><strong>访存延迟（Memory Latency）</strong>：处理器发出的单次访存请求（如 <code>load</code>、<code>store</code>）从发起到被内存系统服务完成所经历的时间，例如 <strong>100 个时钟周期</strong>或 <strong>100 纳秒（nsec）</strong>。</li>
-<li><strong>访存带宽（Memory Bandwidth）</strong>：内存系统向处理器持续提供数据的速率，例如 <strong>20 GB/s</strong>。</li>
-</ul>
-<h4>现实世界类比：匹兹堡到纽约的大规模数据搬运</h4>
-<p>假设需要把海量数据从匹兹堡（Pittsburgh）数据中心搬运到约 370 英里外的纽约（New York）：</p>
+<li><strong>内存延迟</strong>（Memory latency）：
 <ul>
-<li>若通过 25 MB/s 的网络链路传输：
-<ul>
-<li>传输 $10^{11}\text{ B}$ 需要 $10^{11} / (25\times 10^6) \approx 4000\text{ s} \approx 1.1\text{ 小时}$（注：原课件第 44 页标题标为 <code>100 PB</code>，公式写成 <code>1e+11B / 25mb/s = 1.1 hours</code>，实际 $10^{11}\text{ B} = 100\text{ GB}$）；</li>
-<li>传输 <strong>1 EB</strong>（$10^{18}\text{ B}$）需要 $10^{18}\text{ B} / (25\text{ MB/s}) \approx \mathbf{1,267\text{ 年}}$！</li>
+<li>处理器发出的单次内存请求（如 <code>load</code> 或 <code>store</code>）被内存系统完成服务所耗费的时间；</li>
+<li><strong>示例</strong>：100 个时钟周期（100 cycles）、100 纳秒（100 nsec）。</li>
 </ul>
 </li>
-<li>若使用 <strong>AWS Snowmobile</strong> 集装箱卡车直接装载百 PB 级硬盘沿公路运输：单程耗时约 <strong>6.5 小时</strong>（延迟极高），但等效数据吞吐带宽远超普通网络链路。这直观地揭示了<strong>高延迟（Latency）</strong>与<strong>高带宽（Bandwidth）</strong>是两个相互正交的物理指标。</li>
+<li><strong>内存带宽</strong>（Memory bandwidth）：
+<ul>
+<li>内存系统向处理器持续供给数据的速率；</li>
+<li><strong>示例</strong>：20 GB/s。</li>
 </ul>
-<h3 id="42-处理器停顿stalls缓存与硬件预取">4.2 处理器停顿（Stalls）、缓存与硬件预取</h3>
-<p>当指令流中的下一条指令因<strong>依赖前面尚未完成的指令</strong>而无法执行时，处理器便发生<strong>停顿（Stall）</strong>。访问主存是导致停顿的最主要来源：</p>
-<pre><code class="hljs">ld  r0, mem[r2]
-ld  r1, mem[r3]
-add r0, r0, r1
+</li>
+</ul>
+<h3 id="slide-44-现实世界类比跨城迁移-eb-级数据">Slide 44 · 现实世界类比：跨城迁移 EB 级数据</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-44.jpg" alt="Slide 44：从匹兹堡数据中心向纽约传输 100 PB 与 1 EB 数据的延迟与带宽计算" loading="lazy" /><figcaption>Slide 44：从匹兹堡数据中心向纽约传输 100 PB 与 1 EB 数据的延迟与带宽计算</figcaption></figure>
+<p>用现实中的超大规模数据搬运问题来建立对<strong>延迟</strong>与<strong>带宽</strong>本质区别的直觉：</p>
+<ul>
+<li><strong>问题设定</strong>：如果我们需要迁移艾字节（Exabytes）级数据该怎么办？
+<ul>
+<li>将 $X$ 字节的数据从<strong>匹兹堡</strong>（Pittsburgh）数据中心搬运到<strong>纽约</strong>（New York）；</li>
+<li>两地公路距离约 <strong>370 英里，开车约需 6.5 小时</strong>（图中绿色文字：<code>370 miles ~ 6.5 Hours</code>）。</li>
+</ul>
+</li>
+<li><strong>通过网络传输（假设速率为 25 MB/s）</strong>：
+<ul>
+<li><strong>100 PB</strong> 条目（原幻灯片算式写作 <code>1e+11B / 25mb/s = 1.1 hours</code>）；</li>
+<li><strong>1 EB</strong> 条目：</li>
+</ul>
+</li>
+</ul>
+<p>\[\frac{10^{18}\text{ B}}{25\text{ MB/s}} \approx 1{,}267\text{ 年}\]</p>
+<blockquote>
+<p>注：原幻灯片在 <code>100 PB</code> 下方将字节数笔误写为 $10^{11}\text{ B}$（对应 $100\text{ GB}$，传输约需 $1.1$ 小时；实际的 $100\text{ PB} = 10^{17}\text{ B}$ 在 $25\text{ MB/s}$ 速率下约需 $126.7$ 年），而 $1\text{ EB} = 10^{18}\text{ B}$ 在 $25\text{ MB/s}$ 下确为约 $1{,}267$ 年。相比之下，直接把硬盘装上卡车从匹兹堡运往纽约，虽然单次运送的<strong>延迟</strong>高达 6.5 小时，但等效<strong>带宽</strong>远胜普通网络。</p>
+</blockquote>
+<h3 id="slide-45-现实案例aws-snowmobile-数据迁移卡车">Slide 45 · 现实案例：AWS Snowmobile 数据迁移卡车</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-45.jpg" alt="Slide 45：AWS 发布会现场驶上舞台的 AWS Snowmobile 集装箱存储卡车" loading="lazy" /><figcaption>Slide 45：AWS 发布会现场驶上舞台的 AWS Snowmobile 集装箱存储卡车</figcaption></figure>
+<p>本页展示了 <strong>AWS Snowmobile</strong> 在发布会现场驶上舞台的实景照片：一台牵引着 45 英尺加固集装箱、单车可装载高达 100 PB 数据的重型半挂卡车（背景大屏上可见 Amazon 标识及 “We're Going To Need A Bigger Box” 标语）。</p>
+<ul>
+<li><strong>体系结构启示</strong>：AWS Snowmobile 是<strong>高延迟、超高带宽</strong>的经典例证——尽管单程运输延迟以小时计，但单次满载百 PB 级数据折算出的有效带宽极其惊人。现代并行计算硬件（尤其是 GPU）的内存与执行设计，正是在类似的延迟与带宽权衡中做出的工程选择。</li>
+</ul>
+<h3 id="slide-46-处理器停顿stalls">Slide 46 · 处理器停顿（Stalls）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-46.jpg" alt="Slide 46：因内存加载数据依赖导致的处理器停顿示意" loading="lazy" /><figcaption>Slide 46：因内存加载数据依赖导致的处理器停顿示意</figcaption></figure>
+<ul>
+<li><strong>停顿的定义</strong>：当处理器因为当前指令<strong>依赖于前面尚未完成的指令</strong>，导致无法继续执行指令流中的下一条指令时，就会发生<strong>停顿</strong>（A processor &quot;stalls&quot; when it cannot run the next instruction in an instruction stream because of a dependency on a previous instruction）。</li>
+<li><strong>访问内存是引发停顿的主要元凶</strong>（Accessing memory is a major source of stalls）：</li>
+</ul>
+<pre><code class="hljs">ld   r0, mem[r2]
+ld   r1, mem[r3]
+add  r0, r0, r1
 </code></pre>
-<p>在 <code>mem[r2]</code> 和 <code>mem[r3]</code> 的数据尚未从主存返回前，<code>add r0, r0, r1</code> 必须停顿等待；而一次主存访问的延迟高达<strong>数百个时钟周期</strong>。</p>
-<p>传统 CPU 采用两种机制缓解访存停顿：</p>
-<ol>
-<li><strong>多级缓存（Caches）——降低延迟（Latency Reduction）</strong>
 <ul>
-<li>典型多核 CPU 层次结构：每个核心私有 <strong>L1 缓存（32 KB）</strong>与 <strong>L2 缓存（256 KB）</strong>，多核共享 <strong>L3 缓存（8 MB）</strong>，经由 <strong>25 GB/s</strong> 内存总线连接 <strong>DDR3 DRAM（GB 级）</strong>。</li>
-<li>当工作集驻留在缓存中时，处理器能以极低延迟访问数据，显著<strong>缩短停顿时长</strong>；同时片上缓存也为 CPU 提供了远高于主存总线的数据传输带宽。</li>
+<li><strong>依赖分析</strong>：<code>add</code> 指令依赖于前两条加载指令——在 <code>mem[r2]</code> 与 <code>mem[r3]</code> 处的数据真正从内存取回之前，处理器绝对无法执行 <code>add r0, r0, r1</code>。</li>
+<li><strong>访存耗时的量级</strong>：访问主存通常需要<strong>数百个时钟周期</strong>（Memory access times ~ 100's of cycles）。
+<ul>
+<li>内存的访问时间（access time）本质上就是对<strong>延迟</strong>（latency）的度量。</li>
 </ul>
 </li>
-<li><strong>硬件预取（Prefetching）——隐藏延迟（Latency Hiding）</strong>
+</ul>
+<h3 id="slide-47-回顾处理器为何需要缓存">Slide 47 · 回顾：处理器为何需要缓存？</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-47.jpg" alt="Slide 47：多核 CPU 的三级缓存层次与 DDR3 主存带宽结构图" loading="lazy" /><figcaption>Slide 47：多核 CPU 的三级缓存层次与 DDR3 主存带宽结构图</figcaption></figure>
 <ul>
-<li>所有现代 CPU 都内置硬件预取逻辑，动态分析程序的访存模式，预测即将访问的地址（例如提前预测 <code>r2</code> 与 <code>r3</code> 的地址并提前发起加载请求）：<pre><code class="hljs">// predict value of r2, initiate load
-// predict value of r3, initiate load
+<li><strong>回顾提问</strong>：处理器为什么需要配备缓存？（Review: why do processors have caches?）</li>
+<li><strong>典型多核 CPU 存储层次图解</strong>：
+<ul>
+<li>芯片上集成从 <code>Core 1</code> 到 <code>Core N</code> 的多个核心（每颗核心含 1 个橙色 <code>Fetch/Decode</code>、8 个黄色 SIMD ALU 与蓝灰色执行上下文）；</li>
+<li>每颗核心配备私有的 <strong>L1 缓存（32 KB）</strong> 与 <strong>L2 缓存（256 KB）</strong>；</li>
+<li>所有核心共享一块较大的片上 <strong>L3 缓存（8 MB）</strong>；</li>
+<li>L3 缓存经由一条 <strong>25 GB/sec</strong> 的双向内存总线连接至片外 <strong>DDR3 DRAM 主存</strong>（容量为数 GB 级别，Gigabytes）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-48-缓存缩短停顿时长降低延迟">Slide 48 · 缓存缩短停顿时长（降低延迟）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-48.jpg" alt="Slide 48：缓存驻留数据可显著降低访存延迟并向 CPU 提供高带宽" loading="lazy" /><figcaption>Slide 48：缓存驻留数据可显著降低访存延迟并向 CPU 提供高带宽</figcaption></figure>
+<ul>
+<li><strong>核心机制</strong>：<strong>缓存缩短了停顿的时间长度，即直接降低延迟</strong>（Caches reduce length of stalls / reduce latency）。</li>
+<li><strong>运行效果</strong>：
+<ul>
+<li>当工作数据驻留在片上缓存中时，处理器可以高效运行（Processors run efficiently when data is resident in caches）；</li>
+<li><strong>缓存降低了内存访问延迟</strong>（Caches reduce memory access latency*）。</li>
+</ul>
+</li>
+<li><strong>底部脚注</strong>：* <strong>缓存同时也为 CPU 提供了极高带宽的数据传输能力</strong>（* Caches also provide high bandwidth data transfer to CPU —— 相比 25 GB/sec 的片外 DRAM 总线，片上多级缓存不仅访问延迟低得多，带宽也高出几个数量级）。</li>
+</ul>
+<h3 id="slide-49-预取减少停顿隐藏延迟">Slide 49 · 预取减少停顿（隐藏延迟）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-49.jpg" alt="Slide 49：硬件预取器提前预测访存地址并发起加载使后续指令命中缓存" loading="lazy" /><figcaption>Slide 49：硬件预取器提前预测访存地址并发起加载使后续指令命中缓存</figcaption></figure>
+<ul>
+<li><strong>硬件预取逻辑</strong>：所有现代 CPU 都内置了将数据提前<strong>预取</strong>（prefetching）入缓存的硬件逻辑：
+<ul>
+<li>动态分析程序的访存模式，预测程序很快将要访问的数据地址。</li>
+</ul>
+</li>
+<li><strong>隐藏延迟的原理</strong>：当程序真正执行到加载指令时，目标数据已提前抵达并驻留在缓存中，从而消除了停顿（原题特意在 <strong>hides</strong> 下加了着重下划线——预取并未缩短单次 DRAM 访问的物理延迟，而是把这段等待时间<strong>隐藏</strong>在前面的计算过程中）。</li>
+<li><strong>指令时间线图示</strong>：</li>
+</ul>
+<pre><code class="hljs">predict value of r2, initiate load   ─┐  (提前发起预取)
+predict value of r3, initiate load   ─┼─┐
+...                                   │ │
+...                                   │ │
+...                                   │ │
+...  &lt;── data arrives in cache ───────┘ │
+...  &lt;── data arrives in cache ─────────┘
 ...
-...    // data arrives in cache
-...    // data arrives in cache
-ld  r0, mem[r2]   // cache hit!
-ld  r1, mem[r3]   // cache hit!
-add r0, r0, r1
+ld   r0, mem[r2]   ]  ← 这些加载全部命中缓存（These loads are cache hits）
+ld   r1, mem[r3]   ]
+add  r0, r0, r1
 </code></pre>
-</li>
-<li>当真正执行到 <code>ld</code> 指令时，数据已到达缓存并命中，从而消除停顿。</li>
-<li><strong>风险</strong>：如果预取器猜错地址，不仅占用宝贵的访存带宽，还会驱逐有用数据造成<strong>缓存污染（Cache Pollution）</strong>，反而拖慢性能。</li>
+<ul>
+<li><strong>副作用警示</strong>（Note）：如果预取器预测失误，预取反而会<strong>拖累性能</strong>——白白<strong>占用宝贵的内存带宽</strong>（hogs bandwidth），并把原本有用的数据挤出缓存从而<strong>污染缓存</strong>（pollutes caches）。（课程后续会更深入地探讨。）</li>
 </ul>
-</li>
-</ol>
 <hr>
-<h2 id="五核心思想三硬件多线程与延迟隐藏hardware-multi-threading">五、核心思想三：硬件多线程与延迟隐藏（Hardware Multi-Threading）</h2>
-<h3 id="51-用线程交错隐藏访存停顿">5.1 用线程交错隐藏访存停顿</h3>
-<p>除了缓存与预取，另一种应对长访存延迟的核心思路是<strong>多线程（Multi-Threading）</strong>：<strong>在同一个处理器核心上交错执行多个线程，用其他可运行线程的计算去填补当前线程的停顿周期</strong>。与预取一样，多线程属于<strong>延迟隐藏（Latency Hiding）</strong>技术，而非降低单次访存物理延迟的技术。</p>
-<p>以一颗拥有 8 个 SIMD ALU 的单核为例：</p>
+<h2 id="六核心思想三硬件多线程与吞吐量计算slides-5064">六、核心思想三：硬件多线程与吞吐量计算（Slides 50–64）</h2>
+<h3 id="slide-50-多线程减少停顿隐藏延迟">Slide 50 · 多线程减少停顿（隐藏延迟）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-50.jpg" alt="Slide 50：通过在同一核心上交错执行多个线程来隐藏访存停顿" loading="lazy" /><figcaption>Slide 50：通过在同一核心上交错执行多个线程来隐藏访存停顿</figcaption></figure>
 <ul>
-<li><strong>单线程配置（1 hardware thread）</strong>：仅执行 Thread 1（处理元素 0…7）。每当发起主存加载后，整颗核心及全部 8 个 ALU 陷入长时间停顿，硬件利用率极低。</li>
-<li><strong>四硬件线程配置（4 hardware threads）</strong>：同一核心维护 4 套执行上下文，分别负责 Thread 1（元素 0…7）、Thread 2（元素 8…15）、Thread 3（元素 16…23）与 Thread 4（元素 24…31）。
+<li><strong>核心思想</strong>：<strong>在同一颗处理器核心上交错执行多个线程，以隐藏访存停顿</strong>（Idea: interleave processing of multiple threads on the same core to hide stalls）。</li>
+<li><strong>技术本质</strong>：与硬件预取相同，<strong>多线程是一种延迟隐藏（latency hiding）技术，而不是延迟降低（latency reducing）技术</strong>——单个线程遭遇访存时等待的物理周期数并未减少，只是处理器把原本空转的周期拿去推进其他就绪线程的计算。</li>
+</ul>
+<h3 id="slide-51-多线程隐藏停顿示意第-1-步单核单线程基准">Slide 51 · 多线程隐藏停顿示意（第 1 步：单核单线程基准）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-51.jpg" alt="Slide 51：1 个 8 宽 SIMD 核心运行单个硬件线程处理元素 0 到 7" loading="lazy" /><figcaption>Slide 51：1 个 8 宽 SIMD 核心运行单个硬件线程处理元素 0 到 7</figcaption></figure>
 <ul>
-<li>当 Thread 1 因访存进入 <strong>Stall（停顿）</strong>状态时，核心立即切换执行 Thread 2；</li>
-<li>当 Thread 2 停顿时，切换至 Thread 3，继而切换至 Thread 4；</li>
-<li>当 Thread 1 的访存数据返回后，其状态转为 <strong>Runnable（就绪可运行）</strong>，待当前运行线程停顿或切换时继续推进，直至 <strong>Done（完成）</strong>。</li>
+<li><strong>右侧硬件配置</strong>：<strong>1 个核心</strong>（1 个硬件线程）——包含 1 套 <code>Fetch/Decode</code>、8 个 SIMD ALU（<code>ALU 0</code> 至 <code>ALU 7</code>）以及 1 份执行上下文（<code>Exec Ctx</code>）。</li>
+<li><strong>左侧时间轴</strong>（Time 轴向下推进）：<code>Thread 1</code> 在该核心上以 8 宽 SIMD 方式处理数组元素 <code>0 … 7</code>（上方 8 个小方框表示 8 个并行数据元素，蓝灰色条带表示线程正在占用 ALU 执行指令）。</li>
+</ul>
+<h3 id="slide-52-多线程隐藏停顿示意第-2-步在核内扩展至-4-个硬件线程上下文">Slide 52 · 多线程隐藏停顿示意（第 2 步：在核内扩展至 4 个硬件线程上下文）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-52.jpg" alt="Slide 52：1 个核心内保留 4 套独立执行上下文以支持 4 个硬件线程" loading="lazy" /><figcaption>Slide 52：1 个核心内保留 4 套独立执行上下文以支持 4 个硬件线程</figcaption></figure>
+<ul>
+<li><strong>右侧硬件配置</strong>：<strong>1 个核心</strong>（4 个硬件线程）——核心依然只有 <strong>1 套</strong> <code>Fetch/Decode</code> 和 <strong>8 个</strong> SIMD ALU，但下方用于保存寄存器状态的片上存储被复制为 <strong>4 套独立的执行上下文</strong>（编号 ①、②、③、④）。</li>
+<li><strong>左侧并发工作划分</strong>：4 个线程各自负责一段连续的 8 元素切片：
+<ul>
+<li><strong>Thread 1（①）</strong>：处理元素 <code>0 … 7</code>；</li>
+<li><strong>Thread 2（②）</strong>：处理元素 <code>8 … 15</code>；</li>
+<li><strong>Thread 3（③）</strong>：处理元素 <code>16 … 23</code>；</li>
+<li><strong>Thread 4（④）</strong>：处理元素 <code>24 … 31</code>。</li>
 </ul>
 </li>
+<li>此时核心首先启动并执行 Thread 1（①）。</li>
 </ul>
-<h3 id="52-面向吞吐计算的本质权衡">5.2 面向吞吐计算的本质权衡</h3>
-<p>上述执行时间线揭示了一个关键现象：当 Thread 1 数据已返回变为 <code>Runnable</code> 时，它可能并不会立刻上机执行，因为核心此时正在运行另一个线程。</p>
-<blockquote>
-<p><strong>吞吐导向系统的核心思想（Throughput Computing Trade-Off）</strong>：为了显著提升多任务/多线程并发运行时的<strong>整体系统吞吐量（Overall System Throughput）</strong>，允许适度<strong>延长任意单个线程完成其工作的时间（Single-Thread Latency）</strong>。</p>
-</blockquote>
-<h3 id="53-片上执行上下文存储的容量权衡">5.3 片上执行上下文存储的容量权衡</h3>
-<p>核心用来保存多条线程执行上下文（寄存器文件或 L1 缓存）的片上存储空间是<strong>有限资源</strong>，因此存在直接的设计折衷：</p>
+<h3 id="slide-53-多线程隐藏停顿示意第-3-步thread-1-遭遇访存停顿">Slide 53 · 多线程隐藏停顿示意（第 3 步：Thread 1 遭遇访存停顿）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-53.jpg" alt="Slide 53：Thread 1 触发访存停顿进入长耗时等待状态直至再次可运行" loading="lazy" /><figcaption>Slide 53：Thread 1 触发访存停顿进入长耗时等待状态直至再次可运行</figcaption></figure>
 <ul>
-<li><strong>大量小型上下文（Many Small Contexts，如 16 个硬件线程）</strong>：每个线程分得的寄存器/工作集空间较小，但核心具备<strong>极强的延迟隐藏能力</strong>（有 16 个独立线程可供切换）。</li>
-<li><strong>少量大型上下文（Four Large Contexts，如 4 个硬件线程）</strong>：每个线程拥有充裕的片上寄存器/工作集存储，减少寄存器溢出，但<strong>延迟隐藏能力较低</strong>。</li>
+<li><strong>停顿发生</strong>：Thread 1 执行一小段指令后发起一次高延迟内存加载，触发 <strong>Stall</strong>（图中黄色爆炸星标）。</li>
+<li>黄色向下渐变箭头代表漫长的访存等待期；直到内存数据返回后，Thread 1 才重新变为 <strong>Runnable</strong>（可运行）状态。如果核心仅支持单线程，这整段黄色等待时间内全部 8 个 ALU 都会被迫空转。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/03_basicarch_s58.png" alt="课件 Slide 58：单核配置 4 套大型执行上下文的微架构示意图。芯片上固定容量的上下文存储区被划分为 4 块较大的独立区域（编号 1 至 4），为每个硬件线程提供更大的工作集存储空间，但可同时驻留的硬件线程数较少，因此延迟隐藏能力较弱（相较于 16 套小型上下文方案）。" loading="lazy" /><figcaption>课件 Slide 58：单核配置 4 套大型执行上下文的微架构示意图。芯片上固定容量的上下文存储区被划分为 4 块较大的独立区域（编号 1 至 4），为每个硬件线程提供更大的工作集存储空间，但可同时驻留的硬件线程数较少，因此延迟隐藏能力较弱（相较于 16 套小型上下文方案）。</figcaption></figure>
-<h3 id="54-硬件多线程的分类与利弊总结">5.4 硬件多线程的分类与利弊总结</h3>
-<p>在<strong>硬件支持的多线程（Hardware-Supported Multi-Threading）</strong>中，由<strong>处理器核心硬件</strong>（而非操作系统）维护多个线程的执行上下文，并在每个时钟周期决定调度哪个就绪线程的指令送入 ALU。需要注意：<strong>多线程并未增加核心的 ALU 数量</strong>，它只是在面对高延迟操作（如访存）时更高效地利用既有 ALU。</p>
-<p>硬件多线程主要分为两类：</p>
+<h3 id="slide-54-多线程隐藏停顿示意第-4-步核内轮转交错执行隐藏全部停顿">Slide 54 · 多线程隐藏停顿示意（第 4 步：核内轮转交错执行隐藏全部停顿）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-54.jpg" alt="Slide 54：4 个硬件线程遇阻时无缝切换使 ALU 持续保持满载运行" loading="lazy" /><figcaption>Slide 54：4 个硬件线程遇阻时无缝切换使 ALU 持续保持满载运行</figcaption></figure>
+<ul>
+<li><strong>交错调度全流程</strong>：
 <ol>
-<li><strong>交错多线程（Interleaved Multi-Threading，又称时间多线程 Temporal Multi-Threading）</strong>：
-<ul>
-<li>即上述模型：每个时钟周期，核心选择一个就绪线程，将其指令发射到 ALU 执行（涵盖按停顿切换的粗粒度模式与逐周期切换的细粒度模式）。</li>
-</ul>
-</li>
-<li><strong>同时多线程（Simultaneous Multi-Threading, SMT）</strong>：
-<ul>
-<li>超标量 CPU 设计的自然延伸；</li>
-<li><strong>在同一个时钟周期内</strong>，核心可同时从<strong>多个不同线程</strong>中挑选指令，发射到不同的空闲功能单元并行执行；</li>
-<li>典型实例：<strong>Intel Hyper-Threading（超线程技术）</strong>，每核支持 2 个硬件线程。</li>
-</ul>
-</li>
-</ol>
-<p><strong>多线程机制的收益与代价总结</strong>：</p>
-<ul>
-<li><strong>收益</strong>：更高效地利用单核 ALU 资源——隐藏长访存延迟；在单线程缺乏足够 ILP 时，填满超标量架构的多个功能单元。</li>
-<li><strong>代价</strong>：
-<ol>
-<li>需要额外的片上存储空间来保存多套线程执行上下文；</li>
-<li>会延长任意单个线程的运行时间（对吞吐优先的并行应用通常不是问题）；</li>
-<li>要求程序暴露出<strong>远多于 ALU 数量</strong>的独立工作量；</li>
-<li><strong>高度依赖内存带宽</strong>：更多并发线程 $\rightarrow$ 更大的聚合工作集 $\rightarrow$ 每线程分摊的缓存空间变小 $\rightarrow$ 可能更频繁地访问主存（虽然能隐藏延迟，却推高了对主存带宽的需求）。</li>
+<li>当 <strong>Thread 1</strong> 触发 <strong>Stall</strong> 进入等待时，核心立即在硬件层面零开销切换至已就绪的 <strong>Thread 2</strong>；</li>
+<li>当 <strong>Thread 2</strong> 也遭遇访存 <strong>Stall</strong> 时，核心无缝切换至 <strong>Thread 3</strong>；</li>
+<li>当 <strong>Thread 3</strong> 同样触发 <strong>Stall</strong> 时，核心再切换至 <strong>Thread 4</strong>；</li>
+<li>待 <strong>Thread 4</strong> 发起访存并进入 <strong>Stall</strong> 时，最早等待的 <strong>Thread 1</strong> 的数据已经从内存返回并进入 <strong>Runnable</strong> 状态，核心立刻切回 <strong>Thread 1</strong> 完成剩余计算（<strong>Done!</strong>），接着依次切回已就绪的 <strong>Thread 2</strong>（<strong>Done!</strong>）、<strong>Thread 3</strong> 与 <strong>Thread 4</strong>。</li>
 </ol>
 </li>
+<li><strong>核心收益</strong>：虽然每个线程自身都经历了同样漫长的访存延迟，但在任意一个时钟周期内，核心的 8 个 ALU 都在为某个可运行线程执行有用运算，从而几乎完全隐藏了访存停顿。</li>
 </ul>
-<h3 id="55-综合算力规模示例假想芯片与-nvidia-gtx-480-gpu">5.5 综合算力规模示例：假想芯片与 NVIDIA GTX 480 GPU</h3>
-<p>将多核、SIMD 与硬件多线程三者结合，先看我们构造的<strong>假想多核芯片</strong>：</p>
+<h3 id="slide-55-吞吐量计算的核心权衡throughput-computing-trade-off">Slide 55 · 吞吐量计算的核心权衡（Throughput Computing Trade-off）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-55.jpg" alt="Slide 55：吞吐量导向系统通过容忍单线程完成时间拉长来换取整体系统吞吐量提升" loading="lazy" /><figcaption>Slide 55：吞吐量导向系统通过容忍单线程完成时间拉长来换取整体系统吞吐量提升</figcaption></figure>
+<p>本页将视图单独聚焦于 <strong>Thread 1</strong> 的执行时间轴，用一段黑色竖线标尺突出了 Thread 1 从重新变为 <strong>Runnable</strong> 到真正再次获得 ALU 执行之间的空白等待间隙：</p>
 <ul>
-<li><strong>16 个核心</strong> $\times$ <strong>每核 8 个 SIMD ALU</strong>（共 <strong>128 个 ALU</strong>）$\times$ <strong>每核 4 个硬件线程</strong>；</li>
-<li>芯片支持 <strong>16 条同时执行的指令流</strong>、<strong>64 条并发驻留的指令流</strong>；</li>
-<li>为了发挥该芯片的最大延迟隐藏能力，程序至少需要提供 $16 \times 8 \times 4 = \mathbf{512}$ <strong>份相互独立的计算任务</strong>！</li>
-</ul>
-<p><strong>GPU 是将吞吐导向思想推向极致的处理器</strong>。以课件剖析的 <strong>NVIDIA GTX 480（Fermi 架构）</strong>为例（数据来源：<em>Fermi Compute Architecture Whitepaper</em> 与 <em>CUDA Programming Guide 3.1, Appendix G</em>）：</p>
+<li><strong>间隙说明</strong>：在这段时间内，Thread 1 其实已经处于<strong>可运行</strong>（runnable）状态，但它并没有立即被处理器执行——因为核心此时正在运行另一个线程（During this time, this thread is runnable, but it is not being executed by the processor. The core is running some other thread.）。</li>
+<li><strong>吞吐量导向系统的核心理念</strong>（Key idea of throughput-oriented systems）：
 <ul>
-<li><strong>单核（SM）结构</strong>：
-<ul>
-<li>2 组各 16 个 SIMD 功能单元（每组 16 个单元共享一套控制逻辑，每周期执行 1 次乘加 MUL-ADD），合计每核 <strong>32 个 ALU</strong>；</li>
-<li>片上 <strong>128 KB 执行上下文存储</strong>（寄存器文件）；</li>
-<li><strong>64 KB 片上存储</strong>（可配置为 16 KB + 48 KB 的“共享内存”与 L1 缓存）；</li>
-<li>硬件指令以 <strong>32 个数据元素</strong>为一组执行，称为一个 <strong>Warp</strong>（可将 1 个 Warp 理解为发射 32 宽向量指令的硬件线程）；</li>
-<li>单个核心最多可同时交错调度 <strong>48 个 Warp</strong>，即单核可并发处理 $48 \times 32 = 1,536$（<strong>超过 1,500 个</strong>）数据元素！</li>
+<li><strong>为了在运行多线程时提升整体系统吞吐量，可以接受潜在地拉长任意单个线程完成其工作所需的时间</strong>（Potentially increase time to complete work by any one thread, in order to increase overall system throughput when running multiple threads）。</li>
 </ul>
 </li>
-<li><strong>全芯片规模</strong>：GTX 480 共有 <strong>15 个核心</strong>，全片共计 $15 \times 32 = \mathbf{480}$ <strong>个 ALU</strong>，最多可并发在途处理 $15 \times 1,536 = 23,040$（<strong>约 23,000 个</strong>）数据元素！</li>
 </ul>
-<h3 id="56-cpu-与-gpu-存储层次结构对比">5.6 CPU 与 GPU 存储层次结构对比</h3>
-<figure class="book-figure"><img src="../assets/images/03_basicarch_s65.png" alt="课件 Slide 65：CPU 与 GPU 存储层次结构对比图。上方 CPU 架构每核配置 32 KB L1 与 256 KB L2 缓存，多核共享 8 MB L3 大缓存，通过 25 GB/s 总线连接 GB 级 DDR3 DRAM，特点是“大缓存、少线程、适中带宽，主要依赖缓存与预取”；下方 GPU（GTX 480）架构每核配置 128 KB 执行上下文、12 KB 纹理缓存与 64 KB 便笺式内存/L1 缓存，共享仅 768 KB L2 缓存，通过 177 GB/s 高带宽总线连接约 1 GB GDDR5 DRAM，特点是“小缓存、海量线程、超高带宽，主要依赖硬件多线程隐藏延迟”。" loading="lazy" /><figcaption>课件 Slide 65：CPU 与 GPU 存储层次结构对比图。上方 CPU 架构每核配置 32 KB L1 与 256 KB L2 缓存，多核共享 8 MB L3 大缓存，通过 25 GB/s 总线连接 GB 级 DDR3 DRAM，特点是“大缓存、少线程、适中带宽，主要依赖缓存与预取”；下方 GPU（GTX 480）架构每核配置 128 KB 执行上下文、12 KB 纹理缓存与 64 KB 便笺式内存/L1 缓存，共享仅 768 KB L2 缓存，通过 177 GB/s 高带宽总线连接约 1 GB GDDR5 DRAM，特点是“小缓存、海量线程、超高带宽，主要依赖硬件多线程隐藏延迟”。</figcaption></figure>
+<h3 id="slide-56-存储执行上下文有限的片上资源">Slide 56 · 存储执行上下文：有限的片上资源</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-56.jpg" alt="Slide 56：将核心片上用于保存执行上下文或 L1 缓存的存储空间视为固定有限资源" loading="lazy" /><figcaption>Slide 56：将核心片上用于保存执行上下文或 L1 缓存的存储空间视为固定有限资源</figcaption></figure>
+<ul>
+<li><strong>资源约束</strong>：<strong>将用于保存执行上下文的片上存储空间视为一种有限资源</strong>（Consider on-chip storage of execution contexts a finite resource；注：原图此处笔误写作 <code>on ship</code>，意为 <code>on-chip</code>）。</li>
+<li><strong>图示剖析</strong>：核心上半部分为 <code>Fetch/Decode</code> 和 8 个 SIMD ALU，下半部分大片蓝灰色矩形代表固定容量的<strong>上下文存储区（或 L1 缓存）</strong>（Context storage / or L1 cache）。如何在有限的片上存储预算中切分线程上下文，直接决定了核心的并发线程数与延迟隐藏上限。</li>
+</ul>
+<h3 id="slide-57-方案-a大量小上下文强延迟隐藏能力">Slide 57 · 方案 A：大量小上下文（强延迟隐藏能力）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-57.jpg" alt="Slide 57：1 个核心划分出 16 个较小硬件线程上下文获得极强延迟隐藏能力" loading="lazy" /><figcaption>Slide 57：1 个核心划分出 16 个较小硬件线程上下文获得极强延迟隐藏能力</figcaption></figure>
+<ul>
+<li><strong>配置说明</strong>：<strong>1 个核心——16 个硬件线程，每个线程仅分配较小的片上工作集存储空间</strong>（16 hardware threads, storage for small working set per thread）。</li>
+<li><strong>图示细节</strong>：同等大小的蓝灰色片上存储区被切分为 4×4 共 <strong>16 个小格</strong>（编号 ① 至 ⑯）。</li>
+<li><strong>架构权衡</strong>：驻留的并发硬件线程数量多，因此具备<strong>极高的延迟隐藏能力</strong>（high latency hiding ability）；代价是每个线程所能占用的寄存器或私有片上工作集必须足够小。</li>
+</ul>
+<h3 id="slide-58-方案-b少量大上下文弱延迟隐藏能力">Slide 58 · 方案 B：少量大上下文（弱延迟隐藏能力）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-58.jpg" alt="Slide 58：1 个核心仅划分出 4 个较大硬件线程上下文工作集更大但延迟隐藏能力较弱" loading="lazy" /><figcaption>Slide 58：1 个核心仅划分出 4 个较大硬件线程上下文工作集更大但延迟隐藏能力较弱</figcaption></figure>
+<ul>
+<li><strong>配置说明</strong>：<strong>1 个核心——4 个硬件线程，每个线程分配较大的工作集存储空间</strong>（4 hardware threads, storage for larger working set per thread）。</li>
+<li><strong>图示细节</strong>：同样大小的蓝灰色片上存储区仅划分为 2×2 共 <strong>4 个大格</strong>（编号 ① 至 ④），每个线程拥有的片上存储空间是方案 A 的 4 倍。</li>
+<li><strong>架构权衡</strong>：能够容纳寄存器需求大、工作集更庞大的线程，但由于可供切换的硬件线程数量大幅减少，<strong>延迟隐藏能力较低</strong>（low latency hiding ability）。</li>
+</ul>
+<h3 id="slide-59-硬件支持的多线程交错多线程与同步多线程">Slide 59 · 硬件支持的多线程：交错多线程与同步多线程</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-59.jpg" alt="Slide 59：硬件多线程的核心机制及交错多线程与同步多线程对比" loading="lazy" /><figcaption>Slide 59：硬件多线程的核心机制及交错多线程与同步多线程对比</figcaption></figure>
+<ul>
+<li><strong>硬件支持的多线程</strong>（Hardware-supported multi-threading）：
+<ul>
+<li>核心直接在硬件层面管理多个线程的执行上下文；</li>
+<li>从所有可运行（runnable）的线程中选取指令执行——<strong>每个时钟周期由处理器硬件（而非操作系统）决定运行哪个线程</strong>；</li>
+<li>核心配备的 ALU 数量并没有增加：多线程只是帮助核心在面对访存等高延迟操作时，<strong>更充分地利用现有 ALU 资源</strong>。</li>
+</ul>
+</li>
+<li><strong>交错多线程</strong>（Interleaved multi-threading，又称<strong>时间多线程</strong> / temporal multi-threading）：
+<ul>
+<li>即前几页幻灯片所演示的模式：每个时钟周期，核心挑选<strong>某一个</strong>线程，将其一条指令送入 ALU 执行。</li>
+</ul>
+</li>
+<li><strong>同步多线程</strong>（Simultaneous multi-threading, <strong>SMT</strong>）：
+<ul>
+<li>每个时钟周期，核心可以同时从<strong>多个</strong>线程中选取指令，一起发射到不同的 ALU 上执行；</li>
+<li>这是<strong>超标量 CPU 设计的自然延伸</strong>；</li>
+<li><strong>经典实例</strong>：Intel 超线程技术（<strong>Intel Hyper-threading</strong>，每核心支持 2 个硬件线程）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-60-硬件多线程总结收益与代价">Slide 60 · 硬件多线程总结：收益与代价</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-60.jpg" alt="Slide 60：硬件多线程的核心收益与多维度系统代价汇总" loading="lazy" /><figcaption>Slide 60：硬件多线程的核心收益与多维度系统代价汇总</figcaption></figure>
+<ul>
+<li><strong>核心收益</strong>（Benefit）：更高效地利用单个核心的 ALU 计算资源：
+<ul>
+<li>隐藏内存访问延迟；</li>
+<li>当单条指令流缺乏足够的指令级并行（ILP）时，填满超标量微架构中的多个空闲功能单元。</li>
+</ul>
+</li>
+<li><strong>主要代价</strong>（Costs）：
+<ul>
+<li>需要额外的片上存储空间来保存多份线程执行上下文；</li>
+<li>会增加任意单个线程的独立运行时间（在并行程序中往往可接受，因为我们通常更关注整体吞吐量）；</li>
+<li>要求程序提供<strong>更多相互独立的工作</strong>——独立任务数必须<strong>超过物理 ALU 总数</strong>（more independent work than ALUs!）；</li>
+<li><strong>严重依赖内存带宽</strong>（Relies heavily on memory bandwidth）：
+<ul>
+<li>并发线程数越多 $\to$ 聚合工作集越大 $\to$ 每个线程分摊到的缓存容量越小；</li>
+<li>结果导致程序可能更频繁地访问片外主存——多线程虽能隐藏访存延迟，却会急剧推高对内存带宽的需求。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-61-假想多核芯片全景算力与并发度核算">Slide 61 · 假想多核芯片全景算力与并发度核算</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-61.jpg" alt="Slide 61：16 核 8 宽 SIMD 4 硬件线程假想芯片需 512 份独立工作方能满载隐藏延迟" loading="lazy" /><figcaption>Slide 61：16 核 8 宽 SIMD 4 硬件线程假想芯片需 512 份独立工作方能满载隐藏延迟</figcaption></figure>
+<p>将前文全部三大架构思想融合到一颗假想多核处理器芯片中（右侧 4×4 阵列绘制了 16 颗核心，每核含 1 个取指译码单元、8 个 SIMD ALU 与 4 套硬件线程上下文）：</p>
+<ul>
+<li><strong>芯片硬件规格</strong>：
+<ul>
+<li><strong>16 个核心</strong>（16 cores）；</li>
+<li><strong>每个核心 8 个 SIMD ALU</strong>（芯片总计 <strong>128 个 ALU</strong>）；</li>
+<li><strong>每个核心 4 个硬件线程</strong>（4 threads per core）。</li>
+</ul>
+</li>
+<li><strong>并行与并发规模</strong>：
+<ul>
+<li>同一时钟周期内物理上<strong>同时执行 16 条指令流</strong>（16 simultaneous instruction streams，每核 1 条）；</li>
+<li>芯片上共驻留 <strong>64 条并发指令流</strong>（64 total concurrent instruction streams，$16 \times 4 = 64$）；</li>
+<li>要让整颗芯片以<strong>最大延迟隐藏能力</strong>满载运转，程序需要暴露出高达 $16 \times 4 \times 8 = 512$ 份<strong>相互独立的工作</strong>（512 independent pieces of work are needed to run chip with maximal latency hiding ability）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-62-gpu极致的吞吐量导向处理器nvidia-gtx-480-核心剖析">Slide 62 · GPU：极致的吞吐量导向处理器（NVIDIA GTX 480 核心剖析）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-62.jpg" alt="Slide 62：NVIDIA GTX 480 单核心微架构支持 32 宽 Warp 与最多 48 个 Warp 交错执行" loading="lazy" /><figcaption>Slide 62：NVIDIA GTX 480 单核心微架构支持 32 宽 Warp 与最多 48 个 Warp 交错执行</figcaption></figure>
+<p>本页以 <strong>NVIDIA GTX 480（Fermi 架构）单核心</strong>为例，展示真实 GPU 如何将多核、SIMD 与硬件多线程推向极端：</p>
+<ul>
+<li><strong>核心图例与内部布局</strong>：
+<ul>
+<li>黄色双层方块 = <strong>SIMD 功能单元</strong>，控制逻辑在 <strong>16 个单元之间共享</strong>，每个单元每时钟周期可执行 1 次乘加运算（1 MUL-ADD per clock）；</li>
+<li>左侧上半部高亮显示 1 套橙色 <code>Fetch/Decode</code> 与 16 个黄色 SIMD 功能单元（下半部另一组暂以灰色示意）；</li>
+<li>底部为 <strong>128 KB 执行上下文存储</strong>（Execution contexts，即大容量寄存器文件）以及 <strong>共享内存</strong>（原图写作 &quot;Shared&quot; memory，16+48 KB 可灵活配置为共享内存与 L1 缓存）。</li>
+</ul>
+</li>
+<li><strong>执行模型要点</strong>：
+<ul>
+<li>指令每次同时操作 <strong>32 份数据</strong>，这组 32 路执行集合称为 <strong>Warp</strong>（线程束）；</li>
+<li>直观理解：<strong>1 个 Warp 等价于 1 个发射 32 宽向量指令的线程</strong>（Think: warp = thread issuing 32-wide vector instructions；在 16 个 ALU 上分 2 个时钟周期完成 32 路发射）；</li>
+<li>单个核心最多可同时交错调度 <strong>48 个 Warp</strong>（Up to 48 warps are simultaneously interleaved）；</li>
+<li>因此，<strong>单颗核心可同时并发处理超过 1,500 个数据元素</strong>（$48 \times 32 = 1{,}536 > 1{,}500$ elements can be processed concurrently by a core）。</li>
+</ul>
+</li>
+<li><strong>资料来源</strong>：Fermi Compute Architecture Whitepaper；CUDA Programming Guide 3.1, Appendix G。</li>
+</ul>
+<h3 id="slide-63-nvidia-gtx-480-核心更多细节双发射组">Slide 63 · NVIDIA GTX 480 核心更多细节（双发射组）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-63.jpg" alt="Slide 63：NVIDIA GTX 480 单核内部完整包含两组 16 ALU 与两套取指译码前端共 32 ALU" loading="lazy" /><figcaption>Slide 63：NVIDIA GTX 480 单核内部完整包含两组 16 ALU 与两套取指译码前端共 32 ALU</figcaption></figure>
+<p>本页点亮了上一页中置灰的下半部分，呈现 <strong>NVIDIA GTX 480 核心的完整构造</strong>（just for the curious）：</p>
+<ul>
+<li><strong>双组 SIMD 执行管线</strong>：与上半部分相同，核心内部还有<strong>另一组 16 个 ALU</strong>（配备独立的第二个 <code>Fetch/Decode</code> 前端）同步运行上述 Warp 发射过程；</li>
+<li><strong>单核 ALU 数量</strong>：每颗核心因此拥有 <strong>32 个 ALU</strong>（$2 \times 16 = 32$ ALUs per core）；</li>
+<li><strong>全芯片 ALU 数量</strong>：整颗芯片配备 15 颗核心，总计 $15 \times 32 = 480$ 个 <strong>ALU</strong>（15 cores × 32 = 480 ALUs per chip）。</li>
+<li><strong>资料来源</strong>：Fermi Compute Architecture Whitepaper；CUDA Programming Guide 3.1, Appendix G。</li>
+</ul>
+<h3 id="slide-64-nvidia-gtx-480-全芯片并发数据规模">Slide 64 · NVIDIA GTX 480 全芯片并发数据规模</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-64.jpg" alt="Slide 64：NVIDIA GTX 480 全芯片 15 颗核心可同时并发处理约 23000 个数据元素" loading="lazy" /><figcaption>Slide 64：NVIDIA GTX 480 全芯片 15 颗核心可同时并发处理约 23000 个数据元素</figcaption></figure>
+<p>回到包含 <strong>15 颗核心</strong>的 NVIDIA GTX 480 整卡视图：</p>
+<ul>
+<li><strong>海量并发规模</strong>：回顾 GTX 480 芯片上共有 15 颗核心，每颗核心并发维护 $48 \times 32 = 1{,}536$ 个元素——这意味着<strong>整颗 GPU 同一时刻竟然有约 23,000 份数据处于并发处理状态</strong>（$15 \times 1{,}536 = 23{,}040 \approx 23{,}000$ pieces of data being processed concurrently!）。</li>
+<li>只有当应用程序能够提供数万量级的独立数据并行任务时，才能充分激活这种极致吞吐量架构的延迟隐藏能力。</li>
+</ul>
+<hr>
+<h2 id="七cpu-与-gpu-存储层次对比及带宽瓶颈slides-6570">七、CPU 与 GPU 存储层次对比及带宽瓶颈（Slides 65–70）</h2>
+<h3 id="slide-65-cpu-与-gpu-存储层次结构直接对比">Slide 65 · CPU 与 GPU 存储层次结构直接对比</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-65.jpg" alt="Slide 65：多核 CPU 与 GPU 在缓存容量、线程数与内存带宽上的存储层次对比" loading="lazy" /><figcaption>Slide 65：多核 CPU 与 GPU 在缓存容量、线程数与内存带宽上的存储层次对比</figcaption></figure>
+<p>本页上下分栏对比了典型多核 CPU 与 GPU（以 GTX 480 为例）在存储层次与访存延迟应对策略上的根本分野：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">维度</th>
-<th style="text-align:left">传统多核 CPU</th>
-<th style="text-align:left">吞吐导向 GPU（以 GTX 480 为例）</th>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">CPU（上半图）</th>
+<th style="text-align:left">GPU（下半图）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>核内缓存/便笺内存</strong></td>
-<td style="text-align:left">32 KB L1 + 256 KB L2（私有）</td>
-<td style="text-align:left">64 KB Scratchpad/L1 + 12 KB 纹理缓存</td>
+<td style="text-align:left"><strong>每核私有片上存储</strong></td>
+<td style="text-align:left">L1 缓存（32 KB）+ L2 缓存（256 KB），少量线程执行上下文</td>
+<td style="text-align:left">超大执行上下文寄存器文件（128 KB）+ 图形纹理缓存（GFX texture cache, 12 KB）+ 便签式共享内存/L1 缓存（Scratchpad / L1 cache, 64 KB）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>末级共享缓存</strong></td>
-<td style="text-align:left">8 MB L3（大缓存）</td>
-<td style="text-align:left">768 KB L2（小缓存）</td>
+<td style="text-align:left"><strong>片上共享末级缓存</strong></td>
+<td style="text-align:left">大容量 <strong>L3 缓存（8 MB）</strong></td>
+<td style="text-align:left">较小的 <strong>L2 缓存（768 KB）</strong></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>核内线程上下文</strong></td>
-<td style="text-align:left">少量（1–2 线程/核）</td>
-<td style="text-align:left">128 KB 寄存器文件（最多 48 Warps / 1536 线程/核）</td>
+<td style="text-align:left"><strong>片外主存与带宽</strong></td>
+<td style="text-align:left"><strong>25 GB/sec</strong> 窄总线 $\leftrightarrow$ DDR3 DRAM（数 GB）</td>
+<td style="text-align:left"><strong>177 GB/sec</strong> 超宽总线 $\leftrightarrow$ DDR5/GDDR5 DRAM（约 1 GB）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>片外显存/内存带宽</strong></td>
-<td style="text-align:left">适中（如 25 GB/s DDR3）</td>
-<td style="text-align:left">极高（如 177 GB/s GDDR5）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>延迟应对核心策略</strong></td>
-<td style="text-align:left">主要依靠<strong>大缓存与硬件预取</strong></td>
-<td style="text-align:left">主要依靠<strong>海量硬件多线程交错</strong></td>
+<td style="text-align:left"><strong>核心设计哲学</strong></td>
+<td style="text-align:left"><strong>大缓存、少线程、适中内存带宽</strong>；主要依赖<strong>缓存与硬件预取</strong>对抗访存延迟</td>
+<td style="text-align:left"><strong>小缓存、海量线程、超高内存带宽</strong>；主要依赖<strong>大规模硬件多线程</strong>隐藏访存延迟</td>
 </tr>
 </tbody>
 </table></div>
+<h3 id="slide-66-思想实验超大向量逐元素乘法的算力效率核算">Slide 66 · 思想实验：超大向量逐元素乘法的算力效率核算</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-66.jpg" alt="Slide 66：百万级元素向量逐元素乘法在 GTX 480 上受限于内存带宽仅发挥约 3% 算力效率" loading="lazy" /><figcaption>Slide 66：百万级元素向量逐元素乘法在 GTX 480 上受限于内存带宽仅发挥约 3% 算力效率</figcaption></figure>
+<ul>
+<li><strong>任务设定</strong>：对两个向量 $A$ 与 $B$ 执行逐元素乘法（<code>C[i] = A[i] * B[i]</code>），假设向量非常庞大（<strong>包含数百万个元素</strong>，远超片上缓存容量，图示右侧标出 <code>very large array!</code> 与 $A \times B = C$）：
+<ol>
+<li>从主存加载输入 <code>A[i]</code>（4 字节）；</li>
+<li>从主存加载输入 <code>B[i]</code>（4 字节）；</li>
+<li>计算浮点乘法 <code>A[i] × B[i]</code>（1 次 MUL 运算）；</li>
+<li>将结果写回主存 <code>C[i]</code>（4 字节）。</li>
+</ol>
+</li>
+<li><strong>带宽需求与算力利用率核算</strong>：
+<ul>
+<li>每执行 <strong>1 次乘法</strong>（MUL）就需要 <strong>3 次内存访问</strong>（共计 12 字节）；</li>
+<li>NVIDIA GTX 480 GPU 在 <strong>1.2 GHz</strong> 频率下每时钟周期可执行 <strong>480 次 MUL</strong>（峰值吞吐 $480 \times 1.2\text{ GHz} = 576\text{ GMUL/s}$）；</li>
+<li>要让全部 480 个运算单元时刻保持繁忙，所需的内存带宽高达：</li>
+</ul>
+</li>
+</ul>
+<p>\[480 \times 1.2\text{ GHz} \times 12\text{ B} \approx 6.9\text{ TB/s} \quad (\text{按二进制换算约 } 6.4\text{ TB/s})\]</p>
+<ul>
+<li>但 GTX 480 的实际显存带宽仅有 <strong>177 GB/sec</strong>！</li>
+<li><strong>发人深省的结论</strong>（图中红色醒目标注）：
+<ul>
+<li><strong>运算单元效率仅约 3%，但它仍然比四核 CPU 快 7 倍！</strong>（~ 3% efficiency… but 7x faster than quad-core CPU! 原因正是两者内存带宽之比约为 $177\text{ GB/s} \div 25\text{ GB/s} \approx 7\times$）；</li>
+<li>（同样，一颗连接在 25 GB/sec 内存总线上的 2.6 GHz 第四代 Core i7 四核 CPU 在执行这一计算时，也会呈现出同样低下的运算单元利用率。）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-67-带宽受限bandwidth-limited">Slide 67 · 带宽受限（Bandwidth Limited）</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-67.jpg" alt="Slide 67：当处理器请求数据速率超过内存系统供给能力时延迟隐藏技术无济于事" loading="lazy" /><figcaption>Slide 67：当处理器请求数据速率超过内存系统供给能力时延迟隐藏技术无济于事</figcaption></figure>
+<ul>
+<li><strong>核心论断</strong>：
+<ul>
+<li><strong>如果处理器请求数据的速率过高，内存系统根本跟不上。</strong>（If processors request data at too high a rate, the memory system cannot keep up.）</li>
+<li><strong>再多的延迟隐藏也无助于解决这一问题。</strong>（No amount of latency hiding helps this. —— 硬件多线程只能掩盖等待时间，无法凭空拓宽物理内存总线的字节传输上限。）</li>
+<li><strong>突破带宽限制，是面向吞吐量优化系统的应用开发者面临的普遍核心挑战。</strong>（Overcoming bandwidth limits are a common challenge for application developers on throughput-optimized systems.）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-68-带宽是稀缺的关键资源与算术强度">Slide 68 · 带宽是稀缺的关键资源与算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-68.jpg" alt="Slide 68：通过数据复用、线程协作与提升算术强度来突破带宽瓶颈" loading="lazy" /><figcaption>Slide 68：通过数据复用、线程协作与提升算术强度来突破带宽瓶颈</figcaption></figure>
+<p>既然片外内存带宽如此珍贵，<strong>高性能并行程序必须做到</strong>：</p>
+<ul>
+<li><strong>精心组织计算以减少访问主存的频次</strong>：
+<ul>
+<li><strong>在同一线程内复用先前已加载的数据</strong>（传统的线程内时间局部性优化，traditional intra-thread temporal locality optimizations）；</li>
+<li><strong>跨线程共享数据</strong>（线程间协作，inter-thread cooperation，例如利用片上共享缓存或共享内存避免重复从主存拉取同一份数据）。</li>
+</ul>
+</li>
+<li><strong>降低数据请求频率（反过来，多做算术运算——在现代芯片上算术几乎是免费的）</strong>：
+<ul>
+<li><strong>关键术语——算术强度</strong>（arithmetic intensity）：指令流中<strong>数学运算操作数与数据访存操作数（或访存字节数）之比</strong>（ratio of math operations to data access operations in an instruction stream）；</li>
+<li><strong>核心要点</strong>：<strong>程序必须具备足够高的算术强度，才能高效利用现代处理器</strong>（programs must have high arithmetic intensity to utilize modern processors efficiently）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-69-全讲核心要点总结">Slide 69 · 全讲核心要点总结</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-69.jpg" alt="Slide 69：现代处理器三大并行与延迟隐藏核心思想及带宽受限规律总结" loading="lazy" /><figcaption>Slide 69：现代处理器三大并行与延迟隐藏核心思想及带宽受限规律总结</figcaption></figure>
+<ul>
+<li><strong>所有现代处理器都在不同程度上采用的三大核心思想</strong>：
+<ol>
+<li><strong>采用多个处理器核心</strong>（Employ multiple processing cores）：
+<ul>
+<li>使用更简洁的核心（拥抱线程级并行，而非无止境堆砌指令级并行）；</li>
+</ul>
+</li>
+<li><strong>将指令流处理开销分摊到众多 ALU 上（SIMD）</strong>：
+<ul>
+<li>以极少的额外控制成本大幅提升算术吞吐能力；</li>
+</ul>
+</li>
+<li><strong>利用硬件多线程更高效地使用处理资源</strong>：
+<ul>
+<li>隐藏访存延迟，尽可能填满所有可用的执行单元。</li>
+</ul>
+</li>
+</ol>
+</li>
+<li><strong>带宽受限的普遍性</strong>：由于现代芯片具有极高的算术运算能力，<strong>无论是在 CPU 还是 GPU 上，许多并行应用程序本质上都是带宽受限的</strong>（bandwidth bound）。</li>
+<li><strong>CPU 与 GPU 的统一内核</strong>：<strong>GPU 体系结构所运用的正是与 CPU 完全相同的吞吐量计算思想，只是 GPU 将这些理念推向了极致规模</strong>（GPUs push these concepts to extreme scales）。</li>
+</ul>
+<h3 id="slide-70-后续课程必知核心术语表">Slide 70 · 后续课程必知核心术语表</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-70.jpg" alt="Slide 70：本课程后续章节必须熟练掌握的八组计算机体系结构关键术语" loading="lazy" /><figcaption>Slide 70：本课程后续章节必须熟练掌握的八组计算机体系结构关键术语</figcaption></figure>
+<p>在接下来的整个学期中，你必须熟练掌握并准确运用以下术语：</p>
+<ul>
+<li><strong>多核处理器</strong>（Multi-core processor）</li>
+<li><strong>SIMD 执行</strong>（SIMD execution）</li>
+<li><strong>一致控制流</strong>（Coherent control flow）</li>
+<li><strong>硬件多线程</strong>（Hardware multi-threading）
+<ul>
+<li><strong>交错多线程</strong>（Interleaved multi-threading）</li>
+<li><strong>同步多线程</strong>（Simultaneous multi-threading）</li>
+</ul>
+</li>
+<li><strong>内存延迟</strong>（Memory latency）</li>
+<li><strong>内存带宽</strong>（Memory bandwidth）</li>
+<li><strong>带宽受限应用</strong>（Bandwidth bound application）</li>
+<li><strong>算术强度</strong>（Arithmetic intensity）</li>
+</ul>
 <hr>
-<h2 id="六内存带宽瓶颈与算术强度bandwidth-amp-arithmetic-intensity">六、内存带宽瓶颈与算术强度（Bandwidth &amp; Arithmetic Intensity）</h2>
-<h3 id="61-思想实验大向量逐元素相乘">6.1 思想实验：大向量逐元素相乘</h3>
-<p>考虑一个极简任务：对两个包含<strong>数百万个单精度浮点数</strong>的超大向量 $A$ 和 $B$ 执行逐元素乘法：</p>
+<h2 id="八综合复习案例与架构全景串联slides-7181">八、综合复习案例与架构全景串联（Slides 71–81）</h2>
+<h3 id="slide-71-综合复习序列导言">Slide 71 · 综合复习序列导言</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-71.jpg" alt="Slide 71：用于复习并检验本讲掌握程度的渐进式架构演进示例引导页" loading="lazy" /><figcaption>Slide 71：用于复习并检验本讲掌握程度的渐进式架构演进示例引导页</figcaption></figure>
+<ul>
+<li><strong>复习与自测</strong>：下面将通过一组由简入繁的完整演进案例，帮助你复习并检验对本讲的理解——<strong>如果你完全看懂了接下来的这一系列演化，就说明你真正掌握了本讲</strong>（if you understand the following sequence you understand this lecture）。</li>
+</ul>
+<h3 id="slide-72-复习第-1-步在简单标量处理器上运行代码">Slide 72 · 复习第 1 步：在简单标量处理器上运行代码</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-72.jpg" alt="Slide 72：未修改的 sinx 串行代码运行在每周期执行一条指令的简单单核处理器上" loading="lazy" /><figcaption>Slide 72：未修改的 sinx 串行代码运行在每周期执行一条指令的简单单核处理器上</figcaption></figure>
+<ul>
+<li><strong>非常简单的程序</strong>（My very simple program）：利用泰勒级数展开计算 $\sin(x)$：</li>
+</ul>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
+}
+</code></pre>
+<ul>
+<li><strong>非常简单的处理器</strong>（My very simple processor）：单核结构，含 1 套 <code>Fetch/Decode</code>、1 个 <code>ALU (Execute)</code> 和 1 份 <code>Execution Context</code>，<strong>每个时钟周期完成一条指令</strong>（completes one instruction per clock）。</li>
+</ul>
+<h3 id="slide-73-复习第-2-步单核超标量执行">Slide 73 · 复习第 2 步：单核超标量执行</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-73.jpg" alt="Slide 73：单核超标量处理器在运行时自动发现内层循环中的独立运算并在双执行单元上并行执行" loading="lazy" /><figcaption>Slide 73：单核超标量处理器在运行时自动发现内层循环中的独立运算并在双执行单元上并行执行</figcaption></figure>
+<ul>
+<li><strong>软件状态</strong>：<strong>未作任何修改的原始程序</strong>（Unmodified program）。</li>
+<li><strong>处理器升级</strong>：<strong>单核超标量处理器</strong>（1 份 <code>Execution Context</code>、2 套 <code>Fetch/Decode</code>、2 个执行单元 <code>Exec 1</code> 与 <code>Exec 2</code>）——<strong>每个时钟周期从单条指令流中最多执行两条指令</strong>（executes up to <strong>two instructions</strong> per clock from <strong>a single instruction stream</strong>）。</li>
+<li><strong>图示红圈标示的 ILP</strong>：在内层 <code>for (int j = 1; j &lt;= terms; j++)</code> 循环中，左侧红圈精准标出了三条彼此独立的表达式计算：
+<ul>
+<li><code>sign * numer / denom</code>；</li>
+<li><code>x[i] * x[i]</code>；</li>
+<li><code>(2*j+2) * (2*j+3)</code>。</li>
+</ul>
+</li>
+<li><strong>硬件动态发掘</strong>：这些<strong>指令流中的独立运算由处理器在运行期自动检测</strong>，并<strong>可能被调度到执行单元 1 和执行单元 2 上并行执行</strong>（They are detected by the processor at run-time and may be executed in parallel on execution units 1 and 2）。</li>
+</ul>
+<h3 id="slide-74-复习第-3-步双核多核执行">Slide 74 · 复习第 3 步：双核多核执行</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-74.jpg" alt="Slide 74：使用 pthreads 将程序改写为双线程在双核处理器上各自每周期执行一条指令" loading="lazy" /><figcaption>Slide 74：使用 pthreads 将程序改写为双线程在双核处理器上各自每周期执行一条指令</figcaption></figure>
+<ul>
+<li><strong>软件改动</strong>：<strong>修改程序以创建两条控制线程（两条指令流）</strong>，使用 <code>pthreads</code> 将数组一分为二交由工作线程与主线程并行计算：</li>
+</ul>
+<pre><code class="hljs language-c"><span class="hljs-keyword">typedef</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span>
+    <span class="hljs-type">int</span> N;
+    <span class="hljs-type">int</span> terms;
+    <span class="hljs-type">float</span>* x;
+    <span class="hljs-type">float</span>* result;
+} my_args;
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">parallel_sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-type">pthread_t</span> thread_id;
+    my_args args;
+    args.N = N / <span class="hljs-number">2</span>;
+    args.terms = terms;
+    args.x = x;
+    args.result = result;
+    pthread_create(&amp;thread_id, <span class="hljs-literal">NULL</span>, my_thread_start, &amp;args); <span class="hljs-comment">// launch thread</span>
+    sinx(N - args.N, terms, x + args.N, result + args.N);     <span class="hljs-comment">// do work</span>
+    pthread_join(thread_id, <span class="hljs-literal">NULL</span>);
+}
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">my_thread_start</span><span class="hljs-params">(<span class="hljs-type">void</span>* thread_arg)</span>
+{
+    my_args* thread_args = (my_args*)thread_arg;
+    sinx(args-&gt;N, args-&gt;terms, args-&gt;x, args-&gt;result);        <span class="hljs-comment">// do work</span>
+}
+</code></pre>
+<ul>
+<li><strong>硬件形态</strong>：<strong>双核处理器</strong>——每个核心配备独立的 <code>Fetch/Decode</code>、<code>ALU (Execute)</code> 和 <code>Execution Context</code>，<strong>每个核心每时钟周期从各自的一条指令流中执行一条指令</strong>（executes one instruction per clock from an instruction stream on each core）。</li>
+</ul>
+<h3 id="slide-75-复习第-4-步多核-超标量协同执行">Slide 75 · 复习第 4 步：多核 + 超标量协同执行</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-75.jpg" alt="Slide 75：双核超标量处理器在每个核心上每周期均可从各自线程执行最多两条指令" loading="lazy" /><figcaption>Slide 75：双核超标量处理器在每个核心上每周期均可从各自线程执行最多两条指令</figcaption></figure>
+<ul>
+<li><strong>软件改动</strong>：同样使用上述 <code>pthreads</code> 双线程程序，显式创建两条控制线程（两条指令流）。</li>
+<li><strong>硬件形态</strong>：<strong>超标量双核处理器</strong>——芯片拥有 2 颗核心，每颗核心内部配备 1 份 <code>Execution Context</code>、2 套 <code>Fetch/Decode</code> 以及 <code>Exec 1</code> 与 <code>Exec 2</code> 两个执行单元，<strong>每个核心每时钟周期可从各自的一条指令流中最多执行两条指令</strong>（executes up to two instructions per clock from an instruction stream on each core），从而同时结合线程级并行（TLP）与指令级并行（ILP）。</li>
+</ul>
+<h3 id="slide-76-复习第-5-步四核处理器与-forall-多线程表达">Slide 76 · 复习第 5 步：四核处理器与 <code>forall</code> 多线程表达</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-76.jpg" alt="Slide 76：使用 forall 声明海量独立迭代由四核处理器每核独立运行一条指令流" loading="lazy" /><figcaption>Slide 76：使用 forall 声明海量独立迭代由四核处理器每核独立运行一条指令流</figcaption></figure>
+<ul>
+<li><strong>软件改动</strong>：<strong>修改程序以表达大量独立控制线程</strong>——回顾我们在假想数据并行语言中使用的 <code>forall</code> 语法：</li>
+</ul>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* result)</span>
+{
+    <span class="hljs-comment">// 声明各次循环迭代彼此独立</span>
+    forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N<span class="hljs-number">-1</span>)
+    {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++)
+        {
+            value += sign * numer / denom
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        result[i] = value;
+    }
+}
+</code></pre>
+<ul>
+<li><strong>硬件形态</strong>：<strong>四核处理器</strong>（2×2 排列）——每个核心每时钟周期从各自的一条指令流中执行一条指令（executes one instruction per clock from an instruction stream on each core）。</li>
+</ul>
+<h3 id="slide-77-复习第-6-步四个-8-宽-simd-核心">Slide 77 · 复习第 6 步：四个 8 宽 SIMD 核心</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-77.jpg" alt="Slide 77：四核 8 宽 SIMD 处理器每个核心每周期执行一条 8 路向量指令" loading="lazy" /><figcaption>Slide 77：四核 8 宽 SIMD 处理器每个核心每周期执行一条 8 路向量指令</figcaption></figure>
+<ul>
+<li><strong>关键观察</strong>：程序必须对<strong>同一个循环体</strong>执行大量迭代（Observation: program must execute many iterations of the <strong>same</strong> loop body）。</li>
+<li><strong>架构优化</strong>：在多次迭代的执行之间共享同一条指令流——即<strong>单指令多数据</strong>（SIMD，Optimization: share instruction stream across execution of multiple iterations）。</li>
+<li><strong>硬件形态</strong>：<strong>SIMD 四核处理器</strong>（右侧 4 颗核心，每核 1 套 <code>Fetch/Decode</code>、8 个黄色 ALU 与 8 宽 <code>Execution Context</code>）——<strong>每个核心每时钟周期从一条指令流中执行一条 8 宽 SIMD 指令</strong>（executes one 8-wide SIMD instruction per clock from an instruction stream on <strong>each</strong> core）。左侧 <code>forall</code> 源代码无需任何改动即可映射至该架构。</li>
+</ul>
+<h3 id="slide-78-复习第-7-步四个-simd-多线程核心">Slide 78 · 复习第 7 步：四个 SIMD 多线程核心</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-78.jpg" alt="Slide 78：四核多线程 SIMD 处理器通过每核两套执行上下文隐藏内存读写长延迟" loading="lazy" /><figcaption>Slide 78：四核多线程 SIMD 处理器通过每核两套执行上下文隐藏内存读写长延迟</figcaption></figure>
+<ul>
+<li><strong>关键观察</strong>：内存操作具有非常长的延迟（Observation: memory operations have very long latency）——左侧红圈在 <code>forall</code> 代码中明确标出了两处访存热点：
+<ul>
+<li><code>x[i]</code> $\to$ <strong>内存加载</strong>（Memory load）；</li>
+<li><code>result[i]</code> $\to$ <strong>内存存储</strong>（Memory store）。</li>
+</ul>
+</li>
+<li><strong>解决方案</strong>：通过执行其他迭代的算术指令，来<strong>隐藏</strong>为当前迭代加载数据的访存延迟（Solution: hide latency of loading data for one iteration by executing arithmetic instructions from other iterations）。</li>
+<li><strong>硬件形态</strong>：<strong>多线程 SIMD 四核处理器</strong>（右侧 4 颗核心，每核配备 <strong>2 套</strong> <code>Execution Context</code>）——<strong>每个核心每时钟周期从其中一条指令流执行一条 SIMD 指令，但在遭遇停顿时可以立即切换去处理另一条指令流</strong>（executes one SIMD instruction per clock from one instruction stream on <strong>each</strong> core. But can switch to processing the other instruction stream when faced with a stall）。</li>
+</ul>
+<h3 id="slide-79-复习第-8-步四个超标量-simd-多线程核心">Slide 79 · 复习第 8 步：四个超标量 + SIMD + 多线程核心</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-79.jpg" alt="Slide 79：整合超标量、8 宽 SIMD 与二路硬件多线程的四核处理器微架构总览" loading="lazy" /><figcaption>Slide 79：整合超标量、8 宽 SIMD 与二路硬件多线程的四核处理器微架构总览</figcaption></figure>
+<p>本页将核内与核间全部并行机制融会贯通，构建出完整的<strong>多线程、超标量、SIMD 四核处理器</strong>：</p>
+<ul>
+<li><strong>单核内部构成</strong>（图中 4 颗核心结构对称一致）：
+<ul>
+<li><strong>2 套取指/译码前端</strong>（<code>Fetch/Decode</code> × 2）；</li>
+<li><strong>2 类执行单元</strong>：1 个标量执行单元（<code>Exec 1</code>）+ 1 个 8 宽向量执行单元（<code>SIMD Exec 2</code>，含 8 个黄色 ALU）；</li>
+<li><strong>2 套硬件线程执行上下文</strong>（<code>Execution Context</code> × 2）。</li>
+</ul>
+</li>
+<li><strong>执行能力概括</strong>：<strong>每个核心每时钟周期可从一条指令流中最多执行两条指令</strong>（本例中为一条 SIMD 指令加一条标量指令）；<strong>当该指令流遇到停顿时，处理器可切换去执行另一条指令流</strong>（executes up to two instructions per clock from one instruction stream on <strong>each</strong> core — in this example: one SIMD instruction + one scalar instruction. Processor can switch to execute the other instruction stream when faced with stall）。</li>
+</ul>
+<h3 id="slide-80-全景串联现代四核芯片完整体系结构">Slide 80 · 全景串联：现代四核芯片完整体系结构</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-80.jpg" alt="Slide 80：连接四核处理器、私有 L1 与 L2 缓存、片上互联、共享 L3 缓存与内存控制器的完整芯片框图" loading="lazy" /><figcaption>Slide 80：连接四核处理器、私有 L1 与 L2 缓存、片上互联、共享 L3 缓存与内存控制器的完整芯片框图</figcaption></figure>
+<p>将前页的 4 颗计算核心接入完整的存储层次与片上互联，便拼合出一部现代通用多核处理器的完整蓝图：</p>
+<ul>
+<li><strong>总体规格</strong>：<strong>4 个核心，每核二路多线程</strong>（芯片上最多同时活跃 8 个硬件线程），<strong>每核每时钟周期最多发射两条指令</strong>（其中一条为 8 宽 SIMD 指令）（Four cores, two-way multi-threading per core, max eight threads active on chip at once, up to two instructions per clock per core, one of those instructions is 8-wide SIMD）。</li>
+<li><strong>芯片内部完整拓扑</strong>（虚线框界定单颗处理器芯片边界）：
 <ol>
-<li>从内存加载 <code>A[i]</code>（4 字节）；</li>
-<li>从内存加载 <code>B[i]</code>（4 字节）；</li>
-<li>计算 <code>A[i] * B[i]</code>（1 次浮点乘法 <code>MUL</code>）；</li>
-<li>将结果写回内存 <code>C[i]</code>（4 字节）。</li>
+<li><strong>4 颗核心并排布局</strong>：每颗核心自上而下依次包含双 <code>Fetch/Decode</code>、<code>Exec 1</code> + <code>SIMD Exec 2</code>、双 <code>Execution Context</code>，以及核心私有的 <strong>L1 Cache</strong> 与 <strong>L2 Cache</strong>；</li>
+<li><strong>片上互联网络</strong>（On-chip interconnect，粗黑色总线）：将全部 4 颗核心的 L2 缓存与芯片底部的共享模块紧密相连；</li>
+<li><strong>共享末级缓存与片外访存接口</strong>：下方左侧为四核共享的 <strong>L3 Cache</strong>，右侧为<strong>内存控制器</strong>（Memory Controller），通过向下的<strong>内存总线</strong>（Memory Bus）连接至片外 <strong>DRAM</strong> 主存。</li>
 </ol>
-<p>每次乘法需要 <strong>3 次访存操作（共计 12 字节）</strong>。由于向量规模极大，数据无法驻留在片上缓存中，几乎每次访问都必须穿透到主存：</p>
-<ul>
-<li><strong>NVIDIA GTX 480 GPU</strong> 在 1.2 GHz 频率下每时钟周期可执行 480 次 <code>MUL</code>；</li>
-<li>若要让全部 480 个运算单元满载运转，所需主存带宽约为 <strong>$6.4\text{ TB/s}$</strong>（按十进制 $480 \times 1.2\times 10^9 \times 12\text{ B} = 6.912\text{ TB/s}$，按二进制 $\text{TiB/s}$ 约为 $6.29\text{ TiB/s}$）；</li>
-<li>但 GTX 480 实际仅拥有 <strong>177 GB/s</strong> 的片外显存带宽！</li>
-<li><strong>结果</strong>：GPU 仅能发挥约 <strong>~3% 的峰值计算效率</strong>！但即便只有 ~3% 的计算效率，它仍然比连接在 25 GB/s 内存总线上的 2.6 GHz 四核 Core i7（第 4 代）CPU <strong>快约 7 倍</strong>（因为该 CPU 在同一任务上同样受限于内存总线带宽，算力效率也处于相似的低水平，而 $177 / 25 \approx 7.08\times$）。</li>
+</li>
 </ul>
-<h3 id="62-带宽受限与算术强度">6.2 带宽受限与算术强度</h3>
-<blockquote>
-<p><strong>带宽受限（Bandwidth Limited）</strong>：当处理器请求数据的速率超过内存系统的供数上限时，<strong>再多的延迟隐藏（再多的硬件线程）也无济于事</strong>。突破带宽瓶颈是吞吐优化型系统应用程序开发者面临的普遍挑战。</p>
-</blockquote>
-<p>因此，带宽是极其稀缺的关键资源。高性能并行程序必须遵循两条准则：</p>
-<ol>
-<li><strong>重构计算组织方式，减少访问主存的频次</strong>：
+<h3 id="slide-81-课末思考实验操作系统线程调度与硬件上下文映射">Slide 81 · 课末思考实验：操作系统线程调度与硬件上下文映射</h3>
+<figure class="book-figure"><img src="../assets/slides/03_basicarch/slide-81.jpg" alt="Slide 81：双核四上下文超标量 SIMD 处理器上的 pthreads 线程映射与操作系统调度思考题" loading="lazy" /><figcaption>Slide 81：双核四上下文超标量 SIMD 处理器上的 pthreads 线程映射与操作系统调度思考题</figcaption></figure>
 <ul>
-<li><strong>线程内时间局部性优化（Intra-Thread Temporal Locality）</strong>：尽量复用同一线程此前已加载到寄存器/缓存中的数据；</li>
-<li><strong>线程间协作共享（Inter-Thread Cooperation）</strong>：让多个线程共享已加载至片上共享内存或缓存中的数据。</li>
+<li><strong>实验场景</strong>：
+<ul>
+<li>你编写了一个 C 语言应用程序，派生出<strong>两个</strong> <code>pthreads</code> 线程；</li>
+<li>该程序运行在右下方所示的处理器上：<strong>2 个核心、每核 2 套执行上下文（共 4 个硬件执行上下文）、每核每周期最多发射两条指令（其中一条为 8 宽 SIMD 指令）</strong>（注：原图英文笔误漏写了 <code>two</code>，写成了 <code>up to instructions per clock</code>）。</li>
 </ul>
 </li>
-<li><strong>用更少的访存支撑更多的算术运算（“算术几乎是免费的”）</strong>：
+<li><strong>思考题 1</strong>：究竟由“谁”负责将你的 <code>pthreads</code> 映射到处理器的线程执行上下文上？
 <ul>
-<li><strong>算术强度（Arithmetic Intensity）</strong>：指令流中<strong>数学运算次数</strong>与<strong>数据访问操作量（或字节数）</strong>的比值。</li>
-<li><strong>核心结论</strong>：程序必须具备足够高的算术强度，才能高效利用现代处理器的庞大算力。</li>
+<li><strong>答案</strong>（原幻灯片红字揭晓）：<strong>操作系统</strong>（the operating system）。</li>
 </ul>
 </li>
-</ol>
-<hr>
-<h2 id="七全讲核心总结与必备术语表">七、全讲核心总结与必备术语表</h2>
-<h3 id="71-三大架构原则与两项系统现实">7.1 三大架构原则与两项系统现实</h3>
-<ol>
-<li>所有现代处理器都在不同程度上采用三大核心思想：
+<li><strong>思考题 2</strong>：如果你是操作系统，你会如何把这<strong>两个</strong>线程分配到这<strong>四个</strong>可用的硬件执行上下文中？
 <ul>
-<li><strong>多核化</strong>：采用更简洁的核心，以线程级并行（TLP）替代极度复杂的指令级并行（ILP）；</li>
-<li><strong>SIMD 向量化</strong>：将指令流控制开销均摊到多个 ALU 上，以极小额外硬件成本大幅扩张算力；</li>
-<li><strong>硬件多线程</strong>：隐藏长访存延迟、填满超标量空闲槽位，更高效地利用已有计算资源。</li>
+<li><strong>解析思路</strong>：应当将两个线程<strong>分别分配到两颗不同的物理核心上</strong>（每核各占 1 个上下文），而不是挤在同一颗核心的两个上下文里。这样每个线程都能独享一颗核心的全部取指/译码、标量与 SIMD 执行单元以及私有 L1/L2 缓存，彻底避免无谓的核内资源争抢。</li>
 </ul>
 </li>
-<li>由于现代芯片的算术吞吐极高，无论是 CPU 还是 GPU，大量并行应用实际上都处于<strong>带宽受限（Bandwidth-Bound）</strong>状态。</li>
-<li>GPU 与 CPU 共享完全相同的吞吐计算思想，只是 GPU 将这些概念推向了极致规模。</li>
-</ol>
-<h3 id="72-课程后续必备核心术语">7.2 课程后续必备核心术语</h3>
+<li><strong>思考题 3</strong>：如果你的 C 程序派生了<strong>五个</strong> <code>pthreads</code> 线程，你又会如何把它们分配到这四个执行上下文上？
 <ul>
-<li><strong>多核处理器（Multi-core processor）</strong></li>
-<li><strong>SIMD 执行（SIMD execution）</strong></li>
-<li><strong>一致性控制流（Coherent control flow）</strong></li>
-<li><strong>硬件多线程（Hardware multi-threading）</strong>：包含<strong>交错多线程（Interleaved multi-threading）</strong>与<strong>同时多线程（Simultaneous multi-threading, SMT）</strong></li>
-<li><strong>访存延迟（Memory latency）</strong>与<strong>访存带宽（Memory bandwidth）</strong></li>
-<li><strong>带宽受限应用（Bandwidth-bound application）</strong></li>
-<li><strong>算术强度（Arithmetic intensity）</strong></li>
-</ul>
-<hr>
-<h2 id="八综合复盘从最简标量核到现代多核的演进路径">八、综合复盘：从最简标量核到现代多核的演进路径</h2>
-<p>课件最后（Slide 71–81）以 <code>sinx</code> 程序为主线，逐层叠加架构特性，检验对本讲全部概念的融会贯通：</p>
-<ol>
-<li><strong>最简标量单核（Slide 72）</strong>：1 套 <code>Fetch/Decode</code> + 1 套 <code>Execution Context</code> + 1 个 <code>ALU</code>，每周期完成 1 条指令，运行原始串行 <code>sinx</code>。</li>
-<li><strong>单核超标量（Slide 73）</strong>：代码<strong>无需修改</strong>；核心拥有 2 套 <code>Fetch/Decode</code> 与 <code>Exec 1</code> / <code>Exec 2</code> 共享 1 套执行上下文，硬件在运行期自动检测单条指令流中的独立指令，每周期最多执行 2 条指令。</li>
-<li><strong>双核执行（Slide 74）</strong>：使用 <code>pthreads</code> 修改程序，显式创建 2 条控制流（2 条指令流）；每核每周期各自执行 1 条指令。</li>
-<li><strong>双核 + 超标量（Slide 75）</strong>：同样运行 2 线程 <code>pthreads</code> 程序，每核每周期最多执行 2 条指令。</li>
-<li><strong>四核执行（Slide 76）</strong>：改用 <code>forall</code> 表达大量独立迭代；四核处理器每核每周期执行 1 条指令。</li>
-<li><strong>四核 × 8 宽 SIMD（Slide 77）</strong>：观察到程序需对大量数据执行完全相同的循环体，共享指令流到 8 个 ALU；每核每周期执行 1 条 8 宽 SIMD 指令。</li>
-<li><strong>四核 × 8 宽 SIMD × 硬件多线程（Slide 78）</strong>：观察到内存加载/存储延迟极长，每核维护 2 套执行上下文；当一条指令流遭遇访存停顿时，切换执行另一条指令流中的算术指令以隐藏延迟。</li>
-<li><strong>四核 × 超标量 × SIMD × 硬件多线程（Slide 79）</strong>：每核配置 2 套执行上下文、2 套 <code>Fetch/Decode</code>、1 个标量执行单元（<code>Exec 1</code>）与 1 个 8 宽 SIMD 执行单元（<code>SIMD Exec 2</code>），每核每周期最多执行 2 条指令（1 条标量 + 1 条 8 宽 SIMD），遭遇停顿时切换至另一硬件上下文。</li>
-<li><strong>全芯片互连整合（Slide 80）</strong>：在 4 个上述超标量 SIMD 多线程核心之下，为每核配备私有 <strong>L1 缓存</strong>与 <strong>L2 缓存</strong>，经由<strong>片上互连（On-chip Interconnect）</strong>连接共享 <strong>L3 缓存</strong>、<strong>内存控制器（Memory Controller）</strong>及通往 DRAM 的<strong>内存总线（Memory Bus）</strong>。整颗芯片共 4 核、每核 2 路多线程（芯片上最多同时活跃 8 个硬件线程）、每核每周期最多发射 2 条指令（含 1 条 8 宽 SIMD 指令）。</li>
-</ol>
-<h3 id="思考题操作系统与硬件执行上下文的映射slide-81">思考题：操作系统与硬件执行上下文的映射（Slide 81）</h3>
-<p>假设你编写了一个创建 <code>pthreads</code> 的 C 应用程序，运行在一颗 <strong>2 核心、每核 2 套执行上下文（全片共 4 套硬件上下文）、每核每周期最多执行 2 条指令（其中 1 条为 8 宽 SIMD）</strong>的处理器上：</p>
-<ul>
-<li><strong>问题 1</strong>：“谁”负责将你创建的 <code>pthreads</code> 映射到处理器的硬件线程执行上下文上？
-<ul>
-<li><strong>答案</strong>：<strong>操作系统（Operating System）</strong>。</li>
-</ul>
-</li>
-<li><strong>问题 2</strong>：如果你的 C 程序创建了 <strong>2 个 <code>pthreads</code></strong>，站在操作系统的角度，你应如何把这 2 个线程分配到 4 个可用硬件执行上下文上？
-<ul>
-<li><strong>工程分析</strong>：应将这 2 个线程分别调度到 <strong>2 个不同的物理核心</strong>（Core 0 的 Context 0 与 Core 1 的 Context 0），而不是塞进同一个物理核心的 2 套上下文里。这样每个线程都能独占一颗核心的完整取指/译码前端、标量与 8 宽 SIMD 执行单元以及全部私有 L1/L2 缓存容量，避免核内资源竞争。</li>
-</ul>
-</li>
-<li><strong>问题 3</strong>：如果你的 C 程序创建了 <strong>5 个 <code>pthreads</code></strong>，操作系统又该如何分配？
-<ul>
-<li><strong>工程分析</strong>：软件线程数（5）超过了芯片物理硬件上下文总数（4）。操作系统最多只能同时让 4 个线程驻留在 4 套硬件上下文中并发执行，而必须对至少 2 个线程采用<strong>时间片轮转（Time-Slicing）</strong>与<strong>抢占式上下文切换（Preemptive Context Switching）</strong>——这会带来显著的 OS 调度开销（保存/恢复寄存器状态、微秒级切换延迟）以及私有 L1/L2 缓存抖动（Cache Thrashing）。</li>
+<li><strong>解析思路</strong>：由于芯片上总共只有 4 套硬件执行上下文，无法在同一瞬间物理驻留 5 个线程，操作系统必须通过<strong>时间片轮转（time-slicing）与操作系统级上下文切换</strong>，把 5 个软件线程多路复用到 4 个硬件上下文上轮流运行（每次换出都需要把线程寄存器状态保存回内存，开销远高于硬件多线程的零周期切换）。</li>
 </ul>
 </li>
 </ul>
@@ -649,7 +1416,7 @@ add r0, r0, r1
         <a class="pager-card next" href="../04_progmodels/"><span class="pager-dir">下一节 (Lec 04) →</span><span class="pager-title">L04 并行编程抽象模型</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一第一部分并行执行parallel-execution">一、第一部分：并行执行（Parallel Execution）</a></li><li class="toc-h3"><a href="#11-基准示例程序与标量单核执行">1.1 基准示例程序与标量单核执行</a></li><li class="toc-h3"><a href="#12-回顾超标量处理器与指令级并行ilp">1.2 回顾：超标量处理器与指令级并行（ILP）</a></li><li class="toc-h2"><a href="#二核心思想一多核处理multi-core-era">二、核心思想一：多核处理（Multi-Core Era）</a></li><li class="toc-h3"><a href="#21-用晶体管预算复制核心而非堆砌单核复杂度">2.1 用晶体管预算复制核心而非堆砌单核复杂度</a></li><li class="toc-h3"><a href="#22-软件显式表达并行的必要性">2.2 软件显式表达并行的必要性</a></li><li class="toc-h3"><a href="#23-数据并行语言抽象与多核扩展实例">2.3 数据并行语言抽象与多核扩展实例</a></li><li class="toc-h2"><a href="#三核心思想二simd-向量化执行与控制流分歧">三、核心思想二：SIMD 向量化执行与控制流分歧</a></li><li class="toc-h3"><a href="#31-通过共享指令流摊薄控制开销">3.1 通过共享指令流摊薄控制开销</a></li><li class="toc-h3"><a href="#32-从标量代码到-avx-向量内联函数intrinsics">3.2 从标量代码到 AVX 向量内联函数（Intrinsics）</a></li><li class="toc-h3"><a href="#33-条件分支执行与-simd-掩码masking">3.3 条件分支执行与 SIMD 掩码（Masking）</a></li><li class="toc-h3"><a href="#34-关键术语指令流一致性-vs-分歧执行">3.4 关键术语：指令流一致性 vs 分歧执行</a></li><li class="toc-h3"><a href="#35-现代-cpu-显式-simd-vs-现代-gpu-隐式-simd">3.5 现代 CPU 显式 SIMD vs 现代 GPU 隐式 SIMD</a></li><li class="toc-h3"><a href="#36-并行执行机制阶段总结">3.6 并行执行机制阶段总结</a></li><li class="toc-h2"><a href="#四第二部分访问内存accessing-memory">四、第二部分：访问内存（Accessing Memory）</a></li><li class="toc-h3"><a href="#41-核心术语访存延迟与访存带宽">4.1 核心术语：访存延迟与访存带宽</a></li><li class="toc-h3"><a href="#42-处理器停顿stalls缓存与硬件预取">4.2 处理器停顿（Stalls）、缓存与硬件预取</a></li><li class="toc-h2"><a href="#五核心思想三硬件多线程与延迟隐藏hardware-multi-threading">五、核心思想三：硬件多线程与延迟隐藏（Hardware Multi-Threading）</a></li><li class="toc-h3"><a href="#51-用线程交错隐藏访存停顿">5.1 用线程交错隐藏访存停顿</a></li><li class="toc-h3"><a href="#52-面向吞吐计算的本质权衡">5.2 面向吞吐计算的本质权衡</a></li><li class="toc-h3"><a href="#53-片上执行上下文存储的容量权衡">5.3 片上执行上下文存储的容量权衡</a></li><li class="toc-h3"><a href="#54-硬件多线程的分类与利弊总结">5.4 硬件多线程的分类与利弊总结</a></li><li class="toc-h3"><a href="#55-综合算力规模示例假想芯片与-nvidia-gtx-480-gpu">5.5 综合算力规模示例：假想芯片与 NVIDIA GTX 480 GPU</a></li><li class="toc-h3"><a href="#56-cpu-与-gpu-存储层次结构对比">5.6 CPU 与 GPU 存储层次结构对比</a></li><li class="toc-h2"><a href="#六内存带宽瓶颈与算术强度bandwidth-amp-arithmetic-intensity">六、内存带宽瓶颈与算术强度（Bandwidth &amp;amp; Arithmetic Intensity）</a></li><li class="toc-h3"><a href="#61-思想实验大向量逐元素相乘">6.1 思想实验：大向量逐元素相乘</a></li><li class="toc-h3"><a href="#62-带宽受限与算术强度">6.2 带宽受限与算术强度</a></li><li class="toc-h2"><a href="#七全讲核心总结与必备术语表">七、全讲核心总结与必备术语表</a></li><li class="toc-h3"><a href="#71-三大架构原则与两项系统现实">7.1 三大架构原则与两项系统现实</a></li><li class="toc-h3"><a href="#72-课程后续必备核心术语">7.2 课程后续必备核心术语</a></li><li class="toc-h2"><a href="#八综合复盘从最简标量核到现代多核的演进路径">八、综合复盘：从最简标量核到现代多核的演进路径</a></li><li class="toc-h3"><a href="#思考题操作系统与硬件执行上下文的映射slide-81">思考题：操作系统与硬件执行上下文的映射（Slide 81）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程导览与体系结构主线slides-0102">一、课程导览与体系结构主线（Slides 01–02）</a></li><li class="toc-h3"><a href="#slide-01-现代多核处理器">Slide 01 · 现代多核处理器</a></li><li class="toc-h3"><a href="#slide-02-本讲内容概览">Slide 02 · 本讲内容概览</a></li><li class="toc-h2"><a href="#二第一部分并行执行单核标量与超标量基础slides-0312">二、第一部分：并行执行——单核标量与超标量基础（Slides 03–12）</a></li><li class="toc-h3"><a href="#slide-03-第一部分并行执行">Slide 03 · 第一部分：并行执行</a></li><li class="toc-h3"><a href="#slide-04-示例程序sinx-泰勒展开">Slide 04 · 示例程序：sinx 泰勒展开</a></li><li class="toc-h3"><a href="#slide-05-编译示例程序">Slide 05 · 编译示例程序</a></li><li class="toc-h3"><a href="#slide-06-执行程序极简处理器微架构模型">Slide 06 · 执行程序：极简处理器微架构模型</a></li><li class="toc-h3"><a href="#slide-07-逐步执行第-1-步加载输入元素">Slide 07 · 逐步执行（第 1 步）：加载输入元素</a></li><li class="toc-h3"><a href="#slide-08-逐步执行第-2-步计算-x2">Slide 08 · 逐步执行（第 2 步）：计算 $x^2$</a></li><li class="toc-h3"><a href="#slide-09-逐步执行第-3-步计算-x3">Slide 09 · 逐步执行（第 3 步）：计算 $x^3$</a></li><li class="toc-h3"><a href="#slide-10-超标量处理器与指令级并行ilp">Slide 10 · 超标量处理器与指令级并行（ILP）</a></li><li class="toc-h3"><a href="#slide-11-旁注intel-pentium-4-微架构框图">Slide 11 · 旁注：Intel Pentium 4 微架构框图</a></li><li class="toc-h3"><a href="#slide-12-多核时代之前的处理器设计哲学">Slide 12 · 多核时代之前的处理器设计哲学</a></li><li class="toc-h2"><a href="#三核心思想一多核处理与线程级并行slides-1323">三、核心思想一：多核处理与线程级并行（Slides 13–23）</a></li><li class="toc-h3"><a href="#slide-13-多核时代的处理器核心思想一">Slide 13 · 多核时代的处理器：核心思想一</a></li><li class="toc-h3"><a href="#slide-14-双核处理器并行计算两个元素">Slide 14 · 双核处理器：并行计算两个元素</a></li><li class="toc-h3"><a href="#slide-15-现实困境原有串行程序未表达任何并行性">Slide 15 · 现实困境：原有串行程序未表达任何并行性</a></li><li class="toc-h3"><a href="#slide-16-使用-pthreads-显式表达线程级并行">Slide 16 · 使用 pthreads 显式表达线程级并行</a></li><li class="toc-h3"><a href="#slide-17-数据并行语言表达forall">Slide 17 · 数据并行语言表达：forall</a></li><li class="toc-h3"><a href="#slide-18-四核处理器并行计算四个元素">Slide 18 · 四核处理器：并行计算四个元素</a></li><li class="toc-h3"><a href="#slide-19-十六核处理器并行计算十六个元素">Slide 19 · 十六核处理器：并行计算十六个元素</a></li><li class="toc-h3"><a href="#slide-20-真实芯片案例intel-arrow-lake2025">Slide 20 · 真实芯片案例：Intel Arrow Lake（2025）</a></li><li class="toc-h3"><a href="#slide-21-笔记本芯片案例apple-m42024">Slide 21 · 笔记本芯片案例：Apple M4（2024）</a></li><li class="toc-h3"><a href="#slide-22-数据中心-gpu-案例nvidia-b2002025">Slide 22 · 数据中心 GPU 案例：NVIDIA B200（2025）</a></li><li class="toc-h3"><a href="#slide-23-大规模-gpu-内部流多处理器阵列透视">Slide 23 · 大规模 GPU 内部流多处理器阵列透视</a></li><li class="toc-h2"><a href="#四核心思想二simd-向量执行与控制流发散slides-2441">四、核心思想二：SIMD 向量执行与控制流发散（Slides 24–41）</a></li><li class="toc-h3"><a href="#slide-24-观察数据并行代码的另一重要性质">Slide 24 · 观察数据并行代码的另一重要性质</a></li><li class="toc-h3"><a href="#slide-25-核心思想二增加-alu-实现-simd-向量处理">Slide 25 · 核心思想二：增加 ALU 实现 SIMD 向量处理</a></li><li class="toc-h3"><a href="#slide-26-传统标量指令流无法自动利用-simd-硬件">Slide 26 · 传统标量指令流无法自动利用 SIMD 硬件</a></li><li class="toc-h3"><a href="#slide-27-标量程序对照视图">Slide 27 · 标量程序对照视图</a></li><li class="toc-h3"><a href="#slide-28-向量程序使用-avx-内建函数intrinsics">Slide 28 · 向量程序：使用 AVX 内建函数（Intrinsics）</a></li><li class="toc-h3"><a href="#slide-29-向量程序及其编译生成的向量汇编指令">Slide 29 · 向量程序及其编译生成的向量汇编指令</a></li><li class="toc-h3"><a href="#slide-30-16-个-simd-核心同时并行处理-128-个元素">Slide 30 · 16 个 SIMD 核心：同时并行处理 128 个元素</a></li><li class="toc-h3"><a href="#slide-31-数据并行抽象对多核与-simd-的统一价值">Slide 31 · 数据并行抽象对多核与 SIMD 的统一价值</a></li><li class="toc-h3"><a href="#slide-32-条件分支在-simd-上如何执行第-1-步分支前">Slide 32 · 条件分支在 SIMD 上如何执行？（第 1 步：分支前）</a></li><li class="toc-h3"><a href="#slide-33-条件分支在-simd-上如何执行第-2-步条件求值">Slide 33 · 条件分支在 SIMD 上如何执行？（第 2 步：条件求值）</a></li><li class="toc-h3"><a href="#slide-34-掩码屏蔽maskalu-输出与性能折损">Slide 34 · 掩码屏蔽（Mask）ALU 输出与性能折损</a></li><li class="toc-h3"><a href="#slide-35-分支汇合后恢复满载性能">Slide 35 · 分支汇合后：恢复满载性能</a></li><li class="toc-h3"><a href="#slide-36-核心术语指令流一致性与发散执行">Slide 36 · 核心术语：指令流一致性与发散执行</a></li><li class="toc-h3"><a href="#slide-37-现代-cpu-上的-simd-执行显式-simd">Slide 37 · 现代 CPU 上的 SIMD 执行（显式 SIMD）</a></li><li class="toc-h3"><a href="#slide-38-现代-gpu-上的-simd-执行隐式-simd">Slide 38 · 现代 GPU 上的 SIMD 执行（隐式 SIMD）</a></li><li class="toc-h3"><a href="#slide-39-实例intel-core-i9coffee-lake与-cmu-校园机器">Slide 39 · 实例：Intel Core i9（Coffee Lake）与 CMU 校园机器</a></li><li class="toc-h3"><a href="#slide-40-实例nvidia-gtx-480-gpu">Slide 40 · 实例：NVIDIA GTX 480 GPU</a></li><li class="toc-h3"><a href="#slide-41-第一部分总结并行执行的多种形态">Slide 41 · 第一部分总结：并行执行的多种形态</a></li><li class="toc-h2"><a href="#五第二部分访存挑战延迟带宽缓存与预取slides-4249">五、第二部分：访存挑战——延迟、带宽、缓存与预取（Slides 42–49）</a></li><li class="toc-h3"><a href="#slide-42-第二部分访问内存">Slide 42 · 第二部分：访问内存</a></li><li class="toc-h3"><a href="#slide-43-核心术语内存延迟与内存带宽">Slide 43 · 核心术语：内存延迟与内存带宽</a></li><li class="toc-h3"><a href="#slide-44-现实世界类比跨城迁移-eb-级数据">Slide 44 · 现实世界类比：跨城迁移 EB 级数据</a></li><li class="toc-h3"><a href="#slide-45-现实案例aws-snowmobile-数据迁移卡车">Slide 45 · 现实案例：AWS Snowmobile 数据迁移卡车</a></li><li class="toc-h3"><a href="#slide-46-处理器停顿stalls">Slide 46 · 处理器停顿（Stalls）</a></li><li class="toc-h3"><a href="#slide-47-回顾处理器为何需要缓存">Slide 47 · 回顾：处理器为何需要缓存？</a></li><li class="toc-h3"><a href="#slide-48-缓存缩短停顿时长降低延迟">Slide 48 · 缓存缩短停顿时长（降低延迟）</a></li><li class="toc-h3"><a href="#slide-49-预取减少停顿隐藏延迟">Slide 49 · 预取减少停顿（隐藏延迟）</a></li><li class="toc-h2"><a href="#六核心思想三硬件多线程与吞吐量计算slides-5064">六、核心思想三：硬件多线程与吞吐量计算（Slides 50–64）</a></li><li class="toc-h3"><a href="#slide-50-多线程减少停顿隐藏延迟">Slide 50 · 多线程减少停顿（隐藏延迟）</a></li><li class="toc-h3"><a href="#slide-51-多线程隐藏停顿示意第-1-步单核单线程基准">Slide 51 · 多线程隐藏停顿示意（第 1 步：单核单线程基准）</a></li><li class="toc-h3"><a href="#slide-52-多线程隐藏停顿示意第-2-步在核内扩展至-4-个硬件线程上下文">Slide 52 · 多线程隐藏停顿示意（第 2 步：在核内扩展至 4 个硬件线程上下文）</a></li><li class="toc-h3"><a href="#slide-53-多线程隐藏停顿示意第-3-步thread-1-遭遇访存停顿">Slide 53 · 多线程隐藏停顿示意（第 3 步：Thread 1 遭遇访存停顿）</a></li><li class="toc-h3"><a href="#slide-54-多线程隐藏停顿示意第-4-步核内轮转交错执行隐藏全部停顿">Slide 54 · 多线程隐藏停顿示意（第 4 步：核内轮转交错执行隐藏全部停顿）</a></li><li class="toc-h3"><a href="#slide-55-吞吐量计算的核心权衡throughput-computing-trade-off">Slide 55 · 吞吐量计算的核心权衡（Throughput Computing Trade-off）</a></li><li class="toc-h3"><a href="#slide-56-存储执行上下文有限的片上资源">Slide 56 · 存储执行上下文：有限的片上资源</a></li><li class="toc-h3"><a href="#slide-57-方案-a大量小上下文强延迟隐藏能力">Slide 57 · 方案 A：大量小上下文（强延迟隐藏能力）</a></li><li class="toc-h3"><a href="#slide-58-方案-b少量大上下文弱延迟隐藏能力">Slide 58 · 方案 B：少量大上下文（弱延迟隐藏能力）</a></li><li class="toc-h3"><a href="#slide-59-硬件支持的多线程交错多线程与同步多线程">Slide 59 · 硬件支持的多线程：交错多线程与同步多线程</a></li><li class="toc-h3"><a href="#slide-60-硬件多线程总结收益与代价">Slide 60 · 硬件多线程总结：收益与代价</a></li><li class="toc-h3"><a href="#slide-61-假想多核芯片全景算力与并发度核算">Slide 61 · 假想多核芯片全景算力与并发度核算</a></li><li class="toc-h3"><a href="#slide-62-gpu极致的吞吐量导向处理器nvidia-gtx-480-核心剖析">Slide 62 · GPU：极致的吞吐量导向处理器（NVIDIA GTX 480 核心剖析）</a></li><li class="toc-h3"><a href="#slide-63-nvidia-gtx-480-核心更多细节双发射组">Slide 63 · NVIDIA GTX 480 核心更多细节（双发射组）</a></li><li class="toc-h3"><a href="#slide-64-nvidia-gtx-480-全芯片并发数据规模">Slide 64 · NVIDIA GTX 480 全芯片并发数据规模</a></li><li class="toc-h2"><a href="#七cpu-与-gpu-存储层次对比及带宽瓶颈slides-6570">七、CPU 与 GPU 存储层次对比及带宽瓶颈（Slides 65–70）</a></li><li class="toc-h3"><a href="#slide-65-cpu-与-gpu-存储层次结构直接对比">Slide 65 · CPU 与 GPU 存储层次结构直接对比</a></li><li class="toc-h3"><a href="#slide-66-思想实验超大向量逐元素乘法的算力效率核算">Slide 66 · 思想实验：超大向量逐元素乘法的算力效率核算</a></li><li class="toc-h3"><a href="#slide-67-带宽受限bandwidth-limited">Slide 67 · 带宽受限（Bandwidth Limited）</a></li><li class="toc-h3"><a href="#slide-68-带宽是稀缺的关键资源与算术强度">Slide 68 · 带宽是稀缺的关键资源与算术强度</a></li><li class="toc-h3"><a href="#slide-69-全讲核心要点总结">Slide 69 · 全讲核心要点总结</a></li><li class="toc-h3"><a href="#slide-70-后续课程必知核心术语表">Slide 70 · 后续课程必知核心术语表</a></li><li class="toc-h2"><a href="#八综合复习案例与架构全景串联slides-7181">八、综合复习案例与架构全景串联（Slides 71–81）</a></li><li class="toc-h3"><a href="#slide-71-综合复习序列导言">Slide 71 · 综合复习序列导言</a></li><li class="toc-h3"><a href="#slide-72-复习第-1-步在简单标量处理器上运行代码">Slide 72 · 复习第 1 步：在简单标量处理器上运行代码</a></li><li class="toc-h3"><a href="#slide-73-复习第-2-步单核超标量执行">Slide 73 · 复习第 2 步：单核超标量执行</a></li><li class="toc-h3"><a href="#slide-74-复习第-3-步双核多核执行">Slide 74 · 复习第 3 步：双核多核执行</a></li><li class="toc-h3"><a href="#slide-75-复习第-4-步多核-超标量协同执行">Slide 75 · 复习第 4 步：多核 + 超标量协同执行</a></li><li class="toc-h3"><a href="#slide-76-复习第-5-步四核处理器与-forall-多线程表达">Slide 76 · 复习第 5 步：四核处理器与 forall 多线程表达</a></li><li class="toc-h3"><a href="#slide-77-复习第-6-步四个-8-宽-simd-核心">Slide 77 · 复习第 6 步：四个 8 宽 SIMD 核心</a></li><li class="toc-h3"><a href="#slide-78-复习第-7-步四个-simd-多线程核心">Slide 78 · 复习第 7 步：四个 SIMD 多线程核心</a></li><li class="toc-h3"><a href="#slide-79-复习第-8-步四个超标量-simd-多线程核心">Slide 79 · 复习第 8 步：四个超标量 + SIMD + 多线程核心</a></li><li class="toc-h3"><a href="#slide-80-全景串联现代四核芯片完整体系结构">Slide 80 · 全景串联：现代四核芯片完整体系结构</a></li><li class="toc-h3"><a href="#slide-81-课末思考实验操作系统线程调度与硬件上下文映射">Slide 81 · 课末思考实验：操作系统线程调度与硬件上下文映射</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

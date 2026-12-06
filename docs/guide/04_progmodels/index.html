@@ -75,52 +75,57 @@
           <a href="../../04_progmodels/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>上一讲（Lecture 03）我们已经自底向上搭建了现代多核处理器的三大硬件并行引擎——<strong>多核、SIMD 向量单元与硬件多线程（SMT）</strong>；而本讲（Lecture 04）的核心使命，是建立贯穿整个 CMU 15-418 课程的方法论底座：<strong>严格解耦“编程抽象（Programming Abstraction）”与“底层软硬件实现（HW/SW Implementation）”</strong>。无论是单核内的 ISPC SPMD-on-SIMD、节点内的共享地址空间（Pthreads/OpenMP/NUMA）、跨节点的显式消息传递（MPI），还是高度结构化的数据并行/流模型，高性能并行工程师的核心竞争力都在于：<strong>在正确的硬件尺度选择恰当的抽象，并在性能调优时精准穿透抽象层、推演到底层微架构与互连事务</strong>。</p>
+      <article class="prose"><p>在 <a href="../03_basicarch/">Lecture 03</a> 中，我们自底向上拆解了现代多核处理器的三大硬件并行引擎——多核复制、SIMD 向量单元与硬件多线程（SMT）。本讲（Lecture 04）的使命则是跨越软硬件边界，建立贯穿整门 CMU 15-418 课程的第一性原理方法论：<strong>严格解耦编程抽象（Programming Abstraction）与底层软硬件实现（HW/SW Implementation）</strong>。混淆“程序员脑中的执行模型”与“芯片和网络上的物理实现”，是并行编程中绝大多数正确性缺陷与性能盲区的根源。</p>
 <div class="callout"><p><strong>本讲在全课程体系中的定位（Learning Map）</strong></p>
 <ul>
-<li><strong>承接 Lecture 03</strong>：将硬件级的 SIMD 向量通道、多核与 SMT 上下文，映射为软件可见的编程原语（ISPC Gang / <code>task</code>、Pthreads、OpenMP、MPI）。</li>
-<li><strong>开启 Lecture 05–08</strong>：为后续 GPU/CUDA 混合模型（数据并行 + 块内共享内存）、并行分解四步法（Decomposition/Assignment/Orchestration/Mapping）以及局部性与缓存一致性剖析奠定抽象框架。</li>
-<li><strong>核心判断准则——抽象距离（Abstraction Distance）</strong>：抽象层级越高，代码越简洁、可移植性越强，但隐藏的硬件代价越多；抽象层级越低，性能越可预测，但开发与迁移成本越高。</li>
+<li><strong>上承 <a href="../03_basicarch/">Lecture 03</a></strong>：将物理核心、SIMD 向量通道与 SMT 执行上下文，正式提升为软件可见的并行编程原语（ISPC Gang / <code>task</code>、Pthreads/OpenMP、MPI 与数据并行/流模型）。</li>
+<li><strong>下启 <a href="../05_cuda_programming/">Lecture 05</a> 与 <a href="../06_progbasics/">Lecture 06</a></strong>：为后续 GPU/CUDA 混合编程模型（跨 SM 数据并行 + 块内共享内存）、并行分解四步法以及 <a href="../08_progperf2/">Lecture 08</a> 的通信与局部性量化分析奠定抽象框架。</li>
+<li><strong>核心设计权衡——抽象距离（Abstraction Distance）</strong>：抽象层级越高，代码越简洁、可移植性越强，但隐藏的硬件代价越多；抽象层级越低，性能越透明可预测，但开发与跨平台迁移成本越高。优秀并行系统的艺术，在于把抽象距离控制在“既足够低以保证性能可预测，又足够高以保留表达灵活性”的甜蜜点。</li>
 </ul>
 </div>
 <hr>
-<h2 id="1-全栈全景抽象到硬件的垂直映射图">1. 全栈全景：抽象到硬件的垂直映射图</h2>
-<p>并行系统不是“语言直接驱动晶体管”，而是由<strong>编程抽象 → 语言/库接口 → 编译器/并行运行时 → 操作系统/内核驱动 → ISA/硬件接口 → 物理微架构与互连网络</strong>逐层下降（Lowering）构成。下面将本讲涉及的四种并行模型统一映射到同一张硬件资源视图上：</p>
-<pre><code class="hljs language-text">+=========================================================================================+
-|  [编程抽象层]  ISPC (SPMD+Task)   共享地址空间 (Pthreads/OMP)   消息传递 (MPI)   流/数据并行 |
-|  核心原语      foreach/uniform/   load/store, mutex/barrier   MPI_Send/Recv   map/gather/ |
-|               reduce_add/launch   #pragma omp parallel for    AllReduce/RMA   scatter/fuse|
-+=========================================================================================+
-         |                           |                           |                   |
-         v                           v                           v                   v
-+-----------------------------------------------------------------------------------------+
-|  [编译与运行时层]                                                                         |
-|  · ISPC/LLVM: foreach -&gt; 向量化    · pthread/libgomp: 线程池    · OpenMPI/MPICH:   · 流/核 |
-|    + 分支掩码化 + task 队列        · 页分配策略 (First-Touch)    短消息 Eager /    编译器: |
-|                                                                 大消息 RDMA       全局融合 |
-+-----------------------------------------------------------------------------------------+
-         |                           |                           |                   |
-         v                           v                           v                   v
-+-----------------------------------------------------------------------------------------+
-|  [OS / 内核与驱动层]                                                                      |
-|  · 虚拟内存页表 + NUMA 绑核        · OS 线程调度 -&gt; 硬件 SMT     · Verbs/libfabric · GPU/CPU|
-|    (numactl / sched_setaffinity)    上下文映射与时间片抢占        内核旁路注册 MR    运行时  |
-+=========================================================================================+
-         |                           |                           |                   |
-         v                           v                           v                   v
-+=========================================================================================+
-|  [硬件执行与互连层]                                                                       |
-|  1. 单核内部:  标量 Exec1 + 8/16宽 SIMD Exec2 (YMM/ZMM) + 2-way SMT 上下文 + L1/L2 Cache  |
-|  2. 片上/节点: Ring/Mesh/Crossbar 共享 L3 + 双路/多 APU 缓存一致互连 (UPI / Infinity Fabric)|
-|  3. 集群尺度:  PCIe/CXL -&gt; 高速网卡 DMA 引擎 (Slingshot / InfiniBand) -&gt; Dragonfly/Fat-Tree |
-+=========================================================================================+
+<h2 id="一核心脉络与第一性原理抽象实现与系统栈">一、核心脉络与第一性原理：抽象、实现与系统栈</h2>
+<h3 id="11-为什么必须区分编程抽象与软硬件实现">1.1 为什么必须区分“编程抽象”与“软硬件实现”</h3>
+<p>并行程序并非直接驱动晶体管，而是沿着一条逐层降级（Lowering）的接口链条落地：<strong>编程抽象 → 语言或库接口 → 编译器 / 并行运行时 → 操作系统与系统调用 API → 硬件指令集架构（ISA，即软硬件契约边界）→ 微架构与互连网络</strong>。</p>
+<p>同一套编程抽象可以对应截然不同的底层实现，而同一台硬件也可以承载多种编程模型：</p>
+<pre><code class="hljs language-text">+===========================================================================================+
+| [编程抽象层]     ISPC (SPMD + task)   共享地址空间 (Pthreads/OMP)   消息传递 (MPI)   流/数据并行 |
+| 程序员心智模型    并发逻辑实例组 Gang    全局公告板(隐式 load/store)  私有空间+显式消息  无副作用 map |
++===========================================================================================+
+         |                             |                           |                  |
+         v                             v                           v                  v
++-------------------------------------------------------------------------------------------+
+| [语言/库与编译运行时层]                                                                     |
+| · ISPC 编译器(LLVM):                · pthread/libgomp 线程池     · OpenMPI/MPICH    · 流编译器:  |
+|   foreach -&gt; 向量化+掩码化            · 首次触碰页分配              · 小消息 Eager     算子融合+  |
+|   launch  -&gt; 多核任务队列             · 锁/屏障同步原语             · 大消息 RDMA      数据预取   |
++-------------------------------------------------------------------------------------------+
+         |                             |                           |                  |
+         v                             v                           v                  v
++-------------------------------------------------------------------------------------------+
+| [OS 与硬件接口层 (Syscall API / ISA)]                                                      |
+| · Gang 无需 OS 线程介入              · OS 内核线程调度与页表       · libfabric/Verbs  · GPU 驱动/ |
+| · x86-64 AVX2/AVX-512 向量指令       · x86-64/ARM 原子与访存指令   · 内核旁路注册 MR    PTX/SASS  |
++-------------------------------------------------------------------------------------------+
+         |                             |                           |                  |
+         v                             v                           v                  v
++===========================================================================================+
+| [物理微架构与互连层]                                                                       |
+| 1. 单核内部: 2 套取指译码 + 标量 Exec 1 + 8/16 宽 SIMD Exec 2 + 2-way SMT 上下文 + L1/L2    |
+| 2. 片上/节点: Ring/Mesh/Crossbar 共享 L3 + 跨路一致性互连 (UPI / Infinity Fabric xGMI3)    |
+| 3. 集群尺度: PCIe -&gt; 高速网卡 DMA 引擎 (Slingshot / InfiniBand) -&gt; Dragonfly / Fat-Tree    |
++===========================================================================================+
 </code></pre>
-<p>对照课件回顾图可以看到，<strong>ISPC 的 Gang 抽象只消耗单核内部的 SIMD Exec 2 向量宽度</strong>，而 <strong>Pthreads / OpenMP / ISPC <code>task</code></strong> 则由操作系统或线程池进一步映射到多个物理核心与 SMT 执行上下文上：</p>
-<figure class="book-figure"><img src="../../assets/images/04_progmodels_s59.png" alt="Slide 59 硬件底座：四核 8 宽 SIMD 处理器——每个核心含 1 套取指译码单元与 8 宽向量通道，单核每周期通过共享指令流并行推进 8 个独立迭代" loading="lazy" /><figcaption>Slide 59 硬件底座：四核 8 宽 SIMD 处理器——每个核心含 1 套取指译码单元与 8 宽向量通道，单核每周期通过共享指令流并行推进 8 个独立迭代</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/04_progmodels_s62.png" alt="Slide 62 完整多核芯片拓扑：4 核 ×（2 套取指译码 + 标量 Exec 1 + 8 宽 SIMD Exec 2 + 2 套 SMT 上下文 + 私有 L1/L2），经片上互连共享 L3 与 DRAM 控制器——单芯片瞬时活跃执行上下文上限为 8 条硬件线程" loading="lazy" /><figcaption>Slide 62 完整多核芯片拓扑：4 核 ×（2 套取指译码 + 标量 Exec 1 + 8 宽 SIMD Exec 2 + 2 套 SMT 上下文 + 私有 L1/L2），经片上互连共享 L3 与 DRAM 控制器——单芯片瞬时活跃执行上下文上限为 8 条硬件线程</figcaption></figure>
-<hr>
-<h2 id="2-四大并行编程模型系统级对比矩阵">2. 四大并行编程模型系统级对比矩阵</h2>
-<p>在架构设计与性能诊断中，必须能够迅速对照四种模型的通信机制、同步语义、硬件亲和性与典型性能陷阱：</p>
+<p>对比课件中的两张硬件回顾图，可以一眼定位不同抽象消耗的物理资源边界：</p>
+<figure class="book-figure"><img src="../../assets/images/04_progmodels_s59.png" alt="Slide 59 硬件底座：四核 8 宽 SIMD 处理器——每个核心配备 1 套取指译码前端与 8 宽向量 ALU 通道，单核每周期通过共享指令流并行推进 8 个独立迭代，全芯片提供 32 路数据并行能力" loading="lazy" /><figcaption>Slide 59 硬件底座：四核 8 宽 SIMD 处理器——每个核心配备 1 套取指译码前端与 8 宽向量 ALU 通道，单核每周期通过共享指令流并行推进 8 个独立迭代，全芯片提供 32 路数据并行能力</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/04_progmodels_s62.png" alt="Slide 62 完整四核芯片微架构：4 核 ×（2 套取指译码 + 标量 Exec 1 + 8 宽 SIMD Exec 2 + 2 套 SMT 执行上下文 + 私有 L1/L2），经片上互连共享 L3 与 DRAM 控制器——单芯片瞬时活跃硬件线程上限为 8 条" loading="lazy" /><figcaption>Slide 62 完整四核芯片微架构：4 核 ×（2 套取指译码 + 标量 Exec 1 + 8 宽 SIMD Exec 2 + 2 套 SMT 执行上下文 + 私有 L1/L2），经片上互连共享 L3 与 DRAM 控制器——单芯片瞬时活跃硬件线程上限为 8 条</figcaption></figure>
+<p>从这两张硬件蓝图可以直接读出关键映射关系：</p>
+<ul>
+<li><strong>ISPC 的 Gang 抽象</strong>仅消耗<strong>单个物理核心</strong>内部的 <code>SIMD Exec 2</code> 向量通道，完全不经过 OS 线程调度器；</li>
+<li><strong>Pthreads / OpenMP / ISPC <code>task</code></strong> 的并发控制流，则由操作系统或运行时线程池进一步映射到<strong>多个物理核心与 SMT 执行上下文</strong>上。</li>
+</ul>
+<h3 id="12-三大通信抽象与四大工程范式全景对比">1.2 三大通信抽象与四大工程范式全景对比</h3>
+<p>编程模型的核心差异不仅在于如何表达并发计算，更在于<strong>如何约束与表达通信（Communication）与合作（Cooperation）</strong>。从最松散到最严格，三大经典通信模型构成一条清晰的结构约束光谱：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -128,356 +133,492 @@
 <th style="text-align:left">ISPC（SPMD-on-SIMD + <code>task</code>）</th>
 <th style="text-align:left">共享地址空间（Pthreads / OpenMP）</th>
 <th style="text-align:left">消息传递（MPI）</th>
-<th style="text-align:left">数据并行 / 流模型（Strict Stream / CUDA 风格）</th>
+<th style="text-align:left">数据并行 / 严格流模型（Stream / CUDA 家族）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>核心计算抽象</strong></td>
-<td style="text-align:left">Gang（SIMD 锁步逻辑实例组）+ <code>task</code>（多核并发任务）</td>
-<td style="text-align:left">独立控制流线程（Thread），共享统一虚拟地址空间</td>
+<td style="text-align:left"><strong>Gang</strong>（锁步逻辑实例组）+ <strong><code>task</code></strong>（多核并发任务）</td>
+<td style="text-align:left">独立线程（Thread），共享统一虚拟地址空间</td>
 <td style="text-align:left">独立进程（Rank），各自拥有完全隔离的私有地址空间</td>
-<td style="text-align:left"><code>map(kernel, collection)</code>，对集合元素施加无副作用算子</td>
+<td style="text-align:left"><code>map(kernel, collection)</code>，对集合元素独立施加算子</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>通信机制</strong></td>
-<td style="text-align:left">Gang 内：跨通道原语（<code>reduce_add</code>, <code>shuffle</code>, <code>broadcast</code>）；跨 Gang：共享内存</td>
-<td style="text-align:left"><strong>隐式通信</strong>：普通 Load/Store 读写共享变量，硬件缓存一致性协议暗中传输缓存行</td>
-<td style="text-align:left"><strong>显式通信</strong>：点对点 <code>Send</code>/<code>Recv</code> 与集合通信 <code>AllReduce</code>/<code>Allgather</code>，源码中清晰可见</td>
-<td style="text-align:left">严格流模型：仅通过显式流连接、Gather/Scatter 与归约通信；CUDA 放宽为块内 Shared Memory</td>
+<td style="text-align:left"><strong>结构约束强度</strong></td>
+<td style="text-align:left">中等（鼓励无冲突迭代，但不禁止越界写）</td>
+<td style="text-align:left"><strong>极低</strong>（任意线程可随时读写任意共享地址）</td>
+<td style="text-align:left"><strong>高（通信侧）</strong>：数据交换全部显式化为消息</td>
+<td style="text-align:left"><strong>极高（计算侧）</strong>：严格流要求无副作用、无跨迭代通信</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>通信语义</strong></td>
+<td style="text-align:left">Gang 内用跨通道原语（<code>reduce_add</code> / <code>shuffle</code>）；跨 Gang 走共享内存</td>
+<td style="text-align:left"><strong>隐式通信</strong>：普通 <code>load</code>/<code>store</code> 暗中触发硬件缓存一致性协议搬运缓存行</td>
+<td style="text-align:left"><strong>显式通信</strong>：点对点 <code>send</code>/<code>recv</code>（带 Tag）与集合通信 <code>AllReduce</code>，源码一目了然</td>
+<td style="text-align:left">严格流仅靠显式流连接、Gather/Scatter 与归约；CUDA 放宽为块内 Shared Memory</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>同步机制</strong></td>
-<td style="text-align:left">Gang 内指令级隐式锁步（<code>foreach</code> 末尾隐式汇聚）；跨 <code>task</code> 用 <code>sync</code> 屏障</td>
-<td style="text-align:left">显式共享同步原语：Mutex、Spinlock、Condition Variable、Barrier、原子操作</td>
-<td style="text-align:left">消息本身兼具同步语义（阻塞 <code>Recv</code> / Rendezvous 握手）+ <code>MPI_Barrier</code></td>
-<td style="text-align:left"><code>map</code>/Kernel 边界隐式全局同步；迭代间无细粒度互斥锁（CUDA 在块内提供 <code>__syncthreads()</code>）</td>
+<td style="text-align:left">Gang 内指令级隐式锁步（函数返回或 <code>foreach</code> 末尾汇聚）；跨 <code>task</code> 用 <code>sync</code></td>
+<td style="text-align:left">显式共享同步原语：Mutex、Spinlock、信号量、Barrier、原子指令</td>
+<td style="text-align:left">消息本身天然耦合同步语义（阻塞 <code>recv</code> / Rendezvous 握手）+ <code>MPI_Barrier</code></td>
+<td style="text-align:left"><code>map</code>/Kernel 边界隐式全局屏障（CUDA 块内补充 <code>__syncthreads()</code>）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>典型硬件目标</strong></td>
+<td style="text-align:left"><strong>典型物理底座</strong></td>
 <td style="text-align:left">单核宽 SIMD（SSE4/AVX2/AVX-512/NEON）+ 节点内多核 CPU</td>
 <td style="text-align:left">单节点 SMP/NUMA 多核服务器、共享 HBM3 的多 APU 节点（如 MI300A）</td>
-<td style="text-align:left">分布式内存集群、大规模超算（InfiniBand / Slingshot Dragonfly）</td>
-<td style="text-align:left">向量机、GPU SIMT 阵列、AI 加速器（NPU/TPU）及编译器自动融合管线</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>抽象距离</strong></td>
-<td style="text-align:left"><strong>中低</strong>：<code>uniform</code>/<code>varying</code> 显式暴露向量与标量边界</td>
-<td style="text-align:left"><strong>中等</strong>：语法最接近串行，但隐藏了缓存一致性流量与 NUMA 拓扑跳数</td>
-<td style="text-align:left"><strong>低（通信侧）</strong>：强迫显式数据划分与打包，通信开销高度透明</td>
-<td style="text-align:left"><strong>高（严格流）/ 中（CUDA）</strong>：强结构约束释放编译器融合与预取，但受限于算子表达力</td>
+<td style="text-align:left">分布式内存集群、超算（InfiniBand / Slingshot Dragonfly）</td>
+<td style="text-align:left">经典向量机（Cray / CM-2）、GPU SIMT 阵列、AI 加速器与编译融合管线</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>核心性能陷阱</strong></td>
-<td style="text-align:left">1. 分块索引退化为 <code>vgatherdps</code>；<br>2. <code>varying</code> 分支发散拉低 SIMD 利用率；<br>3. 忘记用 <code>task</code> 导致只跑 1 个核</td>
-<td style="text-align:left">1. 伪共享（False Sharing）引发缓存行乒乓；<br>2. 远程 NUMA 访存延迟翻倍且不可见；<br>3. 锁竞争与原子指令串行化</td>
-<td style="text-align:left">1. 细粒度高频小消息受限于网络延迟 $\alpha$；<br>2. 阻塞收发序不当引发死锁；<br>3. 同步负载不均衡导致长尾等待</td>
-<td style="text-align:left">1. 隐式索引模型（如 ISPC <code>shift_negative</code>）引发非确定性写竞争；<br>2. 严格流模型算子缺失（“再多一个算子”困境）；<br>3. 不规则 Gather/Scatter 带宽暴跌</td>
+<td style="text-align:left">分块索引退化为 <code>vgatherdps</code>；<code>varying</code> 分支发散；忘记用 <code>task</code> 只跑单核</td>
+<td style="text-align:left">伪共享引发缓存行乒乓；远程 NUMA 访存延迟翻倍且源码不可见；锁竞争串行化</td>
+<td style="text-align:left">细粒度高频小消息被启动延迟 $\alpha$ 吞噬；阻塞收发序死锁；负载不均长尾</td>
+<td style="text-align:left">隐式索引写竞争（如 <code>shift_negative</code>）；“再多一个算子”表达困境；不规则 Gather/Scatter</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="3-深度剖析-iispc-编译器如何将-foreach-与-varying-分支降级为-avx2-掩码向量指令">3. 深度剖析 I：ISPC 编译器如何将 <code>foreach</code> 与 <code>varying</code> 分支降级为 AVX2 掩码向量指令</h2>
-<p>ISPC 的魔力在于：<strong>程序员用“多条逻辑线程并发执行”的 SPMD 思维写代码，而底层由基于 LLVM 的 ISPC 编译器将其完全静态降级（Lowering）为单核上的 SIMD 向量汇编</strong>。下面逐步拆解关键语法的底层代码生成机制。</p>
-<h3 id="31-uniform-vs-varying寄存器分配与类型系统">3.1 <code>uniform</code> vs <code>varying</code>：寄存器分配与类型系统</h3>
-<p>在目标架构为 AVX2（$W = \text{programCount} = 8$，单精度浮点 256-bit YMM 寄存器）时：</p>
+<h2 id="二深度剖析-iispc-案例spmd-抽象如何静态降级为-simd-硬件">二、深度剖析 I：ISPC 案例——SPMD 抽象如何静态降级为 SIMD 硬件</h2>
+<p><strong>ISPC</strong>（Intel SPMD Program Compiler）是理解“抽象与实现分离”的教科书级范本：</p>
 <ul>
-<li><strong><code>uniform</code> 变量</strong>（如 <code>uniform int N, j, denom, sign</code>）：在 LLVM IR 中直接表示为普通标量类型 <code>i32</code> / <code>float</code>，分配到通用标量寄存器（<code>eax</code>/<code>r8d</code>）或单元素 <code>xmm</code> 寄存器。循环计数、步长递增、分支跳转均只需 1 条标量指令。</li>
-<li><strong><code>varying</code> 变量</strong>（默认类型，如 <code>idx</code>, <code>value</code>, <code>numer</code>）：在 LLVM IR 中直接扩宽为向量类型 <code>&lt;8 x i32&gt;</code> / <code>&lt;8 x float&gt;</code>，分配到 256-bit <code>ymm0</code>–<code>ymm15</code> 寄存器。每个向量通道（Lane $k \in \{0,\dots,7\}$）承载 <code>programIndex == k</code> 那个逻辑程序实例的私有状态。</li>
+<li><strong>在编程抽象层</strong>，它呈现的是 <strong>SPMD</strong>（Single Program, Multiple Data）心智模型——C++ 主程序调用一个 <code>export</code> ISPC 函数时，逻辑上会派生出一个包含 <code>programCount</code> 个<strong>程序实例</strong>（Program Instances）的 <strong>Gang</strong>，每个实例拥有唯一编号 <code>programIndex</code>（$0 \le \text{programIndex} < \text{programCount}$），并行执行同一份代码并在函数返回时全部汇聚完成；</li>
+<li><strong>在底层实现层</strong>，ISPC 编译器（基于 LLVM）并未创建任何操作系统线程，而是把整个 Gang <strong>静态编译为单核上的 SIMD 向量指令</strong>（如 AVX2 8 宽或 AVX-512 16 宽），每个向量通道（Lane）承载一个逻辑程序实例。</li>
 </ul>
-<p>这也是为什么 <code>sumall1</code> 中 <code>uniform float sum; sum += x[i];</code> 在编译期直接报错：<strong>你不能把 8 个不同通道构成的 <code>&lt;8 x float&gt;</code> 向量直接加到 1 个标量 <code>float</code> 上，除非显式声明归约语义 <code>reduce_add()</code></strong>。</p>
-<h3 id="32-foreach-i-0-n-的降级向量条带化与尾掩码tail-masking">3.2 <code>foreach (i = 0 ... N)</code> 的降级：向量条带化与尾掩码（Tail Masking）</h3>
-<p>对于 <code>foreach (i = 0 ... N)</code>，ISPC 编译器将其自动改写为两段结构（假设 $W = 8$）：</p>
+<h3 id="21-uniform-与-varying穿透抽象的优化提示与归约语义">2.1 <code>uniform</code> 与 <code>varying</code>：穿透抽象的优化提示与归约语义</h3>
+<p>ISPC 允许一点底层实现细节“透出”抽象层，其核心机制就是 <code>uniform</code> 与 <code>varying</code> 类型修饰符：</p>
+<ul>
+<li><strong><code>uniform</code> 变量</strong>（如数组基址 <code>x</code>、长度 <code>N</code>、内层循环计数器 <code>j</code>、系数 <code>denom</code> 与 <code>sign</code>）：声明所有程序实例在任意时刻对该变量持有完全相同的值。编译器将其映射为标量类型（<code>i32</code> / <code>float</code>），分配到标量寄存器并交由标量单元（对照 Slide 62 的 <code>Exec 1</code>）执行。<strong>注意</strong>：<code>uniform</code> 纯粹是性能优化提示，不影响算法语义正确性（除非用于导出函数返回值或与 <code>varying</code> 混用触发类型检查）。</li>
+<li><strong><code>varying</code> 变量</strong>（ISPC 默认类型，如 <code>programIndex</code>、<code>idx</code>、<code>value</code>、<code>numer</code>）：每个实例持有独立值，在 AVX2（$W = \text{programCount} = 8$）下直接扩宽为 <code>&lt;8 x float&gt;</code> / <code>&lt;8 x i32&gt;</code> 向量，驻留在 256-bit <code>ymm</code> 寄存器中并由 <code>SIMD Exec 2</code> 运算。</li>
+</ul>
+<p>这一类型边界直接解释了课件 Slide 17–18 中的并行求和归约（Sum Reduction）案例：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 错误版本 sumall1：编译期类型错误！</span>
+export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall1</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">float</span>* x)</span> {
+    uniform <span class="hljs-type">float</span> sum = <span class="hljs-number">0.0f</span>;
+    foreach (i = <span class="hljs-number">0</span> ... N) {
+        sum += x[i];  <span class="hljs-comment">// 错误：无法将 8 路 varying float 直接累加到 1 个标量 uniform float</span>
+    }
+    <span class="hljs-keyword">return</span> sum;
+}
+
+<span class="hljs-comment">// 正确版本 sumall2：私有局部累加 + 跨通道水平归约</span>
+export uniform <span class="hljs-type">float</span> <span class="hljs-title function_">sumall2</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">float</span>* x)</span> {
+    <span class="hljs-type">float</span> partial = <span class="hljs-number">0.0f</span>;           <span class="hljs-comment">// varying float：每个实例独立累加（零跨通道通信）</span>
+    foreach (i = <span class="hljs-number">0</span> ... N) {
+        partial += x[i];            <span class="hljs-comment">// 编译为连续向量加载 + vaddps ymm_partial, ymm_partial, [x+i*4]</span>
+    }
+    <span class="hljs-keyword">return</span> reduce_add(partial);     <span class="hljs-comment">// 跨实例通信原语，返回所有实例一致的 uniform float</span>
+}
+</code></pre>
+<p><strong>底层等价性验证（Slide 18 自测核心）</strong>：为什么 <code>sumall2</code> 与手写 C + AVX2 Intrinsics 完全等价？</p>
 <ol>
-<li><strong>主循环（Full-Mask Fast Path）</strong>：以步长 $W=8$ 推进 <code>i_base = 0, 8, 16, ..., N_aligned - 8</code>，其中 $N_{\text{aligned}} = \lfloor N / 8 \rfloor \times 8$。此时 8 条通道的索引向量恒为：
-\[\mathbf{idx} = \langle i_{\text{base}},\, i_{\text{base}}+1,\, \dots,\, i_{\text{base}}+7 \rangle\]
-编译器识别出该地址偏移是步长为 1 的连续仿射表达式（<code>base + 4 * lane</code>），因此直接发射单条连续向量加载指令 <code>vmovups ymm0, [rdi + rax*4]</code>（32 字节，仅触及 1 个或跨边界时最多 2 个 64B 缓存行，L1 命中延迟约 4–5 周期，吞吐高达 2 条/周期）。</li>
-<li><strong>尾部循环（Tail Path，当 $N \bmod 8 \neq 0$ 时）</strong>：为剩余的 $r = N \bmod 8$ 个元素构造编译期/运行期尾掩码：
-\[m_k = \mathbb{I}(i_{\text{base}} + k < N), \quad k \in \{0, \dots, 7\}\]
-使用带掩码加载/存储指令（AVX2 中为 <code>vmaskmovps</code>，AVX-512 中为 <code>vmovups zmm0 {k1}{z}, [mem]</code>），保证越界通道不会触发非法访存段错误（Segmentation Fault），也不会污染目标内存。</li>
+<li>在 <code>foreach</code> 循环内，每个向量通道 $k \in \{0,\dots,7\}$ 只累加索引满足 $i \equiv k \pmod 8$ 的元素，8 个通道完全无数据依赖，每轮仅执行 1 条 <code>vmovups</code> + 1 条 <code>vaddps</code>；</li>
+<li>循环结束时，<code>reduce_add(partial)</code> 并不需要像教学伪代码那样落栈到 <code>tmp[8]</code>，实际由编译器生成 $\log_2 W = 3$ 步寄存器内树形水平归约（<code>vextractf128</code> → <code>vaddps</code> → <code>vhaddps</code> / 洗牌累加），在 <code>xmm0[0]</code> 产出标量总和。</li>
 </ol>
-<p><strong>为什么分块分配（Blocked Assignment）性能会暴跌？</strong>
-在分块分配中，<code>start = programIndex * count</code>，第 <code>i</code> 步的 8 个地址为：
-\[\text{addr}_k = x + 4 \cdot (k \cdot \text{count} + i), \quad k = 0, 1, \dots, 7\]
-只要 $\text{count} \ge 16$（即跨步 $\ge 64\text{ B}$），同一时刻 8 个通道读取的 8 个 <code>float</code> 会落在 <strong>8 个完全不同的 64B 缓存行</strong> 上！编译器被迫生成 AVX2 <code>vgatherdps ymm1, [rdi + ymm0*4], ymm2</code>：</p>
+<h3 id="22-交错分配分块分配与-foreach-的访存量化对比">2.2 交错分配、分块分配与 <code>foreach</code> 的访存量化对比</h3>
+<p>以泰勒展开计算 $\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \cdots$ 为例，对比两种手工工作分配策略在 AVX2（$W = 8$，<code>float</code> 占 4 字节，L1 Cache Line 为 64 字节）下的微架构表现：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">分配策略</th>
+<th style="text-align:left">核心索引逻辑</th>
+<th style="text-align:left">同一周期 8 通道访存地址</th>
+<th style="text-align:left">生成的 AVX2 指令</th>
+<th style="text-align:left">单次加载触及缓存行数</th>
+<th style="text-align:left">性能特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>交错分配</strong>（Interleaved，Slide 6/13）</td>
+<td style="text-align:left"><code>for (uniform int i=0; i&lt;N; i+=programCount)</code><br><code>idx = i + programIndex;</code></td>
+<td style="text-align:left">$x + 4(i + k)$，$k=0,\dots,7$<br><strong>32 字节严格连续</strong></td>
+<td style="text-align:left"><code>vmovups</code> / <code>vmovaps</code>（单条打包向量加载）</td>
+<td style="text-align:left">1 行（64B 对齐时）或最多 2 行</td>
+<td style="text-align:left"><strong>最优</strong>：L1 命中延迟 4–5 周期，吞吐高达 2 条/周期，空间局部性 $100\%$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分块分配</strong>（Blocked，Slide 11/14）</td>
+<td style="text-align:left"><code>count = N / programCount;</code><br><code>start = programIndex * count;</code><br><code>idx = start + i;</code></td>
+<td style="text-align:left">$x + 4(k \cdot \text{count} + i)$<br><strong>跨步 $4 \cdot \text{count}$ 字节</strong></td>
+<td style="text-align:left"><code>vgatherdps</code>（硬件 Gather，AVX2 才支持）或 SSE4 退化为 8 次标量加载拼接</td>
+<td style="text-align:left">当 $\text{count} \ge 16$（步长 $\ge 64\text{ B}$）时触及 <strong>8 个独立缓存行</strong></td>
+<td style="text-align:left"><strong>极差</strong>：拆分为多条微操作争抢 L1D 端口，地址翻译与标签查找压力放大 $4\times$–$8\times$</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>用 <code>foreach</code> 提升抽象层级（Slide 15）</strong>：手写 <code>i += programCount</code> 既把分配策略硬编码进源码，又必须手动处理 $N \bmod W \neq 0$ 的边界。ISPC 的核心语言构造 <code>foreach (i = 0 ... N)</code> 将“声明独立迭代”与“分配策略”解耦：</p>
+<ol>
+<li><strong>主循环快速路径</strong>：按步长 $W$ 静态交错分配，执行 $N_{\text{aligned}} = \lfloor N / W \rfloor \times W$ 个元素，全程全掩码连续 <code>vmovups</code>；</li>
+<li><strong>尾部掩码路径</strong>：对剩余 $r = N \bmod W$ 个元素自动生成尾掩码 $m_k = \mathbb{I}(N_{\text{aligned}} + k < N)$，发射 <code>vmaskmovps</code>（AVX2）或零掩码指令 <code>vmovups zmm0 {k1}{z}, [mem]</code>（AVX-512），既杜绝越界段错误，又避免污染相邻内存。</li>
+</ol>
+<div class="callout"><p><strong>课件源码纠错提示（Slide 11 vs. Slide 6）</strong></p>
+<p>仔细对照 Slide 6 与 Slide 11 的泰勒级数阶乘递推：第 <code>j</code> 轮使用分母 $(2j+1)!$，为第 <code>j+1</code> 轮准备 $(2j+3)!$ 必须乘以 $(2j+2)(2j+3)$。Slide 6 的写法 <code>denom *= (2*j+2) * (2*j+3);</code> 是正确的；而 Slide 11 分块示例误写为 <code>denom *= (j+3) * (j+4);</code>（在 <code>j = 2</code> 时算出 $5 \times 6$ 而非 $6 \times 7$），在作业实现中切勿照抄该笔误。</p>
+</div>
+<h3 id="23-varying-条件分支的掩码降级与发散损耗模型">2.3 <code>varying</code> 条件分支的掩码降级与发散损耗模型</h3>
+<p>当 <code>foreach</code> 循环体内部出现依赖 <code>varying</code> 数据的分支（如 Slide 45 的 <code>if (x[i] &lt; 0) y[i] = -x[i]; else y[i] = x[i];</code>）时，SIMD 硬件只有一套取指译码单元，无法让不同通道分别跳转。ISPC 编译器维护一个隐式的<strong>当前活跃执行掩码 <code>__mask</code></strong>，采取两级代码生成策略：</p>
+<ol>
+<li><strong>短纯算术分支（无副作用内存写）→ 无分支混合（Branchless Blending）</strong>：用 <code>vcmpltps</code> 生成条件掩码，直接计算两条路径结果，再用 <code>vblendvps</code> 按掩码逐通道二选一写回，彻底消除分支预测失误。</li>
+<li><strong>复杂分支体（含循环、函数调用或条件访存）→ 一致性短路检查（Coherence Check）</strong>：<pre><code class="hljs">vcmpltps  ymm2, ymm0, ymm1    ; cond_mask = (x[i] &lt; 0)
+vpand     ymm3, ymm2, ymm_m   ; then_mask = __mask &amp; cond_mask
+vmovmskps eax, ymm3           ; 提取 8 通道符号位为 8-bit 标量掩码
+test      eax, eax
+jz        .L_skip_then        ; 若全部通道都不进 then，直接跳过整块代码！
+; ... 在活跃掩码 = then_mask 下执行 then 分支 ...
+.L_skip_then:
+vpandn    ymm4, ymm2, ymm_m   ; else_mask = __mask &amp; (~cond_mask)
+vmovmskps eax, ymm4
+test      eax, eax
+jz        .L_skip_else        ; 若全部通道都进了 then，直接跳过 else！
+</code></pre>
+</li>
+</ol>
+<p>由此得到 <strong>SIMD 控制流发散（Control Divergence）效率公式</strong>：设 <code>then</code> 与 <code>else</code> 分支耗时分别为 $T_{\text{then}}$ 与 $T_{\text{else}}$，宽度为 $W$ 的 Gang 中有 $k \in \{1, \dots, W-1\}$ 条通道走 <code>then</code>，则两条路径必须串行执行，实际通道利用率跌至：</p>
+<p>\[\eta_{\text{SIMD}} = \frac{k \cdot T_{\text{then}} + (W - k) \cdot T_{\text{else}}}{W \cdot (T_{\text{then}} + T_{\text{else}})}\]</p>
+<p>当 $T_{\text{then}} \approx T_{\text{else}}$ 时，只要发生发散，$\eta_{\text{SIMD}}$ 立刻腰斩至 $50\%$；若单边长分支（$T_{\text{then}} \gg T_{\text{else}} \approx 0$）仅有 $k = 1$ 条通道命中，利用率直接坍缩至 $1/W$（AVX2 上仅 $12.5\%$）。</p>
+<h3 id="24-单核天花板gang-之外的-ispc-task">2.4 单核天花板：Gang 之外的 ISPC <code>task</code></h3>
+<p>Slide 19 刻意点出一个初学者极易踩中的误区：<strong>上述全部 ISPC <code>foreach</code> 代码只能跑满 1 个物理核心！</strong> 因为 Gang 抽象仅映射到单核 SIMD 单元。在 CMU GHC 实验室的 4 核或 8 核机器上，要同时吃满“跨核线程并行（TLP）+ 核内向量并行（DLP）”，必须启用 ISPC 的第二套抽象 <strong><code>task</code></strong>：</p>
 <ul>
-<li>硬件需依次向 L1D 缓存端口拆分成多条微操作（$\mu\text{ops}$）执行 8 次地址翻译与标签查找；</li>
-<li>相比 <code>vmovups</code> 的 1–2 个缓存行访问，缓存端口压力放大 $4\times$–$8\times$，且 <code>vgatherdps</code> 吞吐延迟远高于连续加载；</li>
-<li>若在不支持硬件 Gather 的旧 SSE4 CPU 上，编译器甚至必须退化为 8 次标量加载加向量拼接（<code>vpinsrd</code>/<code>vinsertf128</code>）。</li>
+<li>用 <code>task void sinx_task(...)</code> 声明可跨核并发执行的粗粒度任务；</li>
+<li>在导出函数中通过 <code>launch[numTasks] sinx_task(...)</code> 将任务提交至轻量级多核线程池（底层对接 Pthreads / TBB / OpenMP 工作线程），最后调用 <code>sync;</code> 等待所有多核任务完成。</li>
 </ul>
-<h3 id="33-varying-条件分支的降级执行掩码栈与短路优化">3.3 <code>varying</code> 条件分支的降级：执行掩码栈与短路优化</h3>
-<p>以 Slide 45 的 <code>absolute_value</code> 为例：</p>
-<pre><code class="hljs language-c">foreach (i = <span class="hljs-number">0</span> ... N) {
-    <span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0</span>)
-        y[i] = -x[i];
+<hr>
+<h2 id="三深度剖析-ii共享地址空间-vs-消息传递从微架构事务到集群尺度">三、深度剖析 II：共享地址空间 vs. 消息传递——从微架构事务到集群尺度</h2>
+<h3 id="31-共享地址空间uma-扩展墙numa-权衡与隐式通信陷阱">3.1 共享地址空间：UMA 扩展墙、NUMA 权衡与隐式通信陷阱</h3>
+<p>在<strong>共享地址空间模型</strong>（Shared Address Space）中，所有线程共用同一张“大公告板”：线程 1 执行 <code>x = 1</code>，线程 2 轮询 <code>while (x == 0) {}</code> 即可观测到更新；互斥锁（Lock）、信号量等同步原语同样只是位于共享内存中的变量。它是串行编程最自然的延伸，但把巨大的复杂度压给了底层硬件架构：</p>
+<ol>
+<li>
+<p><strong>对称多处理器（SMP / UMA）的“舞厅”拓扑与扩展墙（Slide 29–31）</strong>：</p>
+<ul>
+<li>所有处理器位于一侧，内存位于另一侧，中间通过互连网络相连，任何处理器访问未缓存内存的物理延迟完全一致（Uniform Memory Access）。</li>
+<li>三类经典互连的扩展瓶颈：
+<ul>
+<li><strong>共享总线（Shared Bus）</strong>：广播监听简单，但物理带宽固定，核心数超过 8–16 核即迅速饱和；</li>
+<li><strong>交叉开关（Crossbar）</strong>：提供无阻塞全互连（如 Slide 31 的 Sun Niagara 2 / UltraSPARC T2 八核处理器），但硬件交叉点复杂度按 $O(P^2)$ 膨胀——Niagara 2 仅 8 核的 Crossbar 就吞噬了<strong>接近一整颗处理器核心的硅片面积</strong>；</li>
+<li><strong>多级网络（Multi-stage Network）</strong>：开关代价降至 $O(P \log P)$，但跳数增加导致所有访存延迟同步拉长。</li>
+</ul>
+</li>
+<li><strong>UMA 的致命悖论</strong>：为了在系统规模扩大时强行维持“访问时间一致”，只能把所有内存都放在离每个核同样遥远的地方——<strong>代价确实一致了，却变成了一致地糟糕（Uniformly Bad）</strong>。</li>
+</ul>
+</li>
+<li>
+<p><strong>非统一内存访问（NUMA）与隐蔽的远程访存事务（Slide 32–36）</strong>：</p>
+<ul>
+<li>NUMA 将物理内存就近挂载到各个处理器 Socket / 节点上。任意核心依然可以加载/存储全局任意地址，但访问<strong>本地内存</strong>拥有极低延迟与极高带宽，而访问<strong>远程内存</strong>必须穿越芯片间一致性互连（如 Intel QPI/UPI、AMD HyperTransport / Infinity Fabric xGMI3）。</li>
+<li><strong>共享地址空间最大的工程陷阱</strong>：源码中 <code>int v = a[i];</code> 与 <code>int u = b[i];</code> 在语法上毫无二致，但在物理硬件上却可能触发天壤之别的事务路径：</li>
+</ul>
+</li>
+</ol>
+<pre><code class="hljs language-text">[本地命中 / 本地 DRAM]   Core 5 Load -&gt; L1 命中 (~1 ns) 或本 Socket DRAM (~70 ns)
+
+[远程 NUMA 隐式通信]     Core 5 执行普通指令: mov eax, [addr_X]  (源码中完全看不出跨路通信！)
+                            |
+                            v
+                         L1/L2/Socket-1 L3 全部未命中 -&gt; 经 UPI / xGMI3 路由至 Socket-0 Home Agent
+                            |
+                            v
+                         Socket-0 一致性目录检查: 若 Core 1 脏写则先触发介入回写 (Dirty Intervention),
+                         否则读取 Socket-0 DRAM -&gt; 沿互连返回整条 64B Cache Line (~140–200 ns)
+</code></pre>
+<ul>
+<li>这意味着<strong>缓存一致性硬件在系统尺度越大时成本越昂贵</strong>（详细协议机制将在 <a href="../10_cachecoherence/">Lecture 10</a> 与 <a href="../11_directorycoherence/">Lecture 11</a> 展开）。即便是 SGI Altix UV 1000（4,096 核 Fat-Tree 共享地址空间）这类昂贵超算，程序员仍必须费尽心机做 NUMA 局部性调优（如 First-Touch 页绑定与线程亲和性），才能避免程序“正确但极慢”。</li>
+</ul>
+<h3 id="32-消息传递显式边界hockney-模型与集群可扩展性">3.2 消息传递：显式边界、Hockney 模型与集群可扩展性</h3>
+<p><strong>消息传递模型</strong>（Message Passing）走向另一极：每个执行实体（Rank）拥有<strong>完全私有的地址空间</strong>，严禁直接读写他人变量。唯一的数据交换途径是显式调用：</p>
+<ul>
+<li><code>send(buf, dst, tag)</code>：将本地缓冲区发送给目标进程 <code>dst</code>，附带消息标签 <code>tag</code>；</li>
+<li><code>recv(buf, src, tag)</code>：接收来自 <code>src</code>、匹配 <code>tag</code> 的数据并写入本地缓冲区。</li>
+</ul>
+<p>这一严格约束换来了两项极强的系统红利：</p>
+<ol>
+<li><strong>硬件去耦合与低成本线性扩展</strong>：硬件无需实现全局缓存一致的跨节点 Load/Store，只需把商用服务器通过高速网络（InfiniBand、HPE Slingshot）连成集群即可运行 <strong>MPI</strong>。正如 Slide 40 所示，无论是定制的 IBM Blue Gene/P（从 4 核芯片逐级堆叠至 72 机柜、1 PF/s、288 TB 内存），还是通用 InfiniBand 工作站集群，都能以远低于全局硬件一致性的成本扩展到数万节点。</li>
+<li><strong>通信透明与大块零拷贝传输</strong>：源码中哪里有通信、搬运多少字节、何时同步一目了然。借助现代高速网卡的 <strong>RDMA（远程直接内存访问）</strong> 与内核旁路（Kernel Bypass），大消息采用 Rendezvous 握手后由网卡 DMA 引擎直接从源节点 DRAM 读出并写入目标节点 DRAM，全程零 CPU 拷贝、无 64B 缓存行失效风暴。</li>
+</ol>
+<p>其单次点对点传输时间服从经典的 <strong>Hockney 延迟-带宽模型</strong>：</p>
+<p>\[T_{\text{MPI}}(B) = \alpha + \frac{B}{\beta}\]</p>
+<p>其中 $\alpha$ 为端到端软件栈与网络启动延迟（现代 InfiniBand/Slingshot RDMA 约 $1\text{–}3\,\mu\text{s}$），$B$ 为消息载荷字节数，$\beta$ 为链路有效带宽（如单端口 200 Gb/s Slingshot 理论 $25\text{ GB/s}$）。令延迟项与传输项相等可得<strong>半带宽特征消息尺寸</strong>：</p>
+<p>\[B_{1/2} = \alpha \cdot \beta\]</p>
+<p>当 $B \gg B_{1/2}$ 时（例如 $\alpha = 2\,\mu\text{s}, \beta = 22\text{ GB/s} \implies B_{1/2} = 44\text{ KB}$），启动延迟被充分摊薄，实测带宽逼近物理极限，且可通过非阻塞 <code>MPI_Isend</code> / <code>MPI_Irecv</code> 将通信与计算异步重叠。</p>
+<figure class="book-figure"><img src="../../assets/images/04_progmodels_s36.png" alt="Slide 36 深度解析：LLNL El Capitan 超算的两级通信边界——单个节点内 4 颗 MI300A APU 通过全互连 xGMI3（2 × 64 GB/s/方向）构成统一缓存一致 NUMA 地址空间，跨 11,424 节点则经双口 Cassini 200G Slingshot 网卡（25 GB/s/方向/口）接入高可扩展 Dragonfly 拓扑网络" loading="lazy" /><figcaption>Slide 36 深度解析：LLNL El Capitan 超算的两级通信边界——单个节点内 4 颗 MI300A APU 通过全互连 xGMI3（2 × 64 GB/s/方向）构成统一缓存一致 NUMA 地址空间，跨 11,424 节点则经双口 Cassini 200G Slingshot 网卡（25 GB/s/方向/口）接入高可扩展 Dragonfly 拓扑网络</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/04_progmodels_s40.png" alt="Slide 40 深度解析：消息传递硬件的成本与扩展优势——IBM Blue Gene/P（芯片 → 计算卡 → 节点卡 → 机柜 → 72 机柜 1 PF/s 系统）与商用 InfiniBand 集群无需跨系统全局缓存一致性硬件，即可平滑扩展至超大规模" loading="lazy" /><figcaption>Slide 40 深度解析：消息传递硬件的成本与扩展优势——IBM Blue Gene/P（芯片 → 计算卡 → 节点卡 → 机柜 → 72 机柜 1 PF/s 系统）与商用 InfiniBand 集群无需跨系统全局缓存一致性硬件，即可平滑扩展至超大规模</figcaption></figure>
+<h3 id="33-打破一对一迷思抽象与机器的跨层模拟代价">3.3 打破一对一迷思：抽象与机器的跨层模拟代价</h3>
+<p>Slide 41 给出了全讲最具洞察力的警示之一：<strong>编程模型与物理机器的对应关系是模糊的（Fuzzy）</strong>，但跨层模拟的两个方向在工程效率上极不对称：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">跨层组合</th>
+<th style="text-align:left">底层实现机制</th>
+<th style="text-align:left">真实性能表现</th>
+<th style="text-align:left">工程定位</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>消息传递抽象跑在共享内存机器上</strong>（MPI Intra-Node）</td>
+<td style="text-align:left">MPI 库自动检测同节点通信，绕过网卡，改用共享内存环形队列或 Linux <code>process_vm_readv</code> / CMA / XPMEM 单拷贝直传</td>
+<td style="text-align:left"><strong>极高效</strong>：享受节点内内存带宽，同时保留 MPI 显式数据隔离、无隐式数据竞争的架构整洁性</td>
+<td style="text-align:left"><strong>工业界常态</strong>（现代超算节点内常跑多 Rank MPI）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>共享地址空间抽象跑在分布式集群上</strong>（Software DSM）</td>
+<td style="text-align:left">OS 将远程共享变量所在的虚拟内存页标记为无效（Invalid）；线程触发缺页异常（Page Fault），由异常处理器向远端发网络请求拉回整页</td>
+<td style="text-align:left"><strong>极低效</strong>：单次缺页中断 + 网络 RTT 达数十微秒；且一致性粒度从 <strong>64 B 缓存行</strong>暴涨为 <strong>4 KB 虚拟内存页</strong>，引发灾难性<strong>页级伪共享（Page-Level False Sharing）</strong></td>
+<td style="text-align:left"><strong>极其罕见</strong>（仅用于特定研究或极粗粒度只读共享）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="34-现代超算与-gpu-的混合编程现实">3.4 现代超算与 GPU 的混合编程现实</h3>
+<p>回顾 Slide 55–57，从 2008 年的 <strong>LANL Roadrunner</strong>（3,240 个异构节点，AMD Opteron 与 4 颗 IBM Cell 各自拥有分离的 16 GB / 4 GB 地址空间）演进到 2025 年的 <strong>LLNL El Capitan</strong>（11,424 个 HPE Cray EX255a 节点，每节点集成 4 颗 AMD Instinct MI300A APU，合计 96 个 Zen 4 CPU 核 + 912 个 CDNA 3 GPU 计算单元 + 512 GB 统一 HBM3，单颗 APU 带宽达 $5.3\text{ TB/s}$），现代大型机器在<strong>不同物理尺度采用不同的硬件通信机制</strong>，由此催生了两大主流<strong>混合编程范式</strong>：</p>
+<ol>
+<li><strong>节点内共享地址空间 + 节点间消息传递</strong>（OpenMP/Pthreads/HIP 统一内存 + MPI）：在硬件能高效维持一致性的单节点内（如 El Capitan 四颗 MI300A 之间通过全互连 Cache-Coherent Infinity Fabric 共享 512 GB HBM3）享受共享内存的便利；一旦跨越节点边界（进入 Slingshot-11 Dragonfly 网络），强制切换为显式 MPI 消息传递。</li>
+<li><strong>跨核心数据并行 + 同核共享地址空间</strong>（CUDA / OpenCL）：下一讲 <a href="../05_cuda_programming/">Lecture 05</a> 将看到，GPU 正是用高度受限的数据并行（Grid 级独立 Thread Blocks）扩展到上百个 SM（如 Slide 34 的 NVIDIA B200 拥有 144 个 SM / 18,944 个 CUDA Cores），同时在落入同一 SM 的线程块内部开放片上 Shared Memory 与 <code>__syncthreads()</code>，允许有限度的细粒度协作。</li>
+</ol>
+<hr>
+<h2 id="四深度剖析-iii数据并行严格流模型与-gather-scatter-硬件代价">四、深度剖析 III：数据并行、严格流模型与 Gather / Scatter 硬件代价</h2>
+<h3 id="41-隐式索引的陷阱从-absolutevalue-到非确定性-shiftnegative">4.1 隐式索引的陷阱：从 <code>absolute_value</code> 到非确定性 <code>shift_negative</code></h3>
+<p>数据并行模型的核心思想是<strong>施加严格的计算结构</strong>——将同一个函数 <code>map</code> 到大集合的每个元素上，各迭代彼此独立，并在 <code>map</code> 结束时隐式全局同步。然而，现代高性能语言（ISPC、CUDA、OpenCL）为了沿用 C 风格命令式语法的灵活性，并没有把“集合”做成一等语言对象，而是任由程序员通过数组下标隐式定义映射关系。对比课件 Slide 45–47 的三个 ISPC 程序，可以清晰看见自由度失控的边界：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 1. absolute_value (Slide 45): 规整的 1-to-1 元素映射，确定且安全</span>
+foreach (i = <span class="hljs-number">0</span> ... N) {
+    y[i] = (x[i] &lt; <span class="hljs-number">0</span>) ? -x[i] : x[i];
+}
+
+<span class="hljs-comment">// 2. absolute_repeat (Slide 46): 1-to-2 扩展写，合法但已偏离简单 map 直觉</span>
+foreach (i = <span class="hljs-number">0</span> ... N) {
+    <span class="hljs-type">float</span> v = (x[i] &lt; <span class="hljs-number">0</span>) ? -x[i] : x[i];
+    y[<span class="hljs-number">2</span>*i] = v;  y[<span class="hljs-number">2</span>*i + <span class="hljs-number">1</span>] = v;
+}
+
+<span class="hljs-comment">// 3. shift_negative (Slide 47): 非确定性写竞争 (Data Race)！</span>
+foreach (i = <span class="hljs-number">0</span> ... N) {
+    <span class="hljs-keyword">if</span> (i &gt;= <span class="hljs-number">1</span> &amp;&amp; x[i] &lt; <span class="hljs-number">0</span>)
+        y[i - <span class="hljs-number">1</span>] = x[i];   <span class="hljs-comment">// 若 x[k] &gt;= 0 且 x[k+1] &lt; 0，迭代 k 与 k+1 同时写 y[k]！</span>
     <span class="hljs-keyword">else</span>
         y[i] = x[i];
 }
 </code></pre>
-<p>由于 <code>x[i] &lt; 0</code> 的结果在不同 Lane 上可能不同（属于 <code>varying bool</code>），单条指令流无法让某些 Lane 跳转到 <code>then</code> 而另一些 Lane 跳转到 <code>else</code>。ISPC 编译器在 LLVM IR 中维护一个隐式的<strong>当前活跃执行掩码 <code>__mask</code></strong>（<code>&lt;8 x i32&gt;</code>，全 1 为活跃，全 0 为屏蔽），将上述 <code>if-else</code> 降级为以下步骤：</p>
-<pre><code class="hljs language-text">Step 1: 计算条件掩码
-    vmovups   ymm0, [x + rax*4]        ; 加载 8 个 x[i]
-    vxorps    ymm1, ymm1, ymm1         ; ymm1 = 0.0f
-    vcmpltps  ymm2, ymm0, ymm1         ; cond_mask = (x[i] &lt; 0) ? 0xFFFFFFFF : 0x00000000
-    vpand     ymm3, ymm2, __mask       ; then_mask = __mask &amp; cond_mask
-    vpandn    ymm4, ymm2, __mask       ; else_mask = __mask &amp; (~cond_mask)
-
-Step 2: 两条路径按掩码合并执行（无分支发散跳转 / 或带一致短路检查）
-    ; 若 then/else 仅含纯算术且无副作用内存写，LLVM 直接用混合指令 (Branchless Blending)：
-    vpxor     ymm5, ymm0, [SIGN_BIT]   ; ymm5 = -x[i]  (翻转 IEEE-754 符号位)
-    vblendvps ymm6, ymm0, ymm5, ymm3   ; 若 then_mask 最高位为 1 选 ymm5，否则选 ymm0
-    vmovups   [y + rax*4], ymm6        ; 写回 8 个 y[i]
-</code></pre>
-<p>当 <code>then</code> 或 <code>else</code> 分支体非常复杂（例如包含多层循环、函数调用或可能越界的内存访问）时，编译器不能简单无条件执行两边，而是插入<strong>一致性短路检查（Coherence Check）</strong>：</p>
-<pre><code class="hljs language-text">    vmovmskps eax, ymm3                ; 将 8 个通道的符号位压缩成 8-bit 标量位图
-    test      eax, eax                 ; 是否所有通道的 then_mask 都为 0？
-    jz        .L_skip_then             ; 若全为 0，直接跳过整个 then 分支！
-    ; ... 在活跃掩码 = then_mask 下执行 then 分支（带掩码访存 vmaskmovps） ...
-.L_skip_then:
-    vmovmskps eax, ymm4
-    test      eax, eax
-    jz        .L_skip_else             ; 若所有通道都走了 then，直接跳过 else！
-    ; ... 在活跃掩码 = else_mask 下执行 else 分支 ...
-.L_skip_else:
-</code></pre>
-<p>由此可直接推导<strong>SIMD 分支发散（Control Divergence）的性能损失模型</strong>：</p>
-<ul>
-<li>若 8 条通道全部走同一分支（Coherent），短路跳转生效，总耗时仅为 $T_{\text{cond}} + T_{\text{taken}}$；</li>
-<li>若 8 条通道中<strong>哪怕只有 1 条走 <code>then</code>、7 条走 <code>else</code></strong>（Divergent），两条分支体都必须串行执行一遍，总耗时变为：
-\[T_{\text{divergent}} = T_{\text{cond}} + T_{\text{then}} + T_{\text{else}}\]</li>
-<li>对于包含 $k$ 个活跃通道的发散路径，该段代码的实际 SIMD 通道利用率骤降至：
-\[\eta_{\text{SIMD}} = \frac{k_{\text{then}} \cdot T_{\text{then}} + k_{\text{else}} \cdot T_{\text{else}}}{W \cdot (T_{\text{then}} + T_{\text{else}})} \le \frac{1}{2} \quad (\text{当 } T_{\text{then}} \approx T_{\text{else}} \text{ 且发散发生时})\]</li>
-</ul>
-<h3 id="34-reduceaddpartial-与多核-task-的底层实现">3.4 <code>reduce_add(partial)</code> 与多核 <code>task</code> 的底层实现</h3>
-<ul>
-<li><strong>水平归约（Horizontal Reduction）</strong>：Slide 18 用栈数组 <code>tmp[8]</code> 展示语义等价性，实际 ISPC 编译器会直接把 <code>reduce_add(partial)</code> 降级为 $\log_2 W = 3$ 步寄存器内树形归约，完全避免经过 L1 栈内存：
+<p><strong>为何 <code>shift_negative</code> 是灾难性的？</strong> 数据并行抽象（<code>foreach</code>）刻意<strong>不承诺迭代的执行顺序</strong>，也不提供细粒度互斥锁（因为那违背了数据并行的设计初衷）。当 <code>x[k] &gt;= 0</code> 且 <code>x[k+1] &lt; 0</code> 时，迭代 <code>k</code> 与迭代 <code>k+1</code> 会并发写入同一地址 <code>y[k]</code>，最终结果完全取决于硬件向量宽度与调度顺序，且静态编译器也因此丧失了安全重排与融合的依据。</p>
+<h3 id="42-严格流模型算子融合的定量红利与再多一个算子困境">4.2 严格流模型：算子融合的定量红利与“再多一个算子”困境</h3>
+<p>为了根治上述非确定性并释放编译器优化潜力，<strong>严格流编程模型</strong>（Stream Programming，Slide 48–50）将集合提升为一等公民 <code>stream&lt;float&gt;</code>，要求核函数（Kernel）严格<strong>无副作用（Side-Effect Free）</strong>，每次调用仅可见自己的输入、输出与私有临时变量。</p>
+<p>这一硬约束赋予编译器全局数据流视角，带来两项决定性收益：</p>
 <ol>
-<li><code>vextractf128 xmm1, ymm0, 1</code> → 拆分高 128-bit <code>[p4, p5, p6, p7]</code> 与低 128-bit <code>[p0, p1, p2, p3]</code>；</li>
-<li><code>vaddps xmm0, xmm0, xmm1</code> → <code>[p0+p4, p1+p5, p2+p6, p3+p7]</code>；</li>
-<li>两次 <code>vhaddps</code>（或 <code>vmovshdup</code> + <code>vaddps</code> + <code>vmovhlps</code> + <code>vaddss</code>）→ 在 <code>xmm0[0]</code> 得到标量 <code>uniform float sum</code>。</li>
-</ol>
-</li>
-<li><strong>跨多核并行（<code>task</code> / <code>launch</code>）</strong>：ISPC 的 Gang 始终绑定单核 SIMD。要吃满 4 核 8 宽 CPU（$4 \times 8 = 32$ 路数据并行），需在 ISPC 中定义 <code>task void sinx_task(...)</code>，并在主导出函数里用 <code>launch[numTasks] sinx_task(...)</code> 将任务推入轻量级多线程运行时（如 TBB / OpenMP / pthread 任务队列），最后用 <code>sync;</code> 等待所有多核任务完成。</li>
-</ul>
-<div class="callout"><p><strong>工程实战检查清单：写好 ISPC 的三条铁律</strong></p>
-<ol>
-<li><strong>尽可能标注 <code>uniform</code></strong>：循环边界、步长、数组基址与常量系数加 <code>uniform</code>，让编译器将其分配到标量寄存器与标量 ALU，既省宝贵的 <code>ymm</code> 寄存器，又允许与 SIMD 指令超标量双发射（对照 Slide 62 的 <code>Exec 1</code> + <code>SIMD Exec 2</code>）。</li>
-<li><strong>坚持使用 <code>foreach</code> 保证单位步长（Unit-Stride）访存</strong>：让编译器生成 <code>vmovups</code> 而非 <code>vgatherdps</code>；遇到 AoS（Array of Structures）内存布局时，优先重构为 SoA（Structure of Arrays）以消除跨步 Gather。</li>
-<li><strong>Gang 负责单核 SIMD，<code>task</code> 负责跨核扩展</strong>：只写 <code>foreach</code> 永远只能跑满 1 个物理核；多核加速必须显式配合 <code>launch</code> 任务切分或外层 OpenMP/pthread 线程调度。</li>
-</ol>
-</div>
-<hr>
-<h2 id="4-深度剖析-iinuma-隐式缓存一致性加载-vs-mpi-显式零拷贝-rdma-传输">4. 深度剖析 II：NUMA 隐式缓存一致性加载 vs. MPI 显式零拷贝 RDMA 传输</h2>
-<p>理解“共享地址空间”与“消息传递”的本质差异，不能停留在“有无共享变量”的语法层面，必须深入对比两者的<strong>底层硬件数据通路与延迟/带宽行为</strong>。</p>
-<h3 id="41-硬件事务通路对比">4.1 硬件事务通路对比</h3>
-<pre><code class="hljs language-text">[路径 A：NUMA 隐式缓存一致性 Load（如双路 CPU 跨 QPI/UPI 或多 APU 跨 Infinity Fabric）]
-CPU Core 5 执行普通指令:  mov eax, [addr_X]     &lt;-- 源码中完全看不出远程通信！
-    |
-    v
-Core 5 L1/L2 Miss -&gt; Socket 1 L3 Miss -&gt; 请求路由至 Socket 0 Home Agent (地址归属目录)
-    |                                        |
-    |  (跨越芯片间高速一致互连 UPI / xGMI3)    v
-    |&lt;--- 返回 64B Cache Line (含 S/E 状态) -- Socket 0 目录检查：若 Core 1 脏写则先触发介入回写，
-    v                                         否则从 Socket 0 本地 DRAM/HBM 读取 64 字节
-Core 5 填充本地 L1/L2/L3，完成 mov 指令（延迟从 ~70 ns 本地 DRAM 飙升至 ~140-200 ns 远程 NUMA）
-
-------------------------------------------------------------------------------------------
-
-[路径 B：MPI 显式零拷贝 RDMA 传输（如 InfiniBand / Slingshot 集群节点间通信）]
-节点 A 调用 MPI_Send(buf, B, ..., dst=B)   |   节点 B 调用 MPI_Recv(dst_buf, B, ..., src=A)
-    |                                      |       |
-    |  (1) 预先通过 ibv_reg_mr 固定物理页并注册给网卡，获取远程访问键 rkey
-    |  (2) Rendezvous 握手：交换虚拟地址与 rkey（源码中通信边界完全显式！）
-    v                                      |       v
-节点 A 网卡 DMA 引擎直接经 PCIe 读取 DRAM   |   节点 B 网卡经 PCIe 直接 DMA 写入目标 DRAM
-    +====== 高速网络 (Dragonfly / IB) ====&gt;+   (全程零 CPU 拷贝、内核旁路、无 OS 缓存行一致性流量)
-</code></pre>
-<p>从微架构和网络传输公式可以清晰看出两者的工程权衡：</p>
-<ol>
-<li><strong>传输粒度与元数据开销</strong>：
-<ul>
-<li><strong>NUMA 隐式加载</strong>以 <strong>64 字节缓存行（Cache Line）</strong> 为原子传输单元。如果程序只读取远程结构体的 4 字节字段，互连仍搬运 64 字节；更致命的是，如果远程数据被频繁细粒度修改，缓存一致性协议（Directory/Snooping）会产生大量失效（Invalidation）与监听流量，严重挤占跨 Socket 互连带宽。</li>
-<li><strong>MPI RDMA 传输</strong>通常以 <strong>KB–MB 级大块连续缓冲区</strong> 为单元，单次传输耗时服从 <strong>Hockney 延迟-带宽模型</strong>：
-\[T_{\text{MPI}}(B) = \alpha + \frac{B}{\beta}\]
-其中 $\alpha$ 为端到端软件+网络启动延迟（现代 InfiniBand/Slingshot RDMA 约 $1\text{–}3\,\mu\text{s}$），$\beta$ 为有效链路带宽（例如单端口 200 Gb/s Slingshot 理论 $25\text{ GB/s}$）。当消息体 $B$ 足够大时，启动延迟 $\alpha$ 被完全摊薄，吞吐逼近物理链路极限，且 <strong>CPU 计算可与网卡 DMA 异步重叠</strong>（<code>MPI_Isend</code> / <code>MPI_Irecv</code>）。</li>
-</ul>
-</li>
-<li><strong>代码可见性与扩展边界</strong>：
-<ul>
-<li>在共享地址空间中，<code>a[i]</code> 与 <code>b[i]</code> 在 C++ 语法上毫无区别，但一个可能命中本地 L1（~1 ns），另一个可能跨越两跳互连触发远程 NUMA + 脏缓存介入（~200 ns），性能悬殊 200 倍却<strong>隐蔽于源码之下</strong>。</li>
-<li>在现代超算如 <strong>LLNL El Capitan</strong> 中，硬件设计师将这一边界划在了“节点内外”：节点内 4 颗 MI300A APU 之间通过 <strong>$2 \times 64\text{ GB/s/方向}$ 的 xGMI3（AMD Infinity Fabric）</strong> 构建缓存一致性统一地址空间（总计 512 GB HBM3），而跨 11,424 个节点则通过 <strong>4 × 200 Gb/s Slingshot NIC + Dragonfly 拓扑</strong> 走显式消息传递！</li>
-</ul>
-</li>
-</ol>
-<figure class="book-figure"><img src="../../assets/images/04_progmodels_s36.png" alt="Slide 36 深度解析：LLNL El Capitan 的两级通信边界——节点内 4 颗 MI300A 通过全互连 xGMI3 构成统一缓存一致 NUMA 域，节点间则通过双口 Cassini 200G Slingshot 网卡接入高可扩展 Dragonfly 网络" loading="lazy" /><figcaption>Slide 36 深度解析：LLNL El Capitan 的两级通信边界——节点内 4 颗 MI300A 通过全互连 xGMI3 构成统一缓存一致 NUMA 域，节点间则通过双口 Cassini 200G Slingshot 网卡接入高可扩展 Dragonfly 网络</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/04_progmodels_s40.png" alt="Slide 40 深度解析：消息传递硬件的成本与扩展优势——IBM Blue Gene/P 与商用 InfiniBand 集群无需维护跨全系统的硬件缓存一致性目录，即可线性扩展至数万节点" loading="lazy" /><figcaption>Slide 40 深度解析：消息传递硬件的成本与扩展优势——IBM Blue Gene/P 与商用 InfiniBand 集群无需维护跨全系统的硬件缓存一致性目录，即可线性扩展至数万节点</figcaption></figure>
-<h3 id="42-穿透模糊对应关系跨层模拟的真实代价">4.2 穿透“模糊对应关系”：跨层模拟的真实代价</h3>
-<p>Slide 41 指出“编程模型与硬件机器的对应关系是模糊的”，工程中两种跨层实现的真实性能差异极大：</p>
-<ul>
-<li><strong>在共享内存机器上跑 MPI（极高效、常态化）</strong>：现代 MPI 库（如 OpenMPI / MPICH）检测到通信双方位于同一物理节点时，自动绕过网卡，改用共享内存环形队列（双拷贝）或 Linux 内核 <code>process_vm_readv</code> / <strong>CMA / XPMEM（单拷贝零中转）</strong> 完成消息传递。既享受了 MPI 强结构化避免隐式竞争的好处，又获得了节点内内存带宽。</li>
-<li><strong>在分布式集群上跑软件共享内存（Software DSM，低效、罕见）</strong>：依靠操作系统虚拟内存页表（典型页大小 <strong>4 KB</strong>）捕获远程访存缺页异常。不仅单次缺页中断 + 网络 RTT 延迟高达数十微秒，而且由于一致性追踪粒度是 <strong>4 KB 整页</strong> 而非 64 B 缓存行，两个节点修改同一 4 KB 页内完全不相关的两个变量也会引发灾难性的<strong>页级伪共享（Page-Level False Sharing）</strong>，导致页面在节点间反复乒乓迁移。</li>
-</ul>
-<hr>
-<h2 id="5-深度剖析-iii数据并行的确定性算子融合收益与-gatherscatter-硬件代价">5. 深度剖析 III：数据并行的确定性、算子融合收益与 Gather/Scatter 硬件代价</h2>
-<h3 id="51-为什么严格流模型能做自动算子融合而命令式循环很难">5.1 为什么严格流模型能做“自动算子融合”，而命令式循环很难？</h3>
-<p>考察 Slide 49 中的两级流管线 <code>foo(input, tmp); bar(tmp, output);</code>（数组长度 $N$，元素为 4 字节 <code>float</code>）：</p>
-<ul>
-<li><strong>未融合执行（两个独立 Kernel）</strong>：
-<ol>
-<li><code>foo</code> 从片外 DRAM 读取 <code>input</code>（$4N\text{ B}$），将结果 <code>tmp</code> 写回 DRAM（$4N\text{ B}$）；</li>
-<li><code>bar</code> 从 DRAM 读取 <code>tmp</code>（$4N\text{ B}$），将最终结果 <code>output</code> 写回 DRAM（$4N\text{ B}$）。</li>
+<li><strong>确定性预取（Prefetching）</strong>：输入输出地址在 Kernel 启动前即完全已知，硬件与编译器可提前将流数据拉入片上缓存，彻底隐藏访存延迟。</li>
+<li><strong>生产者-消费者局部性与自动算子融合（Kernel Fusion）</strong>：考察 Slide 49 的两级流管线 <code>foo(input, tmp); bar(tmp, output);</code>（数组长度 $N$，元素为 4 字节 <code>float</code>，两核合计每元素执行 $F$ 次浮点运算）：</li>
 </ol>
 <ul>
-<li>总片外访存流量：
+<li><strong>未融合执行（两个独立 Kernel）</strong>：<code>foo</code> 读 <code>input</code>（$4N$ B）写 <code>tmp</code>（$4N$ B）；<code>bar</code> 读 <code>tmp</code>（$4N$ B）写 <code>output</code>（$4N$ B）。片外 DRAM 总流量为：
 \[M_{\text{unfused}} = 4N + 4N + 4N + 4N = 16N\text{ Bytes}\]</li>
-</ul>
-</li>
-<li><strong>流编译器融合执行（<code>output[i] = bar(foo(input[i]))</code>）</strong>：
-<ul>
-<li><code>tmp[i]</code> 仅在寄存器中短暂存活即被 <code>bar</code> 消费，<strong>完全消除对片外 DRAM 的写回与重读</strong>！</li>
-<li>总片外访存流量：
+<li><strong>流编译器融合执行（<code>output[i] = bar(foo(input[i]))</code>）</strong>：中间结果 <code>tmp[i]</code> 全程驻留在片上寄存器中直接交付 <code>bar</code>，<strong>完全消除中间流的片外落盘与重读</strong>！片外 DRAM 总流量减半：
 \[M_{\text{fused}} = 4N + 4N = 8N\text{ Bytes}\]</li>
-<li>若 <code>foo</code> 和 <code>bar</code> 合计每个元素执行 $F$ 次浮点运算，则算术强度（Arithmetic Intensity）直接翻倍：
+<li><strong>算术强度（Arithmetic Intensity）翻倍</strong>：
 \[\text{AI}_{\text{fused}} = \frac{F \cdot N}{8N} = 2 \cdot \frac{F \cdot N}{16N} = 2 \cdot \text{AI}_{\text{unfused}}\]</li>
 </ul>
-</li>
-</ul>
-<p>对于访存受限（Memory-Bound）的深度学习逐元素算子（如 LayerNorm + GeLU + Dropout，或现代编译器框架 Halide / TVM / Triton / PyTorch <code>torch.compile</code>），<strong>算子融合直接带来近 $2\times$ 乃至更高的端到端加速</strong>。之所以严格流编译器敢放手做全局融合，正是因为流核函数保证<strong>无副作用、无任意指针别名（Aliasing）且无跨迭代写冲突</strong>（反观 ISPC 的 <code>shift_negative</code> 因为允许任意 <code>y[i-1]</code> 索引写入，不仅引发非确定性数据竞争，也阻断了静态安全融合）。</p>
-<h3 id="52-gather-与-scatter-的硬件代价本质">5.2 Gather 与 Scatter 的硬件代价本质</h3>
-<p>为什么 AVX2（2013）引入了硬件 <code>vgatherdps</code> 却没有引入硬件 SIMD Scatter，直到 AVX-512 才补齐 <code>vscatterdps</code>？</p>
+<p>在访存受限（Memory-Bound）的科学计算与深度学习逐元素算子链（如 <code>LayerNorm + GeLU + Dropout</code>）中，算术强度翻倍意味着端到端吞吐直接接近 $2\times$ 提升！</p>
+<p><strong>严格流模型的阿喀琉斯之踵（Slide 50）</strong>：为了表达 <code>absolute_repeat</code> 这类非 1-to-1 索引模式，纯流系统必须不断扩充内置原语库（如 <code>stream_repeat(2, input, tmp)</code>），并祈祷编译器足够聪明能将其与下游 <code>absolute_value</code> 融合成单趟循环——否则就会多出一次整数组拷贝。系统设计师将其戏称为“<strong>如果再多一个算子就好了</strong>”困境（&quot;If I just had one more operator...&quot;）。现代 AI 编译器（如 <strong>Halide、TVM、OpenAI Triton、PyTorch <code>torch.compile</code> Inductor</strong>）给出的工业界解法，正是<strong>双层混合架构</strong>：高层用受限张量计算图捕捉全局依赖以实现自动算子融合，底层允许工程师用块级命令式语言精准操控片上缓冲与向量加载。</p>
+<h3 id="43-gather-与-scatter不规则访存的硬件不对称性">4.3 Gather 与 Scatter：不规则访存的硬件不对称性</h3>
+<p>数据并行模型中最关键的两个非连续通信原语是 <strong>Gather</strong>（聚拢读取：<code>tmp[i] = input[indices[i]]</code>）与 <strong>Scatter</strong>（散射写入：<code>output[indices[i]] = val[i]</code>）。Slide 52 展示了 8 宽向量指令 <code>gather(R1, R0, mem_base)</code>，其中索引向量 <code>R0 = [3, 12, 4, 9, 9, 15, 13, 0]</code> 暗藏着一个精妙的微架构细节——<strong>索引 <code>9</code> 出现了两次（Lane 3 与 Lane 4）</strong>：</p>
 <ol>
-<li><strong>Gather 的只读无冲突特性</strong>：如 Slide 52 所示，索引向量 <code>R0 = [3, 12, 4, 9, 9, 15, 13, 0]</code> 中索引 <code>9</code> 出现了两次。对于 Gather（只读），两个通道都读取 <code>mem_base[9]</code> 不会产生任何语义冲突，硬件只需分发地址并收集返回值。</li>
-<li><strong>Scatter 的写后写（WAW）语义冲突</strong>：若将同一索引向量 <code>R0</code> 用于 Scatter 写回，Lane 3 与 Lane 4 都要写入 <code>mem_base[9]</code>！按顺序循环语义，高通道（Lane 4）必须覆盖低通道（Lane 3）的写入值；硬件必须内置冲突检测逻辑（例如 AVX-512 引入了专门的 <code>vpconflictd</code> 冲突检测指令以及有序逐通道提交机制）来保证确定性写序。</li>
-<li><strong>缓存行碎片化开销</strong>：无论是 CPU 的 AVX-512 还是 GPU 的 SIMT 内存合并单元（Memory Coalescer），当一个 8 宽或 32 宽向量执行随机索引 Gather/Scatter 时，原本只需 <strong>1–2 次缓存行事务</strong> 的连续向量访存，会膨胀为最多 <strong>$W$ 次独立缓存行事务</strong>，直接把有效内存带宽打折到原来的 $1/8$ 甚至 $1/16$。</li>
+<li><strong>为什么 AVX2（2013）率先支持硬件 Gather，却直到 AVX-512 才补齐硬件 Scatter？</strong>
+<ul>
+<li><strong>Gather 是只读且无冲突的</strong>：Lane 3 与 Lane 4 同时读取 <code>mem_base[9]</code>，硬件只需把同一数值复制回两个目标通道，无任何数据冒险；</li>
+<li><strong>Scatter 存在写后写（WAW）冲突</strong>：若用同一索引向量 <code>R0</code> 执行 Scatter，Lane 3 与 Lane 4 都要写入 <code>mem_base[9]</code>！按顺序循环语义，高通道（Lane 4）必须覆盖低通道（Lane 3）的写入值。硬件必须增加冲突检测与有序提交电路（AVX-512 为此专门设计了 <code>vpconflictd</code> 指令与硬件有序 <code>vscatterdps</code>）。</li>
+</ul>
+</li>
+<li><strong>缓存行碎片化代价</strong>：无论 CPU AVX-512 还是 GPU 硬件内存合并单元（Memory Coalescer），当 $W$ 条通道执行随机索引 Gather/Scatter 时，原本只需 <strong>1–2 次 64B/128B 缓存行事务</strong>的连续向量访问，最坏会退化为 <strong>$W$ 次独立缓存行事务</strong>，导致有效带宽暴跌至连续访存的 $1/8$ 甚至 $1/16$。</li>
 </ol>
-<div class="callout"><p><strong>现代 AI/HPC 框架如何解决“纯流模型的阿喀琉斯之踵”？</strong></p>
-<p>Slide 50 尖锐指出纯流模型容易陷入“再多一个算子”的表达力困境，而 Slide 53 强调命令式数据并行语言（ISPC/CUDA）为了实用性牺牲了严格无副作用约束。现代深度学习编译器（如 <strong>PyTorch 2.x Inductor + OpenAI Triton</strong>、<strong>TVM</strong>、<strong>Halide</strong>）给出的工程折衷是<strong>“高层受限计算图 + 底层显式分块命令式 Kernel”</strong>：高层以受限张量算子图暴露全局数据流以便自动算子融合，底层允许工程师用块级命令式语言精准控制片上共享内存与向量加载，从而同时获得融合收益与灵活表达力。</p>
-</div>
 <hr>
-<h2 id="6-深度推导与工程自测练习">6. 深度推导与工程自测练习</h2>
-<details class="problem-details"><summary>自测练习 1：ISPC 交错 vs. 分块访存的指令数、缓存行触及数与边界掩码推导</summary><div class="details-body"><p><strong>题目</strong>：
-在支持 AVX2（<code>programCount = 8</code>，<code>float</code> 占 4 字节，L1 Cache Line 大小 64 字节，数组 <code>x</code> 和 <code>result</code> 均按 64 字节对齐）的单核 CPU 上运行 <code>sinx</code>，数组长度为 $N = 1024$，泰勒展开项数 <code>terms = 5</code>。</p>
+<h2 id="五操作系统视角线程到硬件执行上下文的映射slide-63-思想实验">五、操作系统视角：线程到硬件执行上下文的映射（Slide 63 思想实验）</h2>
+<p>理解完编程语言与硬件架构后，最后一块关键拼图是<strong>操作系统（OS）调度器</strong>。回到 Slide 63 的双核思考题：假设芯片拥有 <strong>2 个物理核心</strong>、每核 <strong>2 套 SMT 执行上下文</strong>（共 4 个逻辑核）、每核每周期最多双发射 1 条标量 + 1 条 8 宽 SIMD 指令、每核私有 L1/L2 Cache。</p>
 <ol>
-<li>对比 <strong>交错分配（Slide 6）</strong> 与 <strong>分块分配（Slide 11）</strong> 在读取 <code>x[idx]</code> 时：（a）分别执行多少次外层向量迭代？（b）每次迭代中，8 个通道加载 <code>x[idx]</code> 分别触及多少个不同的 64B 缓存行？</li>
-<li>指出 Slide 11 分块代码中 <code>denom *= (j+3) * (j+4);</code> 的数学错误，并给出正确递推式。</li>
-<li>若将数组长度改为 $N = 1027$，使用 <code>foreach (i = 0 ... N)</code> 时，ISPC 编译器会如何处理最后 3 个元素？对性能有何影响？</li>
-</ol>
-<p><strong>详细解答</strong>：</p>
-<ol>
-<li>
-<p><strong>交错分配 vs. 分块分配定量分析</strong>：</p>
+<li><strong>谁负责把 <code>pthread_create()</code> 创建的线程映射到物理执行上下文？</strong>
 <ul>
-<li>外层向量迭代次数：两者相同，均为 $N / W = 1024 / 8 = 128$ 次向量迭代。</li>
-<li><strong>交错分配</strong>（<code>idx = i + programIndex</code>）：
-<ul>
-<li>每轮 8 个通道读取 <code>x[i .. i+7]</code>，共 $8 \times 4 = 32$ 字节连续内存。</li>
-<li>由于首地址 64B 对齐且 $i$ 为 8 的倍数（字节偏移 $4i$ 为 32 的倍数），每次连续向量加载 <code>vmovaps</code> 严格落在 <strong>1 个 64B 缓存行</strong> 内！每两个连续迭代恰好消费完 1 个完整的 64B 缓存行，空间局部性利用率 $100\%$。</li>
+<li>是<strong>操作系统内核调度器</strong>（如 Linux CFS/EEVDF）。Pthreads 抽象只承诺“独立并发控制流”，并不暴露也不保证物理核心绑定（除非显式调用 <code>pthread_setaffinity_np</code> / <code>sched_setaffinity</code>）。</li>
 </ul>
 </li>
-<li><strong>分块分配</strong>（<code>count = 128</code>，<code>idx = programIndex * 128 + i</code>）：
+<li><strong>场景 A：程序派生 2 个计算密集型 pthread，OS 应如何分配？</strong>
 <ul>
-<li>第 <code>i</code> 轮中，8 个通道的地址步长为 $128 \times 4 = 512$ 字节（即相隔 8 个缓存行）。</li>
-<li>因此单条 <code>vgatherdps</code> 在每一轮都会触及 <strong>8 个互不相同的 64B 缓存行</strong>！虽然后续迭代会复用这些已装入 L1 的缓存行（L1 容量通常 32–48 KB，8 个流共 $8 \times 512\text{ B} = 4\text{ KB}$ 可驻留 L1），但每轮依然要承受 <code>vgatherdps</code> 拆分为 8 路标量地址计算与多周期 L1 端口竞争的巨大延迟惩罚，吞吐远低于单条 <code>vmovaps</code>。</li>
+<li><strong>正确做法</strong>：分别调度到 <strong>Core 0 Context 0</strong> 与 <strong>Core 1 Context 0</strong>，同时激活两颗物理核的 2 套标量/SIMD 流水线与 2 份独立 L1/L2 缓存，获得完整 <strong>$2\times$ 吞吐</strong>。</li>
+<li><strong>反面灾难</strong>：若 OS 缺乏拓扑感知，把 2 个线程塞进同一物理核（Core 0）的两个 SMT 上下文，它们只能争抢同一套执行单元并平分 L1/L2，而 Core 1 完全闲置，吞吐直接腰斩。</li>
 </ul>
 </li>
+<li><strong>场景 B：程序派生 4 个访存密集型 pthread（每线程 $p_{\text{stall}} = 60\%$ 的周期停顿在 DRAM 缺失上）</strong>：
+<ul>
+<li>单核仅跑 1 个线程时，流水线有效利用率仅 $1 - 0.6 = 40\%$；</li>
+<li>填满全部 4 套 SMT 上下文（每核 2 线程）后，若两线程访存停顿近似独立，两者同时停顿的概率降至 $0.6^2 = 36\%$，单核有效利用率提升至 $1 - 0.36 = 64\%$（实测受 L1/L2 容量竞争略低，通常获得 $1.3\times\text{–}1.5\times$ 延迟隐藏收益）。</li>
 </ul>
 </li>
-<li>
-<p><strong>泰勒级数阶乘递推修正</strong>：</p>
+<li><strong>场景 C：程序派生 5 个计算密集型 pthread（超订 Oversubscription）</strong>：
 <ul>
-<li>$\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \frac{x^7}{7!} + \dots$。</li>
-<li>当 <code>j = 1</code> 时，本轮使用了 <code>denom = 3! = 6</code>，为 <code>j = 2</code> 准备下一项分母 $5!$ 需乘以 $4 \times 5$；一般地，从 $(2j+1)!$ 递推到 $(2j+3)!$ 应乘以 $(2j+2)(2j+3)$。</li>
-<li>Slide 11 误写为 <code>(j+3)*(j+4)</code>（在 <code>j = 2</code> 时给出 $5 \times 6$ 而非 $6 \times 7$），正确写法同 Slide 6：<code>denom *= (2*j+2) * (2*j+3);</code>。</li>
-</ul>
-</li>
-<li>
-<p><strong>非整数倍长度 $N = 1027$ 的尾掩码处理</strong>：</p>
-<ul>
-<li>$1027 = 128 \times 8 + 3$。</li>
-<li>前 128 轮执行全活跃（All-on Mask）快速路径，无任何掩码开销；</li>
-<li>最后 1 轮启动尾循环，生成掩码 <code>mask = [1, 1, 1, 0, 0, 0, 0, 0]</code>，通过 <code>vmaskmovps</code> 只读写索引 <code>1024, 1025, 1026</code>，屏蔽其余 5 个通道以防越界。</li>
-<li>性能影响：仅多出 1 轮有效利用率为 $3/8 = 37.5\%$ 的尾迭代，总向量迭代数从 128 增至 129，额外开销不足 $0.8\%$；但若 $N$ 很小（如 $N = 11$），尾迭代占比就会显著拉低整体 SIMD 利用率。</li>
+<li>硬件瞬时最多只能容纳 4 条活跃线程，第 5 条线程被迫滞留就绪队列，依赖 OS 时间片轮转（通常数毫秒）抢占切换。</li>
+<li>除了上下文保存恢复与冷缓存重建开销，真正的性能杀手是<strong>屏障/锁护航效应（Barrier/Lock Convoy）</strong>：若 5 个线程通过用户态自旋屏障（Spin Barrier）或自旋锁同步，先完成本轮工作的 4 个线程会在屏障处死循环霸占全部 4 个硬件上下文，导致落后的第 5 个线程拿不到 CPU 时间片推进，必须干等整整一个 OS 时间片（毫秒级）才能被换入执行！这也是为什么 OpenMP 与 ISPC <code>task</code> 运行时默认严格将工作线程数匹配物理核数，坚决避免计算线程超订。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>自测练习 2：NUMA 远程隐式加载 vs. MPI 显式 RDMA 传输的延迟与带宽建模</summary><div class="details-body"><p><strong>题目</strong>：
-某并行物理仿真需要在两个计算单元之间同步一块 $B = 64\text{ KB}$ 的边界数据（Halo Buffer）：</p>
-<ul>
-<li><strong>场景 A（双路 NUMA 节点内，共享地址空间）</strong>：Core 5 运行的线程直接通过普通 C 指针逐元素读取位于 Socket 0 内存中的远程边界数组。已知缓存行大小为 $64\text{ B}$，忽略预取并发重叠时，单次远程缓存行缺失延迟为 $L_{\text{remote}} = 160\text{ ns}$；若开启硬件流预取使跨 Socket UPI 链路跑满有效带宽 $\beta_{\text{UPI}} = 20\text{ GB/s}$，则传输受带宽限制。</li>
-<li><strong>场景 B（集群节点间，MPI 显式 RDMA）</strong>：采用 200 Gb/s Slingshot RDMA（有效单向带宽 $\beta_{\text{RDMA}} = 22\text{ GB/s}$，端到端启动延迟 $\alpha = 2.0\,\mu\text{s}$）一次性调用 <code>MPI_Isend</code> / <code>MPI_Irecv</code> 传输整块 $64\text{ KB}$ 缓冲区。</li>
-</ul>
-<p>请计算并比较：</p>
+<hr>
+<h2 id="六常见工程误区清单pitfalls">六、常见工程误区清单（Pitfalls）</h2>
 <ol>
-<li>场景 A 在<strong>无预取串行缺失（如不规则链表/随机指针追逐）</strong>下的总耗时，与<strong>连续流预取跑满带宽</strong>下的总耗时；</li>
-<li>场景 B 使用 Hockney 模型传输 $64\text{ KB}$ 的总耗时；</li>
-<li>如果边界数据只有 $B = 256\text{ B}$（4 个缓存行），两种场景的优劣如何反转？由此得出什么架构启示？</li>
+<li><strong>把 ISPC <code>foreach</code> 当作多核并行</strong>：<code>foreach</code> 只驱动单核 SIMD 向量通道，在 16 核 CPU 上不配合 <code>task</code>/<code>launch</code> 或外层多线程，最多浪费 $15/16$ 的核心算力。</li>
+<li><strong>把多核习惯的“分块切分”照搬进 SIMD 循环</strong>：在多线程里按连续大块（Blocked）切分可以消除伪共享、提升缓存空间局部性；但在 SIMD Gang 内部按大块切分反而让同一时钟的 $W$ 个通道跨步访存，被迫退化为昂贵的 <code>vgatherdps</code>。正确范式是<strong>跨核分块（Blocked across Cores）+ 核内交错（Interleaved across SIMD Lanes）</strong>！</li>
+<li><strong>忽视 NUMA 拓扑，把所有共享内存当作等距数组</strong>：在双路服务器或多 APU 节点上，由主线程单线程初始化全部数组（First-Touch 策略将所有物理页分配在 Socket 0），随后多核并行计算时 Socket 1 的核心全部承受远程跨路高延迟访存。正确做法是<strong>并行初始化数组</strong>，让每个工作线程首次触碰自己负责的数据分区。</li>
+<li><strong>在共享地址空间模型里误用软件 DSM 直觉或忽略细粒度通信成本</strong>：共享变量读写在源码中毫无视觉警示，容易写出频繁修改相邻变量的伪共享（False Sharing）代码，触发隐式缓存行乒乓（详见 <a href="../08_progperf2/">Lecture 08</a> 与 <a href="../10_cachecoherence/">Lecture 10</a>）。</li>
+<li><strong>在命令式数据并行循环中写入带偏移的共享下标</strong>：如 <code>shift_negative</code> 中的 <code>y[i-1] = x[i]</code>，既制造非确定性写竞争，又破坏编译器自动向量化与算子融合前提。需要跨元素写时，应改为“<strong>拉取式 Gather</strong>”（由目标元素 <code>i</code> 主动读取 <code>x[i]</code> 与 <code>x[i+1]</code> 决定 <code>y[i]</code> 的最终值），将写冲突转化为只读无冲突计算！</li>
 </ol>
-<p><strong>详细解答</strong>：</p>
+<hr>
+<h2 id="七工程自测思考题可展开解析">七、工程自测思考题（可展开解析）</h2>
+<details class="problem-details">
+<summary>自测题 1：ISPC 交错 vs. 分块访存的缓存行触及数、尾掩码与跨核混合划分</summary>
+<div class="details-body"><p><strong>题目</strong>：在一颗 4 核、支持 AVX2（<code>programCount = 8</code>，单精度 <code>float</code> 为 4 字节，L1 Cache Line 为 64 字节）的 CPU 上计算 <code>sinx</code>，数组 <code>x</code> 与 <code>result</code> 均按 64 字节对齐，长度 $N = 1027$。</p>
 <ol>
-<li>
-<p><strong>场景 A（NUMA 隐式远程加载）</strong>：</p>
+<li>若只在单核上运行，对比交错分配与分块分配（假设先取 $N = 1024$ 以便整除）读取 <code>x[idx]</code> 时：外层向量迭代各多少次？每次向量加载分别触及几个不同的 64B 缓存行？</li>
+<li>当长度变为 $N = 1027$ 且使用 <code>foreach (i = 0 ... N)</code> 时，编译器如何处理尾部 3 个元素？对单核总向量迭代次数的影响比例是多少？</li>
+<li>若要同时吃满该 CPU 的全部 4 核与每核 8 宽 SIMD，如何组合分块分配与交错分配，才能同时实现“零跨核伪共享”与“零 SIMD Gather”？</li>
+</ol>
+<p><strong>参考解析</strong>：</p>
+<ol>
+<li><strong>单核交错 vs. 分块量化对比（$N = 1024$）</strong>：
 <ul>
-<li>总缓存行数：$N_{\text{CL}} = \frac{64 \times 1024\text{ B}}{64\text{ B}} = 1024$ 行。</li>
-<li><strong>情况 A1（不规则指针追逐 / 无并发预取）</strong>：每次加载串行等待上一个远程缺失返回：
+<li>外层向量迭代次数相同，均为 $1024 / 8 = 128$ 次。</li>
+<li><strong>交错分配</strong>（<code>idx = i + programIndex</code>）：每轮读取 8 个连续 <code>float</code>（32 字节）。因为首地址 64B 对齐且 $4i$ 为 32 的倍数，单条 <code>vmovaps</code> 严格命中 <strong>1 个 64B 缓存行</strong>，连续两轮正好消费完一整行，空间局部性 $100\%$。</li>
+<li><strong>分块分配</strong>（<code>count = 128</code>，<code>idx = programIndex * 128 + i</code>）：每轮 8 个通道的字节跨步为 $128 \times 4 = 512\text{ B}$（相隔 8 个缓存行），单条 <code>vgatherdps</code> 每轮必须触及 <strong>8 个互不相同的 64B 缓存行</strong>，承受严重的多路地址计算与 L1D 端口竞争惩罚。</li>
+</ul>
+</li>
+<li><strong>尾掩码处理（$N = 1027$）</strong>：
+<ul>
+<li>$1027 = 128 \times 8 + 3$。前 128 轮走全活跃快速路径（<code>vmovups</code>）；第 129 轮启用尾循环，生成掩码 <code>[1, 1, 1, 0, 0, 0, 0, 0]</code>，通过 <code>vmaskmovps</code> 只安全读写索引 <code>1024, 1025, 1026</code>，屏蔽其余 5 个通道防止越界。</li>
+<li>迭代数从 128 增至 129，尾开销仅占 $1/129 \approx 0.78\%$（但若 $N$ 很小，如 $N = 11$，尾迭代占比会高达 $50\%$）。</li>
+</ul>
+</li>
+<li><strong>两级混合划分最优解</strong>：
+<ul>
+<li><strong>外层跨核按大块切分（Blocked across Cores）</strong>：将 $N$ 按 64B 缓存行边界对齐切成 4 个连续大块（每块约 256 个 <code>float</code> = 16 个完整缓存行），通过 ISPC <code>launch[4]</code> 交给 4 个物理核，各核写回完全不共享任何缓存行，彻底杜绝伪共享；</li>
+<li><strong>内层核内按 SIMD 交错（Interleaved across Lanes）</strong>：每个 <code>task</code> 内部对自己的连续区间执行 <code>foreach (i = start ... end)</code>，确保每条 SIMD 加载都是连续单位步长 <code>vmovups</code>，零 Gather 开销。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2：NUMA 隐式远程加载 vs. MPI 显式 RDMA 的 Hockney 临界载荷推导</summary>
+<div class="details-body"><p><strong>题目</strong>：并行仿真需在两个计算单元间同步一块大小为 $B$ 字节的边界数据（Halo Buffer）：</p>
+<ul>
+<li><strong>场景 A（双路 NUMA 节点内，共享地址空间）</strong>：Core 5 通过普通指针读取位于 Socket 0 内存的远程数据（Cache Line $64\text{ B}$）。若数据布局不规则（指针追逐，无并发预取），单次远程缓存行缺失串行延迟为 $L_{\text{remote}} = 160\text{ ns}$；若连续布局开启硬件流预取，跨路 UPI 有效带宽为 $\beta_{\text{UPI}} = 20\text{ GB/s}$（忽略首行启动延迟）。</li>
+<li><strong>场景 B（集群节点间，MPI 显式 RDMA）</strong>：200 Gb/s Slingshot RDMA 有效单向带宽 $\beta_{\text{RDMA}} = 22\text{ GB/s}$，端到端启动延迟 $\alpha = 2.0\,\mu\text{s}$，采用整块 <code>MPI_Isend</code> / <code>MPI_Irecv</code> 传输。</li>
+</ul>
+<ol>
+<li>当 $B = 64\text{ KB}$ 时，分别计算场景 A（不规则追逐 $T_{A1}$、连续流预取 $T_{A2}$）与场景 B（$T_B$）的总耗时。</li>
+<li>求解场景 B（跨节点 RDMA）比场景 A1（节点内不规则远程串行缺失）更快的<strong>临界载荷大小 $B^*$</strong>。</li>
+<li>当 $B = 256\text{ B}$（4 个缓存行）时，谁更快？这一反转揭示了什么系统架构原则？</li>
+</ol>
+<p><strong>参考解析</strong>：</p>
+<ol>
+<li><strong>$B = 64\text{ KB} = 65536\text{ B}$（$1024$ 个 64B 缓存行）的定量对比</strong>：
+<ul>
+<li>场景 A1（节点内不规则指针追逐）：
 \[T_{A1} = 1024 \times 160\text{ ns} = 163.84\,\mu\text{s}\]</li>
-<li><strong>情况 A2（连续数组 + 硬件流预取打满带宽）</strong>：
-\[T_{A2} \approx \frac{65536\text{ B}}{20 \times 10^9\text{ B/s}} \approx 3.28\,\mu\text{s}\]</li>
+<li>场景 A2（节点内连续流预取打满带宽）：
+\[T_{A2} \approx \frac{65536\text{ B}}{20 \times 10^9\text{ B/s}} = 3.28\,\mu\text{s}\]</li>
+<li>场景 B（跨节点 MPI 显式 RDMA，Hockney 模型）：
+\[T_B = \alpha + \frac{B}{\beta_{\text{RDMA}}} = 2.0\,\mu\text{s} + \frac{65536\text{ B}}{22 \times 10^9\text{ B/s}} \approx 2.0 + 2.98 = 4.98\,\mu\text{s}\]</li>
+<li><strong>惊人结论</strong>：当访问不规则时，<strong>跨节点</strong>显式批量 RDMA（$4.98\,\mu\text{s}$）竟比<strong>节点内</strong>隐式 NUMA 远程指针追逐（$163.84\,\mu\text{s}$）快 <strong>$32.9\times$</strong>！</li>
 </ul>
 </li>
-<li>
-<p><strong>场景 B（MPI 显式 RDMA 整块传输）</strong>：</p>
+<li><strong>临界载荷 $B^*$ 求解</strong>：
 <ul>
-<li>代入 Hockney 模型 $T(B) = \alpha + B/\beta_{\text{RDMA}}$：
-\[T_B = 2.0\,\mu\text{s} + \frac{65536\text{ B}}{22 \times 10^9\text{ B/s}} \approx 2.0\,\mu\text{s} + 2.98\,\mu\text{s} = 4.98\,\mu\text{s}\]</li>
-<li><strong>关键洞见</strong>：当访问模式不规则时（A1），跨节点显式 RDMA 批量打包传输（$4.98\,\mu\text{s}$）反而比<strong>节点内</strong>隐式 NUMA 串行远程访存（$163.84\,\mu\text{s}$）快 <strong>$32\times$ 以上</strong>！共享地址空间隐式通信的“便利性”在细粒度随机远程访问下会变成性能灾难；而显式消息传递强制程序员先在本地打包（Pack）为连续缓冲区再批量发送，天然消除了逐行往返延迟。</li>
+<li>节点内不规则追逐的等效带宽仅为 $\beta_{\text{chase}} = \frac{64\text{ B}}{160\text{ ns}} = 0.4\text{ GB/s}$。</li>
+<li>令 $T_B = T_{A1}$：
+\[2.0 \times 10^{-6} + \frac{B^*}{22 \times 10^9} = \frac{B^*}{0.4 \times 10^9}\]
+\[B^* \left(\frac{1}{0.4} - \frac{1}{22}\right) \times 10^{-9} = 2.0 \times 10^{-6} \implies B^* \approx \frac{2000}{2.4545} \approx 815\text{ Bytes}\]</li>
+<li>只要不规则传输超过约 <strong>13 个缓存行（~832 B）</strong>，显式打包批量发消息就会全面碾压隐式逐行远程缺失！</li>
 </ul>
 </li>
-<li>
-<p><strong>小载荷 $B = 256\text{ B}$（4 个缓存行）时的反转</strong>：</p>
+<li><strong>小载荷 $B = 256\text{ B}$（4 行）时的反转</strong>：
 <ul>
-<li>场景 A（即便无并发，仅 4 次串行远程缺失）：$T_{A1} = 4 \times 160\text{ ns} = 0.64\,\mu\text{s}$（有 MLP 并发时接近 $0.2\,\mu\text{s}$）。</li>
-<li>场景 B（RDMA）：$T_B = 2.0\,\mu\text{s} + \frac{256}{22 \times 10^9} \approx 2.01\,\mu\text{s}$，完全被 $2.0\,\mu\text{s}$ 的软件/网卡启动延迟 $\alpha$ 主导。</li>
-<li><strong>架构启示</strong>：共享地址空间在<strong>细粒度、低延迟小数据交互</strong>上拥有硬件缓存一致性直达优势；而消息传递/RDMA 在<strong>粗粒度、大块连续数据批量同步</strong>上能高效摊薄启动延迟并避免隐式缓存行乒乓——这正是现代超算采用“节点内共享内存 + 节点间 MPI”混合范式的定量根源。</li>
+<li>场景 A1 仅需 $4 \times 160\text{ ns} = 0.64\,\mu\text{s}$（若有内存级并行 MLP 甚至逼近 $0.2\,\mu\text{s}$）；</li>
+<li>场景 B 耗时 $2.0 + 0.01 = 2.01\,\mu\text{s}$，完全被 $2.0\,\mu\text{s}$ 的启动延迟 $\alpha$ 拖垮。</li>
+<li><strong>架构原则</strong>：共享地址空间在<strong>细粒度、低延迟小数据交互</strong>上拥有硬件缓存直达优势；消息传递/RDMA 在<strong>粗粒度大块批量通信</strong>上能摊薄 $\alpha$ 并消除缓存行乒乓——这正是现代超算（如 El Capitan）采取“节点内一致性共享内存 + 节点间 MPI”混合架构的定量根源。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>自测练习 3：操作系统线程调度与硬件上下文映射（Slide 63 深度拓展）</summary><div class="details-body"><p><strong>题目</strong>：
-考虑 Slide 63 中的双核处理器：<strong>2 个物理核心</strong>，每核包含 <strong>2 套 SMT 执行上下文</strong>（芯片共 4 个逻辑核）、每核每周期最多发射 <strong>2 条指令（1 条标量 + 1 条 8 宽 SIMD）</strong>，每核私有 L1/L2 Cache。回答以下三个工程场景：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3：严格流算子融合加速比推导与 shift_negative 竞态的无锁重构</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li><strong>场景 1（2 个计算密集型 pthread，如满负荷 <code>sinx</code>）</strong>：若 OS 误将 2 个线程都调度到 Core 0 的两套 SMT 上下文上（Core 1 空闲），相比分散到 Core 0 与 Core 1，吞吐量损失多少？为什么？</li>
-<li><strong>场景 2（4 个访存密集型 pthread，如随机图遍历）</strong>：每个线程有 $60\%$ 的时间停顿在 DRAM 访存缺失上，仅 $40\%$ 的周期需要占用核心执行流水线。此时将 4 个线程全部填满 4 个 SMT 上下文，相比只跑 2 个线程（每核 1 个），每核有效流水线利用率大致如何变化？</li>
-<li><strong>场景 3（5 个计算密集型 pthread 引发超订）</strong>：若 OS 时间片为 $4\text{ ms}$，每次上下文切换含直接保存/恢复与冷缓存重建等效损耗为 $50\,\mu\text{s}$，除了时间片切换损耗，在同步屏障（Barrier）前还会引发什么严重的尾部延迟放大现象？</li>
+<li>某深度学习推理流水线依次对长度为 $N$ 的 <code>float32</code> 向量执行 3 个逐元素算子：$t_1 = f_1(x)$、$t_2 = f_2(t_1)$、$y = f_3(t_2)$，三个算子合计每元素需要 12 次浮点运算（12 FLOPs）。运行在峰值算力 $10\text{ TFLOP/s}$、DRAM 有效带宽 $500\text{ GB/s}$ 的加速器上（硬件脊点 $\text{AI}_{\text{ridge}} = 10000 / 500 = 20\text{ FLOP/Byte}$）。分别计算<strong>完全未融合</strong>与<strong>三算子完全融合</strong>时的片外访存量、算术强度与理论最高性能（FLOP/s）及端到端加速比。</li>
+<li>指出 Slide 47 <code>shift_negative</code> 发生写竞争的精确条件，并将其重构为<strong>100% 确定性、完全无写冲突</strong>的 ISPC <code>foreach</code> 实现（假设语义定义为：若 <code>x[i+1] &lt; 0</code> 则左移覆盖 <code>y[i]</code>，否则保留 <code>x[i]</code> 若其非负）。</li>
 </ol>
-<p><strong>详细解答</strong>：</p>
+<p><strong>参考解析</strong>：</p>
 <ol>
-<li>
-<p><strong>2 个计算密集型线程挤在同核 vs. 分散到双核</strong>：</p>
+<li><strong>三算子融合的定量屋顶线（Roofline）收益</strong>：
 <ul>
-<li>每个物理核心只有 <strong>1 套标量 Exec 1 + 1 套 SIMD Exec 2</strong>。对于几乎不停顿的计算密集型 <code>sinx</code>，单条线程已经打满该核心的执行单元带宽。</li>
-<li>若 OS 把 2 个线程放在同一物理核的两个 SMT 上下文上，它们只能交替争抢同一套执行单元并平分 L1/L2 容量，全芯片总吞吐仅有 <strong>1 个物理核</strong> 的能力（Core 1 完全闲置）；</li>
-<li>分散到 Core 0 Context 0 与 Core 1 Context 0 后，全芯片总吞吐达到 <strong>2 个物理核</strong>，吞吐直接翻倍（$2\times$）。因此，现代 OS 调度器（如 Linux CFS）必须感知 CPU 拓扑（Physical Core vs. SMT Sibling），优先做跨物理核负载均衡，再填充 SMT 兄弟线程。</li>
+<li><strong>未融合</strong>：每个算子读 $4N$ B、写 $4N$ B，3 个算子共产生片外流量：
+\[M_{\text{unfused}} = 3 \times (4N + 4N) = 24N\text{ Bytes}\]
+算术强度 $\text{AI}_{\text{unfused}} = \frac{12N}{24N} = 0.5\text{ FLOP/Byte} \ll 20$（重度访存受限）。
+理论性能上限：$P_{\text{unfused}} = 500\text{ GB/s} \times 0.5 = 250\text{ GFLOP/s}$。</li>
+<li><strong>三算子完全融合</strong>：中间张量 $t_1, t_2$ 全部停留在寄存器内，仅读一次 <code>x</code>（$4N$ B）并写一次 <code>y</code>（$4N$ B）：
+\[M_{\text{fused}} = 4N + 4N = 8N\text{ Bytes}\]
+算术强度 $\text{AI}_{\text{fused}} = \frac{12N}{8N} = 1.5\text{ FLOP/Byte} < 20$（仍为访存受限）。
+理论性能上限：$P_{\text{fused}} = 500\text{ GB/s} \times 1.5 = 750\text{ GFLOP/s}$。</li>
+<li><strong>端到端加速比</strong>：$\frac{750}{250} = \mathbf{3.0\times}$！更一般地，$K$ 个访存受限的逐元素算子完全融合后，在未触及算力天花板前可获得高达 <strong>$K\times$</strong> 的吞吐提升。</li>
 </ul>
 </li>
-<li>
-<p><strong>4 个访存密集型线程利用 SMT 隐藏延迟</strong>：</p>
+<li><strong><code>shift_negative</code> 竞态条件与拉取式（Gather-Style）重构</strong>：
 <ul>
-<li>单核只跑 1 个访存密集型线程时，核心有 $60\%$ 的时间空转等待 DRAM，流水线利用率仅 $40\%$。</li>
-<li>在同一核心放入第 2 个独立访存线程（共 4 个线程填满 4 套 SMT 上下文）时，假设两线程停顿近似独立，两者<strong>同时</strong>停顿等待 DRAM 的概率降至 $0.6 \times 0.6 = 36\%$；因此至少有一个线程可发射执行指令的比例提升至 $1 - 0.36 = 64\%$（实际受 L1/L2 缓存容量竞争略低于理想值，通常可带来 $1.3\times\text{–}1.5\times$ 的实测加速）。</li>
-<li>这正是 Lecture 03 与 Slide 60 强调的硬件多线程本质：<strong>SMT 不增加单核峰值算力，只用多线程切换掩盖长延迟停顿</strong>。</li>
-</ul>
-</li>
-<li>
-<p><strong>5 个计算密集型线程超订的屏障长尾放大（Load Imbalance Amplification）</strong>：</p>
-<ul>
-<li>直接切换开销虽看似不大（$50\,\mu\text{s} / 4\text{ ms} \approx 1.25\%$），但对于需要全局屏障同步（<code>pthread_barrier_wait</code>）的并行迭代计算，超订会导致灾难性的<strong>进度偏斜</strong>：</li>
-<li>假设 5 个线程各自承担相同工作量 $W$（单线程独占一核需耗时 $T$）。在 2 个物理核（峰值总算力相当于 2 核）上并行运行时，前 4 个线程被调度器分配到 4 个 SMT 上下文并推进，而第 5 个线程被抢占挂起在就绪队列中；当先运行完的 4 个线程到达屏障时，它们全部空转等待那个被挂起的第 5 个线程继续拿时间片跑完剩余工作。</li>
-<li>更糟的是，如果屏障采用<strong>用户态自旋等待（Busy-Wait Spin Barrier）</strong>，到达屏障的线程会继续霸占物理核死循环空转，直到整个 $4\text{ ms}$ 时间片耗尽才把核心让给落后的第 5 个线程！这种“<strong>抢占锁/屏障护航效应（Lock/Barrier Convoy）</strong>”可使迭代延迟暴涨数倍甚至数十倍。因此，高性能并行运行时（如 OpenMP、ISPC <code>task</code> 线程池）通常将工作线程数严格绑定为物理核心数（或受控的 SMT 线程数），坚决避免计算线程超订。</li>
+<li><strong>精确竞态条件</strong>：当存在任意索引 $k \in [0, N-2]$ 同时满足 <code>x[k] &gt;= 0</code>（导致迭代 <code>k</code> 写 <code>y[k] = x[k]</code>）且 <code>x[k+1] &lt; 0</code>（导致迭代 <code>k+1</code> 写 <code>y[k] = x[k+1]</code>）时，两个并发迭代争写同一内存单元 <code>y[k]</code>。</li>
+<li><strong>无冲突重构（Scatter 转 Gather，每个迭代只写自己的 <code>y[i]</code>）</strong>：<pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">shift_negative_deterministic</span><span class="hljs-params">(
+    uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">float</span>* x, uniform <span class="hljs-type">float</span>* y)</span>
+{
+    foreach (i = <span class="hljs-number">0</span> ... N) {
+        <span class="hljs-keyword">if</span> (i + <span class="hljs-number">1</span> &lt; N &amp;&amp; x[i + <span class="hljs-number">1</span>] &lt; <span class="hljs-number">0</span>)
+            y[i] = x[i + <span class="hljs-number">1</span>];      <span class="hljs-comment">// 由目标位置 i 主动拉取右侧负值，写地址严格唯一！</span>
+        <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (x[i] &gt;= <span class="hljs-number">0</span>)
+            y[i] = x[i];
+    }
+}
+</code></pre>
+核心思想是并行程序设计中的黄金转化——<strong>将“生产者散射写（Push/Scatter）”反转为“消费者聚拢读（Pull/Gather）”</strong>，把不安全的并发写冲突降级为完全确定性的只读共享！</li>
 </ul>
 </li>
 </ol>
-</div></details>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 4：OS 拓扑调度、SMT 停顿重叠与超订自旋屏障护航效应（Slide 63 拓展）</summary>
+<div class="details-body"><p><strong>题目</strong>：在 Slide 63 的双核处理器（2 个物理核心 × 每核 2 套 SMT 上下文 = 4 个逻辑核，OS 时间片 $Q = 4\text{ ms}$）上运行迭代同步程序（每轮计算末尾调用用户态自旋屏障 <code>spin_barrier()</code>）：</p>
+<ol>
+<li>运行 <strong>2 个计算密集型 pthread</strong> 时，如果错误地把两者绑定到同一物理核心的两个 SMT 逻辑核（如 Linux 上的 CPU 0 与 CPU 2），相比绑定到不同物理核心（CPU 0 与 CPU 1），吞吐损失约多少？</li>
+<li>运行 <strong>4 个访存密集型 pthread</strong>（单线程独占一核时，每轮 $70\%$ 时间停顿在 DRAM 访存上），忽略缓存容量竞争时，相比只跑 2 个线程（每核 1 线程），全芯片流水线利用率的理论提升倍率是多少？</li>
+<li>运行 <strong>5 个计算密集型 pthread</strong>（每线程单轮纯计算耗时 $T_{\text{work}} = 0.5\text{ ms}$），假设采用用户态自旋屏障，解释为什么单轮迭代时间可能从理想的 $\frac{5 \times 0.5}{2} = 1.25\text{ ms}$ 暴涨至超过 <strong>$4.5\text{ ms}$</strong>？</li>
+</ol>
+<p><strong>参考解析</strong>：</p>
+<ol>
+<li><strong>同核双 SMT 兄弟线程争抢执行单元</strong>：
+<ul>
+<li>每颗物理核心只有 1 套标量 <code>Exec 1</code> 与 1 套 8 宽 <code>SIMD Exec 2</code>。计算密集型线程几乎不停顿，单线程已将本核执行端口打满。</li>
+<li>把 2 个线程挤在同一物理核，另一颗物理核完全空转，总算力仅为 1 核能力，相比跨物理核部署损失约 <strong>$50\%$</strong> 吞吐（甚至因 L1/L2 缓存容量减半而更差）。</li>
+</ul>
+</li>
+<li><strong>SMT 延迟隐藏的理论倍率</strong>：
+<ul>
+<li>每核跑 1 个线程：核心忙碌比例 $U_1 = 1 - 0.7 = 30\%$；</li>
+<li>每核跑 2 个独立访存线程：两线程同时等待 DRAM 的概率为 $0.7 \times 0.7 = 49\%$，因此至少有一个线程可发射指令的比例为 $U_2 = 1 - 0.49 = 51\%$；</li>
+<li>理论吞吐提升倍率：$U_2 / U_1 = 51\% / 30\% = \mathbf{1.70\times}$（工程上因两线程共享 L1/L2 引发容量缺失，实测通常落在 $1.35\times\text{–}1.55\times$）。</li>
+</ul>
+</li>
+<li><strong>5 线程超订触发的自旋屏障护航效应（Spin-Barrier Convoy）</strong>：
+<ul>
+<li>芯片最多同时运行 4 个线程（T1–T4），第 5 个线程（T5）被挂起在 OS 就绪队列中等待时间片；</li>
+<li>T1–T4 跑完各自的 $0.5\text{ ms}$ 计算工作后到达 <code>spin_barrier()</code>，因为用户态自旋屏障持续执行空循环检查计数器，OS 调度器误以为这 4 个线程仍在“积极工作”，<strong>不会主动将其切出</strong>；</li>
+<li>于是 4 个已完成工作的线程死占全部 4 个硬件上下文疯狂自旋，直到完整耗尽 <strong>$Q = 4\text{ ms}$</strong> 的 OS 时间片后，调度器才强制抢占其中一个线程，把落后的 T5 换上核心跑完它的 $0.5\text{ ms}$！</li>
+<li>最终单轮迭代耗时暴涨至 $4.0 + 0.5 = \mathbf{4.5\text{ ms}}$（较理想值 $1.25\text{ ms}$ 恶化 <strong>$3.6\times$</strong>）。工程解法：要么将计算线程数严格等于物理核数消除超订，要么在超订环境下使用带内核休眠的 <code>futex</code> / <code>pthread_barrier_wait</code> 替代纯自旋等待。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -485,7 +626,7 @@ Core 5 填充本地 L1/L2/L3，完成 mov 指令（延迟从 ~70 ns 本地 DRAM 
         <a class="pager-card next" href="../05_cuda_programming/"><span class="pager-dir">下一节 (Lec 05) →</span><span class="pager-title">L05 GPU 架构与 CUDA 编程</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-全栈全景抽象到硬件的垂直映射图">1. 全栈全景：抽象到硬件的垂直映射图</a></li><li class="toc-h2"><a href="#2-四大并行编程模型系统级对比矩阵">2. 四大并行编程模型系统级对比矩阵</a></li><li class="toc-h2"><a href="#3-深度剖析-iispc-编译器如何将-foreach-与-varying-分支降级为-avx2-掩码向量指令">3. 深度剖析 I：ISPC 编译器如何将 foreach 与 varying 分支降级为 AVX2 掩码向量指令</a></li><li class="toc-h3"><a href="#31-uniform-vs-varying寄存器分配与类型系统">3.1 uniform vs varying：寄存器分配与类型系统</a></li><li class="toc-h3"><a href="#32-foreach-i-0-n-的降级向量条带化与尾掩码tail-masking">3.2 foreach (i = 0 ... N) 的降级：向量条带化与尾掩码（Tail Masking）</a></li><li class="toc-h3"><a href="#33-varying-条件分支的降级执行掩码栈与短路优化">3.3 varying 条件分支的降级：执行掩码栈与短路优化</a></li><li class="toc-h3"><a href="#34-reduceaddpartial-与多核-task-的底层实现">3.4 reduce_add(partial) 与多核 task 的底层实现</a></li><li class="toc-h2"><a href="#4-深度剖析-iinuma-隐式缓存一致性加载-vs-mpi-显式零拷贝-rdma-传输">4. 深度剖析 II：NUMA 隐式缓存一致性加载 vs. MPI 显式零拷贝 RDMA 传输</a></li><li class="toc-h3"><a href="#41-硬件事务通路对比">4.1 硬件事务通路对比</a></li><li class="toc-h3"><a href="#42-穿透模糊对应关系跨层模拟的真实代价">4.2 穿透“模糊对应关系”：跨层模拟的真实代价</a></li><li class="toc-h2"><a href="#5-深度剖析-iii数据并行的确定性算子融合收益与-gatherscatter-硬件代价">5. 深度剖析 III：数据并行的确定性、算子融合收益与 Gather/Scatter 硬件代价</a></li><li class="toc-h3"><a href="#51-为什么严格流模型能做自动算子融合而命令式循环很难">5.1 为什么严格流模型能做“自动算子融合”，而命令式循环很难？</a></li><li class="toc-h3"><a href="#52-gather-与-scatter-的硬件代价本质">5.2 Gather 与 Scatter 的硬件代价本质</a></li><li class="toc-h2"><a href="#6-深度推导与工程自测练习">6. 深度推导与工程自测练习</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与第一性原理抽象实现与系统栈">一、核心脉络与第一性原理：抽象、实现与系统栈</a></li><li class="toc-h3"><a href="#11-为什么必须区分编程抽象与软硬件实现">1.1 为什么必须区分“编程抽象”与“软硬件实现”</a></li><li class="toc-h3"><a href="#12-三大通信抽象与四大工程范式全景对比">1.2 三大通信抽象与四大工程范式全景对比</a></li><li class="toc-h2"><a href="#二深度剖析-iispc-案例spmd-抽象如何静态降级为-simd-硬件">二、深度剖析 I：ISPC 案例——SPMD 抽象如何静态降级为 SIMD 硬件</a></li><li class="toc-h3"><a href="#21-uniform-与-varying穿透抽象的优化提示与归约语义">2.1 uniform 与 varying：穿透抽象的优化提示与归约语义</a></li><li class="toc-h3"><a href="#22-交错分配分块分配与-foreach-的访存量化对比">2.2 交错分配、分块分配与 foreach 的访存量化对比</a></li><li class="toc-h3"><a href="#23-varying-条件分支的掩码降级与发散损耗模型">2.3 varying 条件分支的掩码降级与发散损耗模型</a></li><li class="toc-h3"><a href="#24-单核天花板gang-之外的-ispc-task">2.4 单核天花板：Gang 之外的 ISPC task</a></li><li class="toc-h2"><a href="#三深度剖析-ii共享地址空间-vs-消息传递从微架构事务到集群尺度">三、深度剖析 II：共享地址空间 vs. 消息传递——从微架构事务到集群尺度</a></li><li class="toc-h3"><a href="#31-共享地址空间uma-扩展墙numa-权衡与隐式通信陷阱">3.1 共享地址空间：UMA 扩展墙、NUMA 权衡与隐式通信陷阱</a></li><li class="toc-h3"><a href="#32-消息传递显式边界hockney-模型与集群可扩展性">3.2 消息传递：显式边界、Hockney 模型与集群可扩展性</a></li><li class="toc-h3"><a href="#33-打破一对一迷思抽象与机器的跨层模拟代价">3.3 打破一对一迷思：抽象与机器的跨层模拟代价</a></li><li class="toc-h3"><a href="#34-现代超算与-gpu-的混合编程现实">3.4 现代超算与 GPU 的混合编程现实</a></li><li class="toc-h2"><a href="#四深度剖析-iii数据并行严格流模型与-gather-scatter-硬件代价">四、深度剖析 III：数据并行、严格流模型与 Gather / Scatter 硬件代价</a></li><li class="toc-h3"><a href="#41-隐式索引的陷阱从-absolutevalue-到非确定性-shiftnegative">4.1 隐式索引的陷阱：从 absolute_value 到非确定性 shift_negative</a></li><li class="toc-h3"><a href="#42-严格流模型算子融合的定量红利与再多一个算子困境">4.2 严格流模型：算子融合的定量红利与“再多一个算子”困境</a></li><li class="toc-h3"><a href="#43-gather-与-scatter不规则访存的硬件不对称性">4.3 Gather 与 Scatter：不规则访存的硬件不对称性</a></li><li class="toc-h2"><a href="#五操作系统视角线程到硬件执行上下文的映射slide-63-思想实验">五、操作系统视角：线程到硬件执行上下文的映射（Slide 63 思想实验）</a></li><li class="toc-h2"><a href="#六常见工程误区清单pitfalls">六、常见工程误区清单（Pitfalls）</a></li><li class="toc-h2"><a href="#七工程自测思考题可展开解析">七、工程自测思考题（可展开解析）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

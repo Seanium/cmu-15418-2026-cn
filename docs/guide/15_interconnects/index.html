@@ -75,377 +75,361 @@
           <a href="../../15_interconnects/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>在前几讲（L10–L12）剖析缓存一致性协议时，我们曾将多核间的消息传递抽象为一个理想化的“互连黑盒”；而在后续的分布式深度学习（L21–L23）中，AllReduce 与张量并行的扩展瓶颈又直接取决于集群互连带宽与拓扑。<strong>本精学指南打通片上网络（NoC）与集群互连的底层数学与硬件微架构</strong>：从主流拓扑的闭式复杂度推导、零负载延迟公式拆解，到虫洞流水线与虚拟通道交叉开关微架构，再到通道依赖图（CDG）死锁证明、Torus 日界线逃生 VC 以及协议级请求/响应死锁隔离，建立一套可直接用于体系结构定量分析与芯片/集群选型的硬核工程框架。</p>
-<hr>
-<h2 id="1-全栈体系结构定位互连如何主导性能与可扩展性">1. 全栈体系结构定位：互连如何主导性能与可扩展性</h2>
-<p>在现代众核 CPU（如 Intel Xeon Mesh / AMD EPYC Infinity Fabric）、GPU（NVLink / NVSwitch）以及 AI 加速器集群（Google TPU 3D Torus ICI、InfiniBand Fat-Tree）中，算力密度（FLOP/s per $\text{mm}^2$）的增长远快于金属导线延迟与引脚带宽的缩放。当核心数从 4 核迈向 64–128 核乃至万卡集群时，共享总线面临三重物理墙：</p>
-<ol>
-<li><strong>带宽墙</strong>：总线任意周期仅允许单一事务占据通道，每节点均分带宽退化为 $O(1/N)$；</li>
-<li><strong>电气墙</strong>：挂接负载电容随节点数线性增加，RC 延迟攀升迫使总线频率骤降、翻转功耗暴涨；</li>
-<li><strong>一致性广播墙</strong>：依赖全局原子定序的监听（Snooping）协议无法跨越大规模网格。</li>
-</ol>
-<p>互连网络的设计本质上是在<strong>负载-延迟曲线（Load-Latency Curve）</strong>上同时推进两个边界：压低空载时的<strong>零负载延迟 $T_0$</strong>，并向右推高网络发生拥塞崩溃前的<strong>饱和吞吐量 $\Theta_{\text{sat}}$</strong>。</p>
-<pre><code class="hljs language-text">延迟 Latency
-  ^
-  |                                   :  /  实际曲线（受流控/HoL/缓冲限制）
-  |                                   : /
-  |                                   :/    :  路由层理论吞吐上限
-  |                                  /:     :     :  拓扑层对分带宽上限
-  |                                 / :     :     :
-  |                            ___/   :     :     :
-  |___________________________/       :     :     :
-  |  &lt;-- T_0 (零负载延迟)             :     :     :
-  |      = 拓扑 + 路由 + 流控         v     v     v
-  +-------------------------------------------------------------&gt; 注入负载 Offered Traffic
-                                   Theta_sat  路由极限  拓扑极限
-</code></pre>
-<div class="callout"><p><strong>体系结构核心洞察：三层解耦的性能预算</strong></p>
-<ul>
-<li><strong>拓扑（Topology）</strong> 锁死了物理天花板：决定最小跳数 $H_{\min}$ 与全局对分带宽 $B_{\text{bis}}$；</li>
-<li><strong>路由（Routing）</strong> 决定能否将均匀/对抗流量摊平到拓扑提供的全部链路上（避免局部链路提前饱和）；</li>
-<li><strong>流控与微架构（Flow Control &amp; Router uArch）</strong> 决定单个数据包的序列化/流水线延迟以及拥塞时是否因队头阻塞（HoL Blocking）浪费空闲物理链路。</li>
-</ul>
+      <article class="prose"><p>在 <a href="../10_cachecoherence/">Lecture 10</a> 至 <a href="../12_snoopimpl/">Lecture 12</a> 剖析缓存一致性协议时，我们曾将多核间的消息传递抽象为一条原子共享总线，或在目录协议中假定存在一个“点对点互连黑盒”；而在后续的分布式深度学习章节（<a href="../21_dl_data_parallel/">Lecture 21</a> 与 <a href="../23_dl_model_pipeline/">Lecture 23</a>）中，大规模 AllReduce 与张量并行的扩展效率又直接受制于集群互连的对分带宽与拓扑形态。本讲（课程体系 Lecture 15；2026 秋季原课件封面编号 Lecture 10：<em>Interconnection Networks</em>）彻底掀开这层黑盒，直击现代众核芯片片上网络（NoC）与超算/AI 集群互连的底层第一性原理：<strong>在金属导线延迟、硅片面积与功耗的三重紧箍咒下，硬件组件如何高效互连？通信的本质物理代价如何量化？数据包又如何在无丢包、无死锁的前提下高速穿越网络？</strong></p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">维度 1 · 突破总线三重物理墙</div>
+    <p>拆解共享总线在带宽、电气负载电容与监听广播上的扩展瓶颈，建立负载-延迟曲线上的拓扑、路由与流控三层性能边界。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">维度 2 · 七类主流拓扑闭式量化</div>
+    <p>严格推导 Bus、Crossbar、Ring、2D Mesh、2D Torus、Hypercube 与 Fat-Tree / Clos 的节点度、直径、平均跳数与对分带宽，并拆解真实硅片演进。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">维度 3 · 微片流控与路由器管线</div>
+    <p>对比电路交换与分组交换，推导存储转发、虚切通与虫洞流控的零负载延迟公式，深入剖析队头阻塞与虚拟通道交叉开关 5 级微架构。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">维度 4 · 路由算法与死锁数学证明</div>
+    <p>基于通道依赖图（CDG）严格证明 XY 维序路由、2D Torus 日界线逃生 VC 与协议级虚拟网络的无环性，并延伸至 Valiant 随机路由与光互连前沿。</p>
+  </div>
 </div>
 <hr>
-<h2 id="2-主流拓扑闭式公式推导与交互计算器">2. 主流拓扑闭式公式推导与交互计算器</h2>
-<p>为了严格定量比较各类拓扑，约定以下统一符号：</p>
+<h2 id="一核心脉络与第一性原理直觉">一、核心脉络与第一性原理直觉</h2>
+<h3 id="11-为什么现代众核芯片必然抛弃共享总线">1.1 为什么现代众核芯片必然抛弃共享总线？</h3>
+<p>在早期多核系统（Slide 3）中，处理器缓存与主存通过一根<strong>共享总线</strong>（Shared Bus）连接：请求总线承载命令与地址（如 3-bit 命令 + 40-bit 物理地址），响应总线承载数据与标签（如 256-bit 数据 + Response Tag），所有客户端在总线仲裁器（Bus Arbitrator）的统一调度下轮流发包。然而，现代互连网络不仅要连接核心与核心，还要同时打通核心与缓存、缓存与缓存、处理器与主存以及各类 I/O 设备（Slide 5）。当核心规模从单芯片 4 核迈向多芯粒（如 Slide 7 展示的 Intel Sapphire Rapids Xeon 4-Tile MCM）乃至数百核时，共享总线会在三个物理维度上彻底崩塌：</p>
+<ol>
+<li><strong>带宽墙</strong>：共享总线本质上是全局串行信道，任意周期仅允许单一事务占据导线，全系统总带宽恒为 $O(1)$，单个核心分摊到的有效通信带宽按 $O(1/N)$ 断崖式衰减。</li>
+<li><strong>电气墙</strong>（Slide 18）：每多挂载一个客户端，共享导线就需要延长且驱动电容线性攀升。RC 延迟迫使总线工作频率大幅下降，同时每次信号翻转都要给整条长导线充放电，通信能耗在整芯片功耗预算中急剧膨胀。</li>
+<li><strong>一致性广播墙</strong>：依赖共享总线全局原子定序的监听（Snooping）协议无法跨越大规模节点阵列，一旦转向分布式目录协议（<a href="../11_directorycoherence/">Lecture 11</a>），系统迫切需要能并发承载海量点对点通信的通用互连网络。</li>
+</ol>
+<p>历史上，互连网络曾是机箱外连接插槽、主板与机柜的昂贵子系统；而在今天的众核处理器中，<strong>片上网络</strong>（Network-on-a-Chip, NoC，Slide 4）已经把整套网络交换架构完整微缩进了同一颗硅片内部，直接主导系统的<strong>可扩展性</strong>（Scalability）、<strong>访存延迟与吞吐性能</strong>以及<strong>通信能效</strong>（Slide 6）。</p>
+<h3 id="12-互连网络的四大基本构件与三层设计空间">1.2 互连网络的四大基本构件与三层设计空间</h3>
+<p>剖析任何片上或集群互连系统，都只需抓住四个硬件构件（Slide 9）与三个正交设计维度（Slide 10）：</p>
 <ul>
-<li>总终端节点数：$N$（对于二维网格与环面，设正方形边长 $k = \sqrt{N}$，且推导偶数 $k$ 时的标准情形）；</li>
-<li><strong>节点度 / 路由器基数（Degree / Radix, $d$）</strong>：单个交换机（不含本地注入端口）连接的网络链路数，直接决定路由器内部交叉开关面积 $O(d^2)$；</li>
-<li><strong>直径（Diameter, $D$）</strong>：任意两点间最短路径跳数的最大值；</li>
-<li><strong>平均跳数（Average Distance, $H_{\text{avg}}$）</strong>：均匀随机流量下所有合法节点对的平均最短跳数；</li>
-<li><strong>对分带宽（Bisection Bandwidth, $B_{\text{bis}}$）</strong>：将 $N$ 个节点平分为两个各含 $N/2$ 节点的子集，<strong>所有最小割（Min-Cut）方案中被切断的物理链路数 $C_{\text{bis}}$ 乘以单条链路的带宽 $B$</strong>（注：若 $B$ 表示单条物理双向链路的聚合带宽，则 $B_{\text{bis}} = C_{\text{bis}} \cdot B$；若以单向通道带宽 $b$ 计，则每条双向割边提供两个方向各 $b$，总双向对分带宽为 $2 C_{\text{bis}} b$）。</li>
+<li><strong>网络节点</strong>（Network Node）：挂载在网络上的通信端点，例如处理器私有缓存、共享 L3 切片（Slice）或内存控制器。</li>
+<li><strong>网络接口</strong>（Network Interface, NI）：横跨计算逻辑与互连网络的适配层，负责消息拆包/重组、协议流控与缓冲区接口。</li>
+<li><strong>交换机 / 路由器</strong>（Switch / Router）：将固定数量的输入链路动态交换至固定数量的输出链路。</li>
+<li><strong>物理链路</strong>（Link）：在路由器之间传输电信号或光信号的一束物理导线（单周期传输的比特数决定物理链路宽度）。</li>
 </ul>
-<p>请先利用下方交互计算器直观观察当网格边长 $k$（节点数 $N = k^2$）与单链路带宽 $B$ 变化时，<strong>Ring、2D Mesh 与 2D Torus</strong> 在直径与对分带宽上的数量级分化：</p>
+<div class="intuition-box"><div class="box-label">第一性原理直觉 · 互连设计的三层性能解耦</div>
+<p>评估一个互连网络有多强，归根结底是看它的<strong>负载-延迟曲线</strong>（Load-Latency Curve，Slide 15）：在低负载时能否把<strong>零负载延迟</strong>（Zero-Load / Idle Latency）压到最低，在高负载时能否把发生拥塞崩溃的<strong>饱和吞吐量</strong>（Saturation Throughput）推到最右。这两个指标由三层设计逐级锁定：</p>
+<ol>
+<li><strong>拓扑</strong>（Topology）决定物理天花板：规定交换机与链路如何静态连接，直接锁死理论<strong>最小跳数延迟</strong>与全局<strong>理论吞吐上限</strong>，以及芯片布线面积和成本。</li>
+<li><strong>路由</strong>（Routing）决定路径利用效率：决定数据包从源到目的如何选路（静态确定性路由 vs. 动态自适应路由）。拙劣的路由会在局部制造热点，让吞吐量远未触及拓扑上限就提前饱和。</li>
+<li><strong>缓冲与流控</strong>（Buffering &amp; Flow Control）决定真实微架构表现：规定数据以多大粒度驻留网络（整包 vs. 微片）、如何管理有限缓存并化解链路竞争，最终决定真实落地的<strong>零负载延迟 $T_0$</strong> 与<strong>饱和吞吐量 $\Theta_{\text{sat}}$</strong>。</li>
+</ol>
+</div>
+<pre><code class="hljs language-text">延迟 Latency
+  ^
+  |                                   :  /  实际负载-延迟曲线（受流控、HoL阻塞与缓冲深度限制）
+  |                                   : /
+  |                                   :/    :  路由层决定的吞吐上限
+  |                                  /:     :     :  拓扑层决定的物理吞吐上限
+  |                                 / :     :     :
+  |                            ___/   :     :     :
+  |___________________________/       :     :     :  &lt;-- 零负载延迟 T_0 (拓扑 + 路由 + 流控)
+  |- - - - - - - - - - - - - - - - - - - - - - - -   &lt;-- 路由算法决定的最小延迟下界
+  |...............................................   &lt;-- 物理拓扑决定的最小延迟下界
+  +-------------------------------------------------------------&gt; 注入负载 Offered Traffic (bits/s)
+                                   Theta_sat  路由极限  拓扑极限
+</code></pre>
+<h3 id="13-刻画拓扑的五大核心结构属性">1.3 刻画拓扑的五大核心结构属性</h3>
+<p>在进入具体拓扑推导前，必须严格定义五个结构度量（Slides 11–14）：</p>
+<ol>
+<li><strong>路由距离与直径</strong>（Routing Distance &amp; Diameter）：两节点路径上经过的链路数称为<strong>跳数</strong>（Hops）；全网任意节点对最短路径跳数的最大值称为<strong>直径</strong>（Diameter）。例如 $4 \times 4$ 网格的对角两端相距 $3 + 3 = 6$ 跳，故直径为 $6$（Slide 11）。</li>
+<li><strong>直接网络 vs. 间接网络</strong>（Direct vs. Indirect Networks，Slide 12）：
+<ul>
+<li><strong>直接网络</strong>：终端节点直接嵌在网络“内部”，每个交换机/路由器本地挂载一个计算或存储节点（如 Ring、2D Mesh、2D Torus、Hypercube）。</li>
+<li><strong>间接网络</strong>：终端节点全部位于网络外缘，中间由专门的交换矩阵或纯交换机层级连通（如 Crossbar、Omega、Butterfly、Fat-Tree / Clos）。</li>
+</ul>
+</li>
+<li><strong>对分带宽</strong>（Bisection Bandwidth，Slide 13）：将全部 $N$ 个终端节点等分为两个各含 $N/2$ 个节点的子集，遍历所有合法等分切割方案，取<strong>被切断物理链路总带宽的最小值</strong>（即最小割 Min-Cut 带宽）。它衡量跨半区全局通信（如 All-to-All、FFT、AllReduce）的物理吞吐上限。</li>
+<li><strong>阻塞 vs. 非阻塞</strong>（Blocking vs. Non-blocking，Slides 13–14）：如果全网<strong>任意一组</strong>互不重叠的源-目的节点配对都能同时建立互不冲突的路径，则称网络是<strong>非阻塞的</strong>；只要存在哪怕一组配对在内部共享链路发生冲突，就属于<strong>阻塞网络</strong>。</li>
+</ol>
+<figure class="book-figure"><img src="../../assets/images/15_interconnects_s14.png" alt="Slide 14：8 节点三级 Omega 间接网络的阻塞冲突示例。图中每个终端节点 0–7 在左侧（发送端）和右侧（接收端）各绘制一次。若同时发起 0→1 与 3→7 通信，两条路径互不重叠可并行通过；但若同时发起 1→6（红色路径）与 3→7（蓝色路径），两条流必须在第二级底部开关与第三级底部开关之间争抢同一条物理链路（箭头标示 Conflict），证实 Omega 属于阻塞网络。" loading="lazy" /><figcaption>Slide 14：8 节点三级 Omega 间接网络的阻塞冲突示例。图中每个终端节点 0–7 在左侧（发送端）和右侧（接收端）各绘制一次。若同时发起 0→1 与 3→7 通信，两条路径互不重叠可并行通过；但若同时发起 1→6（红色路径）与 3→7（蓝色路径），两条流必须在第二级底部开关与第三级底部开关之间争抢同一条物理链路（箭头标示 Conflict），证实 Omega 属于阻塞网络。</figcaption></figure>
+<div class="callout"><p><strong>警惕指标陷阱 · 为什么“对分带宽”可能具有强烈误导性？（Slide 13）</strong></p>
+<p>原课件专门警示：对分带宽只是一个纯粹的<strong>图论静态上界</strong>，它既不衡量路由器内部交叉开关的交换效率，也不考虑真实路由算法与流量分布。举例而言，即便某 2D Mesh 拥有可观的对分带宽，在转置矩阵（Transpose）等对抗流量下，确定性 XY 路由也会把海量流量挤压到极少数中轴拐角链路上，导致有效吞吐量还不到理论对分带宽的 $25\%$；反之，如果应用的通信高度局部化（如网格模板计算 Stencil 仅与上下左右四邻居通信），即便对分带宽不高，系统吞吐依然可以随核心数线性扩展。</p>
+</div>
+<hr>
+<h2 id="二主流互连拓扑的闭式数学推导与真机演进">二、主流互连拓扑的闭式数学推导与真机演进</h2>
+<p>为了对各类主流拓扑进行无歧义的横向定量比较，全章统一采用如下符号约定：</p>
+<ul>
+<li>终端节点总数记为 $N$；对正方形二维拓扑，边长记为 $k = \sqrt{N}$（以下对环与环面按标准偶数 $k$ 推导）。</li>
+<li><strong>节点度 / 路由器基数</strong>（Degree / Radix, $d$）：单个路由器面向网络侧连接的链路数（不含本地注入端口），直接决定路由器内部交叉开关的面积开销 $O(d^2)$。</li>
+<li><strong>直径</strong>（$D$）与<strong>平均跳数</strong>（$H_{\text{avg}}$）：分别对应最坏情况与均匀随机流量下的最短路径跳数。</li>
+<li><strong>单链路带宽</strong>（$B$）与<strong>对分带宽</strong>（$B_{\text{bis}}$）：设每条物理链路提供的带宽为 $B$，最小等分切割切断的链路数为 $C_{\text{bis}}$，则 $B_{\text{bis}} = C_{\text{bis}} \cdot B$（若按单向通道带宽 $b$ 计，每条双向割边提供双向总带宽 $2b$，全网口径保持一致即可）。</li>
+</ul>
+<h3 id="21-交互实验台ring2d-mesh-与-2d-torus-扩展性直观对比">2.1 交互实验台：Ring、2D Mesh 与 2D Torus 扩展性直观对比</h3>
+<p>在逐一推导闭式公式之前，请先动手调节下方交互计算器中的<strong>网格边长 $k$</strong>（总节点 $N = k^2$，范围 $2 \times 2$ 到 $16 \times 16$）与<strong>单链路带宽 $B$</strong>（$10$ 到 $200\text{ GB/s}$），直观体验三种主流片上拓扑在核数飙升时的剧烈分化：</p>
 <div data-widget="cmu418-interconnect"></div>
-<p>下面逐一给出五大核心拓扑的完整闭式推导。</p>
-<h3 id="21-双向环bidirectional-ringn-节点">2.1 双向环（Bidirectional Ring，$N$ 节点）</h3>
+<blockquote>
+<p><strong>推荐探索步骤</strong>：</p>
+<ol>
+<li>保持 $B = 50\text{ GB/s}$ 不变，将边长 $k$ 从 <code>4</code>（$N = 16$）一路拉升至 <code>16</code>（$N = 256$）：观察 <strong>Ring</strong> 的对分带宽如何死死卡在 <code>100 GB/s</code> 纹丝不动，而直径却从 <code>8 hops</code> 暴涨至 <code>128 hops</code>——这就是 Intel 桌面端从 8–10 核环形总线迈向 Xeon 服务器大规模核数时，必须彻底改换 2D Mesh 的量化根源。</li>
+<li>固定 $k = 8$（$N = 64$），对比 <strong>2D Mesh</strong> 与 <strong>2D Torus</strong>：Torus 仅增加首尾回绕链路，就把直径从 <code>14 hops</code> 压低近半至 <code>8 hops</code>，同时将对分带宽从 <code>400 GB/s</code> 精准翻倍至 <code>800 GB/s</code>。</li>
+<li>持续放大 $k$ 至 <code>16</code>（$N = 256$），盯住最右侧的<strong>每节点均分对分带宽</strong>：即便强如 2D Torus，其每节点分摊到的跨半区带宽仍从 $50\text{ GB/s}$（$k=4$）滑落至 $12.5\text{ GB/s}$（$k=16$），严格服从 $O(1/\sqrt{N})$ 衰减律——这正解释了为何万卡级 AI 集群必须引入更昂贵的满对分带宽拓扑（如 Fat-Tree / Clos）。</li>
+</ol>
+</blockquote>
+<h3 id="22-小规模极端方案shared-bus-与-crossbar">2.2 小规模极端方案：Shared Bus 与 Crossbar</h3>
+<p><strong>共享总线</strong>（Shared Bus，Slide 18）与<strong>交叉开关</strong>（Crossbar，Slides 19–21）代表了互连设计光谱上的两个极端：</p>
 <ul>
-<li><strong>度（Degree）</strong>：每个节点仅与左右相邻节点相连，故 $d = 2$（常数，路由器极简）。</li>
-<li><strong>直径（Diameter）</strong>：沿顺时针或逆时针取较短弧，最远节点位于正对面：
-\[D_{\text{Ring}} = \left\lfloor \frac{N}{2} \right\rfloor\]</li>
-<li><strong>平均跳数（$H_{\text{avg}}$）</strong>：从节点 $0$ 到其余节点的距离分布在 $1, 1, 2, 2, \dots, N/2$，平均距离为：
-\[H_{\text{avg, Ring}} = \frac{N}{4} \quad (\text{精确值（不含自身）：}\frac{N^2}{4(N-1)} \text{ 对偶数 } N)\]</li>
-<li><strong>对分带宽（$B_{\text{bis}}$）</strong>：任意将环切为两半必然恰好切断 <strong>2 条链路</strong>（$C_{\text{bis}} = 2$），因此：
-\[B_{\text{bis, Ring}} = 2B = O(1)\]
-<strong>可扩展性诊断</strong>：节点数翻倍时，对分带宽纹丝不动，每节点分摊到的跨半区带宽按 $4B/N$ 衰减。这也是 Intel 桌面 CPU 在 8–10 核以内使用 Ring Bus（如 Sandy Bridge 四环架构），而 Xeon 服务器扩展到 28–64 核后必须转向 2D Mesh 的根本原因。</li>
+<li><strong>Shared Bus</strong>：结构最简、极小规模下成本最低、天然支持广播监听；但直径虽为 $1$，全网对分带宽却锁死在 $B_{\text{bis}} = B$，每节点均分带宽退化为 $2B/N$，受电气电容限制频率难以拉高。</li>
+<li><strong>Crossbar</strong>：全连接间接非阻塞网络，任意源节点到任意目的节点皆为直达路径，实现理想化的 <strong>$O(1)$ 延迟</strong>与<strong>满对分带宽</strong> $B_{\text{bis}} = \frac{N}{2}B$。但其硬件代价呈平方级爆炸——需要 <strong>$O(N^2)$ 个交叉开关点</strong>（例如 $N = 8$ 需 $64$ 个交叉点，$N = 64$ 则暴增至 $4096$ 个），不仅硅片面积与布线极度昂贵，大规模全端口并发匹配仲裁（Crossbar Scheduling）更是公认的硬件时序难题。</li>
 </ul>
-<h3 id="22-二维网格2d-meshn-k-times-k">2.2 二维网格（2D Mesh，$N = k \times k$）</h3>
+<figure class="book-figure"><img src="../../assets/images/15_interconnects_s19.png" alt="Slide 19：8 节点交叉开关（Crossbar）非阻塞间接网络结构图。左侧 0–7 与顶部 0–7 分别表示同一组终端节点的发送与接收端，中间形成 N²=64 个橙色交叉开关点。Crossbar 提供 O(1) 延迟与满带宽，但受限于 O(N²) 开关面积与大规模仲裁复杂度，难以直接扩展至众核全芯片互连。" loading="lazy" /><figcaption>Slide 19：8 节点交叉开关（Crossbar）非阻塞间接网络结构图。左侧 0–7 与顶部 0–7 分别表示同一组终端节点的发送与接收端，中间形成 N²=64 个橙色交叉开关点。Crossbar 提供 O(1) 延迟与满带宽，但受限于 O(N²) 开关面积与大规模仲裁复杂度，难以直接扩展至众核全芯片互连。</figcaption></figure>
+<p><strong>真机硅片案例</strong>（Slide 21）：Oracle（原 Sun）曾在 <strong>SPARC T2</strong>（8 核直连 8 个 L2 缓存 Bank）与 <strong>SPARC T5</strong>（16 核直连 8 个 L3 缓存 Bank）中成功落地片上 Crossbar（CCX）。但在 SPARC T2 的芯片显微版图上可以清晰看到：<strong>仅仅一个 8×8 的 CCX 交叉开关模块，就吃掉了几乎一整颗完整处理器核心的硅片面积！</strong> 因此在现代众核芯片中，Crossbar 通常不再用于全芯片全局互连，而是被限定在 $N \le 16$ 的局部簇内，或退居为大型 NoC 单个路由器内部 $5 \times 5$ 的微型交换核心。</p>
+<h3 id="23-低维度片上拓扑bidirectional-ring2d-mesh-与-2d-torus">2.3 低维度片上拓扑：Bidirectional Ring、2D Mesh 与 2D Torus</h3>
+<p>要在二维平面硅片上将核数扩展到几十乃至上百核，硬件成本必须严格控制在 $O(N)$，节点度 $d$ 必须锁定为极小的常数。三大主流片上拓扑的闭式指标推导如下：</p>
+<h4>1. 双向环（Bidirectional Ring，$N$ 节点，Slides 22–23）</h4>
 <ul>
-<li><strong>度（Degree）</strong>：内部节点 $d = 4$，边缘节点 $d = 3$，四角节点 $d = 2$，最大度 $d_{\max} = 4$。</li>
-<li><strong>直径（Diameter）</strong>：最远节点对为对角线两端的 $(0,0)$ 与 $(k-1, k-1)$，曼哈顿距离为：
-\[D_{\text{Mesh}} = (k - 1) + (k - 1) = 2(k - 1) = 2(\sqrt{N} - 1)\]</li>
-<li><strong>平均跳数（$H_{\text{avg}}$）</strong>：由于 $X$ 维度与 $Y$ 维度相互独立，先求 1D $k$-节点线性阵列上任意两点 $(i, j)$（含重复或独立均匀采样）的期望距离：
-\[E[|X_1 - X_2|] = \frac{1}{k^2} \sum_{i=0}^{k-1} \sum_{j=0}^{k-1} |i - j| = \frac{2}{k^2} \sum_{m=1}^{k-1} m(k - m) = \frac{2}{k^2} \cdot \frac{k(k^2 - 1)}{6} = \frac{k^2 - 1}{3k} \approx \frac{k}{3}\]
-根据期望线性性，二维网格的平均跳数为两维之和：
+<li><strong>节点度</strong>：每节点仅连左右两邻，常数 $d = 2$，路由器极简，总成本 $O(N)$。</li>
+<li><strong>直径与平均跳数</strong>：沿顺/逆时针择短而行，最远点位于正对侧，故：
+\[D_{\text{Ring}} = \left\lfloor \frac{N}{2} \right\rfloor, \qquad H_{\text{avg, Ring}} = \frac{N}{4} \quad \left(\text{排除自身节点时对偶数 } N \text{ 精确值为 } \frac{N^2}{4(N-1)}\right)\]</li>
+<li><strong>对分带宽</strong>：任意等分切割必然恰好切断环上的 <strong>2 条链路</strong>（$C_{\text{bis}} = 2$），故：
+\[B_{\text{bis, Ring}} = 2B = O(1)\]</li>
+<li><strong>真机精解 · Intel Sandy Bridge 四环互连</strong>（Slide 23）：除 IBM CELL（9 核）外，Intel 自 Sandy Bridge 起在桌面 Core i7 系列中将环形互连发挥到了极致。它在一个 6 节点环上（4 个 2 MB 的 L3 缓存切片 + System Agent + 核显 Graphics）并行铺设了 <strong>4 条独立物理环</strong>——<strong>Request</strong>（请求环）、<strong>Snoop</strong>（监听环）、<strong>Ack</strong>（确认环）与 <strong>Data</strong>（32 Bytes 宽数据环），且每个 L3 切片均与环总线双路相连。在 $3.4\text{ GHz}$ 主频下，当 4 颗核心同时命中各自本地 L3 切片时，每核每周期可吞吐 $32\text{ B}$，聚合理论峰值带宽精确达到：
+\[B_{\text{peak}} = 4 \text{ cores} \times 32\text{ B/cycle} \times 3.4\text{ GHz} = 435.2\text{ GB/s} \approx 435\text{ GB/s}\]
+同时，物理拆分四条功能环不仅成倍提升了并发吞吐，更从硬件根部彻底隔离了请求与响应消息，杜绝了后文将重点证明的协议级死锁。</li>
+</ul>
+<h4>2. 二维网格（2D Mesh，$N = k \times k$，Slide 24）</h4>
+<ul>
+<li><strong>结构特性</strong>：天然契合二维硅片平面布局，所有相邻链路物理等长，时序极易收敛；具备丰富的<strong>路径多样性</strong>（Path Diversity），且完美映射物理仿真与图像处理等网格局部性应用（如 Tilera 处理器与现代 Intel Xeon Mesh）。</li>
+<li><strong>节点度与直径</strong>：内部节点 $d = 4$，边缘节点 $d = 3$，四角 $d = 2$（最大度 $d_{\max} = 4$）。最远两点为对角线端点 $(0,0)$ 与 $(k-1,k-1)$：
+\[D_{\text{Mesh}} = 2(k - 1) = 2(\sqrt{N} - 1)\]</li>
+<li><strong>平均跳数推导</strong>：$X$ 维与 $Y$ 维坐标独立均匀分布。在 1D 长度为 $k$ 的链上，任取两点 $(i, j)$ 的期望距离为：
+\[\mathbb{E}[|X_1 - X_2|] = \frac{1}{k^2} \sum_{i=0}^{k-1} \sum_{j=0}^{k-1} |i - j| = \frac{2}{k^2} \sum_{m=1}^{k-1} m(k - m) = \frac{2}{k^2} \cdot \frac{k(k^2 - 1)}{6} = \frac{k^2 - 1}{3k} \approx \frac{k}{3}\]
+由期望线性性，二维网格总平均跳数为两维之和：
 \[H_{\text{avg, Mesh}} = 2 \cdot \frac{k^2 - 1}{3k} \approx \frac{2}{3}k = \frac{2}{3}\sqrt{N}\]</li>
-<li><strong>对分带宽（$B_{\text{bis}}$）</strong>：沿中垂线将 $k \times k$ 网格切为左右两个 $k \times (k/2)$ 子网格，恰好切断 $k$ 条水平链路（$C_{\text{bis}} = k$）：
-\[B_{\text{bis, Mesh}} = k B = \sqrt{N} B\]
-尽管优于环网，但每节点均分对分带宽为 $\frac{\sqrt{N} B}{N/2} = \frac{2B}{\sqrt{N}}$，仍随规模缓慢下降。</li>
+<li><strong>对分带宽</strong>：沿中垂线将网格切为左右两个 $k \times (k/2)$ 子网，恰好切断 $k$ 条水平链路：
+\[B_{\text{bis, Mesh}} = kB = \sqrt{N}B\]</li>
 </ul>
-<h3 id="23-二维环面2d-torusn-k-times-kk-为偶数">2.3 二维环面（2D Torus，$N = k \times k$，$k$ 为偶数）</h3>
-<p>在 2D Mesh 基础上为每行与每列补齐首尾回绕链路（Wrap-around Links），本质上是两个 $k$-节点双向环的笛卡尔积 $C_k \times C_k$：</p>
+<h4>3. 二维环面（2D Torus，$N = k \times k$，偶数 $k$，Slide 25）</h4>
 <ul>
-<li><strong>度（Degree）</strong>：全网所有节点对称，统一为 $d = 4$。</li>
-<li><strong>直径（Diameter）</strong>：$X$ 维与 $Y$ 维的最大跳数各从 $k-1$ 减半为 $\lfloor k/2 \rfloor = k/2$：
-\[D_{\text{Torus}} = 2 \left\lfloor \frac{k}{2} \right\rfloor = k = \sqrt{N}\]</li>
-<li><strong>平均跳数（$H_{\text{avg}}$）</strong>：两维独立，各维平均跳数为 $k/4$，故：
-\[H_{\text{avg, Torus}} = 2 \cdot \frac{k}{4} = \frac{k}{2} = \frac{1}{2}\sqrt{N}\]</li>
-<li><strong>对分带宽（$B_{\text{bis}}$）</strong>：沿中垂线切割时，除切断中间的 $k$ 条正向链路外，还必须切断跨越中线的 $k$ 条回绕链路，共切断 $C_{\text{bis}} = 2k$ 条链路：
-\[B_{\text{bis, Torus}} = 2k B = 2\sqrt{N} B\]
-<strong>物理布线技巧（Folded Torus 折叠环面）</strong>：直接把第 $k-1$ 列拉一根跨越整颗芯片的长导线连回第 $0$ 列会导致时钟周期被单根最长导线拖慢。工程上采用“交错折叠排列”（如 $0, 2, 4, 6, 7, 5, 3, 1$），使所有物理链路长度统一等于 2 倍相邻节点间距，彻底消除长短线失配！</li>
+<li><strong>动机</strong>：2D Mesh 存在严重的位置不对称性——位于网格中心的节点跳数短却饱受过境拥塞之苦，边缘与四角节点则远离全局通信中心。在每行与每列补齐首尾<strong>回绕链路</strong>（Wrap-around Links）即得到完全对称的 2D Torus（等价于两个 $k$-节点双向环的笛卡尔积 $C_k \times C_k$）。</li>
+<li><strong>闭式指标</strong>：全网统一 $d = 4$；每个维度的最大跳数与平均跳数较 Mesh 缩减一半，切割中垂线时同时切断中间 $k$ 条正向链路与 $k$ 条回绕链路（$C_{\text{bis}} = 2k$）：
+\[D_{\text{Torus}} = 2\left\lfloor \frac{k}{2} \right\rfloor = k = \sqrt{N}, \qquad H_{\text{avg, Torus}} = 2 \cdot \frac{k}{4} = \frac{1}{2}\sqrt{N}, \qquad B_{\text{bis, Torus}} = 2kB = 2\sqrt{N}B\]</li>
+<li><strong>硅片布线难题与折叠环面（Folded Torus）</strong>：若按朴素顺序排列节点 $0, 1, \dots, k-1$，则回绕链路 $k-1 \leftrightarrow 0$ 将横跨整颗芯片，单根超长导线的 RC 延迟会把全网时钟频率拉垮。芯片物理设计上的经典解法是<strong>交错折叠排列</strong>（例如 8 节点排布为 <code>0 - 2 - 4 - 6 - 7 - 5 - 3 - 1</code> 再首尾相连），使每一条逻辑相邻链路的物理长度严格统一为 <strong>2 倍标准节点间距</strong>，彻底消除长短线时序失配！</li>
 </ul>
-<h3 id="24-超立方体n-d-hypercuben-2n">2.4 超立方体（$n$-D Hypercube，$N = 2^n$）</h3>
-<p>节点编号为 $n = \log_2 N$ 位二进制串，两节点相连当且仅当海明距离为 1：</p>
+<h3 id="24-对数直径与满对分带宽拓扑hypercube多级对数网络与-fat-tree-clos">2.4 对数直径与满对分带宽拓扑：Hypercube、多级对数网络与 Fat-Tree / Clos</h3>
+<p>当系统需要突破 $O(\sqrt{N})$ 延迟瓶颈并追求<strong>满对分带宽</strong>（每节点跨半区带宽保持常数 $B$，不随 $N$ 衰减）时，拓扑必须引入对数级维度或层级结构：</p>
+<ol>
+<li>
+<p><strong>超立方体</strong>（$n$-D Hypercube，$N = 2^n$，Slide 27）：
+节点以 $n = \log_2 N$ 位二进制编码，两节点有连边当且仅当海明距离为 $1$（如 1980 年代 Caltech 64 核 Cosmic Cube 的 6D 超立方体，以及 SGI Origin 服务器）。</p>
 <ul>
-<li><strong>度（Degree）</strong>：每个节点在 $n$ 个维度上各有 1 条邻接边：
-\[d_{\text{Hypercube}} = n = \log_2 N\]</li>
-<li><strong>总链路数</strong>：每个节点度为 $\log_2 N$，每条边被两端的节点各计一次，故总链路数为 $\frac{1}{2} N \log_2 N$。</li>
-<li><strong>直径（Diameter）</strong>：任意两个 $n$-bit 地址最多有 $n$ 位不同，每跳纠正 1 个比特位：
-\[D_{\text{Hypercube}} = \log_2 N\]</li>
-<li><strong>平均跳数（$H_{\text{avg}}$）</strong>：随机均匀采样目标地址，每位独立的翻转概率为 $1/2$，故期望海明距离为：
-\[H_{\text{avg, Hypercube}} = \frac{1}{2}\log_2 N \quad (\text{排除自身节点时为 } \frac{N}{2(N-1)}\log_2 N)\]</li>
-<li><strong>对分带宽（$B_{\text{bis}}$）</strong>：按最高位比特（MSB 为 <code>0</code> vs <code>1</code>）将节点一分为二，左侧每个节点都有唯一一条跨越 MSB 维度的链路直连右侧对应节点，因此割边数 $C_{\text{bis}} = N/2$：
-\[B_{\text{bis, Hypercube}} = \frac{N}{2} B\]
-这意味着超立方体具备<strong>满对分带宽（Full Bisection Bandwidth）</strong>——跨半区每节点始终保有恒定的 $B$ 带宽！其代价是路由器基数 $d = \log_2 N$ 随规模增长，且高维图嵌入二维硅片会产生大量长交叉线。</li>
+<li><strong>度与链路数</strong>：每节点在 $n$ 个维度各连 1 条边，故 $d = \log_2 N$，总链路数为 $\frac{1}{2} N \log_2 N$（硬件成本 $O(N \log N)$）。</li>
+<li><strong>直径与平均跳数</strong>：每跳翻转 1 个比特位，最坏翻转全部 $n$ 位，随机目标每位翻转概率为 $1/2$：
+\[D_{\text{Hypercube}} = \log_2 N, \qquad H_{\text{avg, Hypercube}} = \frac{1}{2}\log_2 N \quad \left(\text{不含自身为 } \frac{N}{2(N-1)}\log_2 N\right)\]</li>
+<li><strong>对分带宽</strong>：按最高位比特（MSB 为 <code>0</code> vs. <code>1</code>）将节点一分为二，左侧每个节点都有唯一跨维边直连右侧对应节点，共 $N/2$ 条割边：
+\[B_{\text{bis, Hypercube}} = \frac{N}{2}B\]</li>
+<li><strong>工程局限</strong>：路由器端口基数 $d = \log_2 N$ 必须随规模动态扩张，且高维图压平到二维硅片会产生大量交叉长导线，难以用于超大规模单芯片。</li>
 </ul>
-<h3 id="25-胖树与-clos-网络fat-tree-folded-clos">2.5 胖树与 Clos 网络（Fat-Tree / Folded Clos）</h3>
-<p>为了同时获得<strong>固定路由器基数</strong>、<strong>$O(\log N)$ 低延迟</strong>与<strong>满对分带宽</strong>，现代超算与 AI 万卡集群（如 NVIDIA InfiniBand / Spectrum-X）普遍采用多级<strong>胖树（Fat-Tree）</strong>——物理实现上即为<strong>折叠 Clos 网络（Folded Clos）</strong>。</p>
-<p>考虑由基数为 $k$（即 $k$ 端口，其中 $k/2$ 个下行口、$k/2$ 个上行口）的相同交换机搭建的 $h$ 级无收敛（1:1 非阻塞）$k$-ary Fat-Tree（典型如 3 级 Leaf-Spine-Core 拓扑）：</p>
+</li>
+<li>
+<p><strong>树、H-Tree 与胖树 / Clos 网络</strong>（Trees, Fat-Tree &amp; Folded Clos，Slides 26 &amp; 28）：</p>
 <ul>
-<li><strong>支持终端规模</strong>：对于 3 级 $k$-ary Fat-Tree（$k$ 个 Pod），总终端数 $N = \frac{k^3}{4}$；一般地，对 $h$ 级结构有 $h = \Theta(\log_{k/2} N)$（若按二叉树视角每层链路翻倍，则树高 $h = \log_2 N$）；</li>
-<li><strong>交换机度</strong>：每台交换机端口数固定为常数 $k$（无需像 Crossbar 那样随 $N$ 膨胀）；</li>
-<li><strong>直径（Diameter）</strong>：最远两终端须从叶交换机上行至顶层根交换机，再下行至目标叶交换机，经过交换机间链路跳数（不含端到叶）或总链路跳数为：
-\[D_{\text{Fat-Tree}} = 2h \quad (\text{二叉 Fat-Tree 中为 } 2\log_2 N)\]</li>
-<li><strong>对分带宽（$B_{\text{bis}}$）</strong>：由于每一层的上行聚合带宽严格等于下行聚合带宽（即无超售比 Oversubscription = 1:1），将终端平分两半时，跨割面的上行链路总带宽等于半数节点的全部注入带宽：
-\[B_{\text{bis, Fat-Tree}} = \frac{N}{2} B\]</li>
-<li><strong>非阻塞 Clos 判定条件</strong>：对经典三级单向 Clos 网络 $C(n, m, r)$（输入/输出级各有 $r$ 台 $n \times m$ 开关，中间级有 $m$ 台 $r \times r$ 开关），Charles Clos 证明：当 $m \ge n$ 时网络<strong>可重构非阻塞（Rearrangeably Non-blocking）</strong>；当 $m \ge 2n - 1$ 时网络<strong>严格非阻塞（Strictly Non-blocking）</strong>。相比之下，Slide 14 中的 Omega 网络每一级仅提供唯一一条源到目的路径，没有中间级冗余通路，因此属于阻塞网络。</li>
+<li><strong>普通树与 H-Tree</strong>：树形结构天然具备平面性与 $O(\log N)$ 跳数，其中 <strong>H-Tree</strong>（Slide 26）通过分形对称排布保证根节点到所有叶节点的物理导线等长（常用于芯片时钟树与低争用广播）。但普通树最大软肋在于<strong>根节点带宽瓶颈</strong>——半数节点的跨树流量全部挤在顶部单条链路，对分带宽退化为 $O(1)$。</li>
+<li><strong>胖树</strong>（Fat-Tree）与<strong>折叠 Clos</strong>（Folded Clos）：沿着向树根爬升的每一层逐级加宽链路总带宽（物理实现上用大量固定端口数 $k$ 的商用交换机级联，每台交换机 $k/2$ 个下行口、$k/2$ 个上行口，使上下行聚合带宽严格满足 1:1 无收敛）。对于经典 3 级 $k$-ary Fat-Tree，总支持终端数 $N = k^3 / 4$；一般地，$h$ 级树高满足 $h = \Theta(\log_{k/2} N)$，直径 $D = 2h = O(\log N)$，且无论如何等分终端，对分带宽始终达到满额：
+\[B_{\text{bis, Fat-Tree}} = \frac{N}{2}B\]</li>
+<li><strong>多级对数网络与 Clos 非阻塞定理</strong>（Slide 28）：Omega 与 Butterfly 等多级网络以 $O(N \log N)$ 硬件成本达成 $O(\log N)$ 延迟，但因为任意源-目的对之间仅存在<strong>唯一一条路径</strong>，没有冗余旁路，因此属于阻塞网络（正如 Slide 14 所证）。而对于三级单向 Clos 网络 $C(n, m, r)$（输入/输出级各 $r$ 台 $n \times m$ 开关，中间级 $m$ 台 $r \times r$ 开关），Charles Clos 证明：只要中间级冗余通路满足 $m \ge n$ 即为<strong>可重构非阻塞</strong>（Rearrangeably Non-blocking），满足 $m \ge 2n - 1$ 则为<strong>严格非阻塞</strong>（Strictly Non-blocking）。</li>
 </ul>
-<figure class="book-figure"><img src="../../assets/images/15_interconnects_s14.png" alt="15_interconnects.pdf Slide 14：8 节点三级 Omega 间接网络阻塞机制——1→6（红）与 3→7（蓝）两条流在第二级与第三级底部开关间共享唯一物理链路，导致内部链路冲突（Conflict）" loading="lazy" /><figcaption>15_interconnects.pdf Slide 14：8 节点三级 Omega 间接网络阻塞机制——1→6（红）与 3→7（蓝）两条流在第二级与第三级底部开关间共享唯一物理链路，导致内部链路冲突（Conflict）</figcaption></figure>
-<p>而作为非阻塞基准的 Crossbar 虽然达到了 $O(1)$ 延迟，却因 $O(N^2)$ 交叉点数与大规模仲裁开销，在芯片上通常只适用于 $N \le 16$（或作为大规模 NoC 单个路由器内部 $5 \times 5$ 的局部交换核心）：</p>
-<figure class="book-figure"><img src="../../assets/images/15_interconnects_s19.png" alt="15_interconnects.pdf Slide 19：8 节点 Crossbar 非阻塞网络（N²=64 交叉点），O(1) 延迟但面积与仲裁复杂度按 O(N²) 增长，难以直接扩展至众核规模" loading="lazy" /><figcaption>15_interconnects.pdf Slide 19：8 节点 Crossbar 非阻塞网络（N²=64 交叉点），O(1) 延迟但面积与仲裁复杂度按 O(N²) 增长，难以直接扩展至众核规模</figcaption></figure>
-<p>结合 Slide 29 的对比图与上述闭式推导，下表汇总了全部 7 类核心拓扑的工程决策指标：</p>
-<figure class="book-figure"><img src="../../assets/images/15_interconnects_s29.png" alt="15_interconnects.pdf Slide 29：Crossbar、多级对数网络（Omega）与 2D Mesh 在直连/间接、阻塞性、硬件成本与延迟复杂度上的经典对比" loading="lazy" /><figcaption>15_interconnects.pdf Slide 29：Crossbar、多级对数网络（Omega）与 2D Mesh 在直连/间接、阻塞性、硬件成本与延迟复杂度上的经典对比</figcaption></figure>
+</li>
+</ol>
+<h3 id="25-七类核心拓扑横向决策矩阵">2.5 七类核心拓扑横向决策矩阵</h3>
+<p>对照 Slide 29 对 Crossbar、多级对数网络与 Mesh 的经典总结图，下表汇集了全部七类拓扑的完整定量公式与工业界落点：</p>
+<figure class="book-figure"><img src="../../assets/images/15_interconnects_s29.png" alt="Slide 29：Crossbar、多级对数网络（Multi-stage log.）与 2D Mesh 的体系结构横向对比。Crossbar 属于间接非阻塞网络，延迟 O(1) 但成本 O(N²)；多级对数网络属于间接网络，成本 O(N lg N)、延迟 O(lg N)，课堂所析 Omega 属阻塞型而 Clos 等变体可实现非阻塞；2D Mesh 属于直接阻塞网络，成本线性 O(N) 且平均延迟 O(sqrt(N))。" loading="lazy" /><figcaption>Slide 29：Crossbar、多级对数网络（Multi-stage log.）与 2D Mesh 的体系结构横向对比。Crossbar 属于间接非阻塞网络，延迟 O(1) 但成本 O(N²)；多级对数网络属于间接网络，成本 O(N lg N)、延迟 O(lg N)，课堂所析 Omega 属阻塞型而 Clos 等变体可实现非阻塞；2D Mesh 属于直接阻塞网络，成本线性 O(N) 且平均延迟 O(sqrt(N))。</figcaption></figure>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">拓扑（$N$ 节点）</th>
-<th style="text-align:left">节点度 $d$</th>
-<th style="text-align:left">直径 $D$</th>
-<th style="text-align:left">平均跳数 $H_{\text{avg}}$</th>
-<th style="text-align:left">对分带宽 $B_{\text{bis}}$</th>
-<th style="text-align:left">每节点均分对分带宽</th>
+<th style="text-align:left">拓扑类型（$N$ 节点）</th>
+<th style="text-align:center">直接 / 间接</th>
+<th style="text-align:center">阻塞性</th>
+<th style="text-align:center">节点度 $d$</th>
+<th style="text-align:center">直径 $D$</th>
+<th style="text-align:center">平均跳数 $H_{\text{avg}}$</th>
+<th style="text-align:center">对分带宽 $B_{\text{bis}}$</th>
+<th style="text-align:center">每节点均分对分带宽</th>
 <th style="text-align:left">典型工程落地场景</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>Shared Bus</strong></td>
-<td style="text-align:left">$1$（共享）</td>
-<td style="text-align:left">$1$</td>
-<td style="text-align:left">$1$</td>
-<td style="text-align:left">$B$</td>
-<td style="text-align:left">$2B / N$</td>
+<td style="text-align:center">直接（共享）</td>
+<td style="text-align:center">阻塞</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$B$</td>
+<td style="text-align:center">$2B/N$</td>
 <td style="text-align:left">早期 2–4 核 SMP、低速外设总线</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Crossbar</strong></td>
-<td style="text-align:left">$N$（集中）</td>
-<td style="text-align:left">$1$</td>
-<td style="text-align:left">$1$</td>
-<td style="text-align:left">$\frac{N}{2} B$</td>
-<td style="text-align:left">$B$</td>
-<td style="text-align:left">Sun SPARC T2/T5、路由器内部核心</td>
+<td style="text-align:center">间接</td>
+<td style="text-align:center">非阻塞</td>
+<td style="text-align:center">$N$（集中）</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$1$</td>
+<td style="text-align:center">$\frac{N}{2}B$</td>
+<td style="text-align:center">$B$</td>
+<td style="text-align:left">Sun SPARC T2/T5、路由器内部交换核心</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Bidirectional Ring</strong></td>
-<td style="text-align:left">$2$</td>
-<td style="text-align:left">$\lfloor N/2 \rfloor$</td>
-<td style="text-align:left">$N/4$</td>
-<td style="text-align:left">$2B$</td>
-<td style="text-align:left">$4B / N$</td>
-<td style="text-align:left">Intel Sandy Bridge–Core i7、IBM Cell</td>
+<td style="text-align:center">直接</td>
+<td style="text-align:center">阻塞</td>
+<td style="text-align:center">$2$</td>
+<td style="text-align:center">$\lfloor N/2 \rfloor$</td>
+<td style="text-align:center">$N/4$</td>
+<td style="text-align:center">$2B$</td>
+<td style="text-align:center">$4B/N$</td>
+<td style="text-align:left">Intel Sandy Bridge–Core i7 四环、IBM Cell</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>2D Mesh ($k \times k$)</strong></td>
-<td style="text-align:left">$\le 4$</td>
-<td style="text-align:left">$2(k-1)$</td>
-<td style="text-align:left">$\frac{2}{3}k$</td>
-<td style="text-align:left">$k B = \sqrt{N}B$</td>
-<td style="text-align:left">$2B / \sqrt{N}$</td>
-<td style="text-align:left">Intel Xeon Mesh、Tilera Tile64、GPU 片上 NoC</td>
+<td style="text-align:left"><strong>2D Mesh</strong>（$k \times k$）</td>
+<td style="text-align:center">直接</td>
+<td style="text-align:center">阻塞</td>
+<td style="text-align:center">$\le 4$</td>
+<td style="text-align:center">$2(k-1)$</td>
+<td style="text-align:center">$\frac{2}{3}\sqrt{N}$</td>
+<td style="text-align:center">$\sqrt{N}B$</td>
+<td style="text-align:center">$2B/\sqrt{N}$</td>
+<td style="text-align:left">Intel Xeon Mesh、Tilera、众核 GPU NoC</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>2D Torus ($k \times k$)</strong></td>
-<td style="text-align:left">$4$</td>
-<td style="text-align:left">$k$</td>
-<td style="text-align:left">$\frac{1}{2}k$</td>
-<td style="text-align:left">$2k B = 2\sqrt{N}B$</td>
-<td style="text-align:left">$4B / \sqrt{N}$</td>
-<td style="text-align:left">Google TPU 2D/3D Torus ICI、Cray 超级计算机</td>
+<td style="text-align:left"><strong>2D Torus</strong>（$k \times k$）</td>
+<td style="text-align:center">直接</td>
+<td style="text-align:center">阻塞</td>
+<td style="text-align:center">$4$</td>
+<td style="text-align:center">$\sqrt{N}$</td>
+<td style="text-align:center">$\frac{1}{2}\sqrt{N}$</td>
+<td style="text-align:center">$2\sqrt{N}B$</td>
+<td style="text-align:center">$4B/\sqrt{N}$</td>
+<td style="text-align:left">Google TPU 2D/3D Torus ICI、Cray 超算</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Hypercube ($2^n$)</strong></td>
-<td style="text-align:left">$\log_2 N$</td>
-<td style="text-align:left">$\log_2 N$</td>
-<td style="text-align:left">$\frac{1}{2}\log_2 N$</td>
-<td style="text-align:left">$\frac{N}{2}B$</td>
-<td style="text-align:left">$B$</td>
-<td style="text-align:left">SGI Origin、Caltech Cosmic Cube</td>
+<td style="text-align:left"><strong>Hypercube</strong>（$2^n$）</td>
+<td style="text-align:center">直接</td>
+<td style="text-align:center">阻塞</td>
+<td style="text-align:center">$\log_2 N$</td>
+<td style="text-align:center">$\log_2 N$</td>
+<td style="text-align:center">$\frac{1}{2}\log_2 N$</td>
+<td style="text-align:center">$\frac{N}{2}B$</td>
+<td style="text-align:center">$B$</td>
+<td style="text-align:left">Caltech Cosmic Cube、SGI Origin</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Fat-Tree / Clos</strong></td>
-<td style="text-align:left">固定 $k$</td>
-<td style="text-align:left">$2h = O(\log N)$</td>
-<td style="text-align:left">$O(\log N)$</td>
-<td style="text-align:left">$\frac{N}{2}B$</td>
-<td style="text-align:left">$B$</td>
-<td style="text-align:left">万卡 AI 训练集群（InfiniBand / RoCEv2）</td>
+<td style="text-align:center">间接</td>
+<td style="text-align:center">非阻塞（无收敛）</td>
+<td style="text-align:center">固定 $k$</td>
+<td style="text-align:center">$2h = O(\log N)$</td>
+<td style="text-align:center">$O(\log N)$</td>
+<td style="text-align:center">$\frac{N}{2}B$</td>
+<td style="text-align:center">$B$</td>
+<td style="text-align:left">万卡 AI 集群（InfiniBand / RoCEv2）</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="3-交换流控机制与零负载延迟zero-load-latency推导">3. 交换流控机制与零负载延迟（Zero-Load Latency）推导</h2>
-<p>当一个长度为 $L$ 比特的数据包，沿着物理通道宽度（Phit 宽度）为 $W$ 比特的路径穿越 $H$ 跳到达目的地时，其端到端<strong>零负载延迟 $T_0$</strong>（假设网络无竞争）如何计算？</p>
-<p>定义三个基本微架构参数：</p>
-<ul>
-<li>$H$：路由跳数（经过的链路/路由器级数）；</li>
-<li>$t_r$：单跳路由转发延迟（包含路由器流水线处理与单跳物理导线传播，单位周期）；</li>
-<li>$F = \lceil L / W \rceil$：数据包切分成的 Flit（或 Phit）数量；</li>
-<li>$t_w$：单个 Flit 在物理链路上的序列化发射周期（若 $1\text{ Flit} = 1\text{ Phit}$ 且链路每周期传 1 Phit，则 $t_w = 1$ 周期；更一般地，链路带宽 $b = W / t_w$，整包序列化时间 $T_{\text{ser}} = \lceil L/W \rceil t_w$）。</li>
-</ul>
-<h3 id="31-存储转发-vs-虚切通-vs-虫洞流控的延迟公式">3.1 存储转发 vs. 虚切通 vs. 虫洞流控的延迟公式</h3>
+<h2 id="三缓冲交换流控与零负载延迟推导">三、缓冲、交换流控与零负载延迟推导</h2>
+<p>定好了物理拓扑，接下来必须回答核心问题：<strong>一条消息究竟如何切分、如何逐跳穿越路由器、以及两路流量争抢同一出口链路时硬件该如何处置？</strong></p>
+<h3 id="31-电路交换-vs-分组交换以及通信的四级粒度">3.1 电路交换 vs. 分组交换，以及通信的四级粒度</h3>
+<p>按照资源分配的时间粒度，互连网络分为两大范式（Slides 31–32）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">电路交换（Circuit Switching）</th>
+<th style="text-align:left">分组交换（Packet Switching）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>资源分配机制</strong></td>
+<td style="text-align:left">先发探测包（Probe）沿全路径预留全部链路，传输完再拆除</td>
+<td style="text-align:left">每个数据包独立路由，逐跳动态竞争空闲链路</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>核心优势</strong></td>
+<td style="text-align:left">传输期零争用、无需路由器数据缓冲、无逐包头开销、支持任意长度长流</td>
+<td style="text-align:left">无建链/拆链等待开销；不同流可细粒度统计复用空闲链路，利用率极高</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>核心代价</strong></td>
+<td style="text-align:left">建链/拆链延迟高；即便预留链路处于静默空窗也无法借给其他流，利用率低</td>
+<td style="text-align:left">需动态仲裁交换逻辑与路由包头开销，且必须正面处理链路竞争</td>
+</tr>
+</tbody>
+</table></div>
+<p>现代片上 NoC 承载着大量短小、突发的缓存一致性事务（8 B 请求包与 64–72 B 缓存行数据包），因此几乎清一色采用<strong>分组交换</strong>。为了在微架构层面精准区分传输、流控与物理线宽，互连网络定义了四层嵌套粒度（Slides 33–35，Dally &amp; Towles 规范）：</p>
 <ol>
-<li>
-<p><strong>存储转发（Store-and-Forward）</strong>：
-每一跳都必须等全部 $F = \lceil L / W \rceil$ 个 Flit 完整进入路由器缓冲后才能发往下一跳，各跳延迟串行叠加：
-\[T_{\text{SF}} = H \cdot \left(t_r + \left\lceil \frac{L}{W} \right\rceil t_w\right)\]
-当单跳仅以链路序列化传输计（如 Slide 38 示例：$H = 3$ 跳、整包传输需 $4$ 单位时间、路由器额外处理记入传输步中），则 $T_{\text{SF}} = 3 \times 4 = 12$ 周期。</p>
-</li>
-<li>
-<p><strong>虚切通（Virtual Cut-Through）与虫洞流控（Wormhole）</strong>：
-二者在<strong>零负载（无拥塞）</strong>下的流水线延迟完全一致：Head Flit 率先穿越全部 $H$ 跳（耗时 $H t_r$），紧随其后的其余 Flit 以流水线背靠背跟进，每周期抵达一个 Flit：
-\[T_0 = H \cdot t_r + \left\lceil \frac{L}{W} \right\rceil t_w \quad \left(\text{若 } H t_r \text{ 已包含头微片本身的 } 1 \text{ 周期链路发射，则为 } H t_r + \left(\left\lceil \frac{L}{W} \right\rceil - 1\right) t_w\right)\]</p>
-</li>
-</ol>
-<div class="callout"><p><strong>公式边界对齐（消除教材与课件的“差 1 周期”歧义）</strong></p>
+<li><strong>消息</strong>（Message）：终端客户端（核心、内存控制器）视角的逻辑语义单元，可拆分为一个或多个数据包。</li>
+<li><strong>数据包</strong>（Packet）：网络层路由与寻址的基本单元，由三部分组成（Slide 34）：
 <ul>
-<li>在 <strong>Dally &amp; Towles 标准模型</strong>中，定义 $t_r$ 为路由计算与交叉开关延迟（不含最终物理链路的 Flit 序列化），整个包进入链路的序列化延迟统一计为 $T_{\text{ser}} = \lceil L/W \rceil t_w$，故写作经典形式：
-\[T_0 = H t_r + \left\lceil \frac{L}{W} \right\rceil t_w\]</li>
-<li>在 <strong>Slide 38 示例</strong>中，Head Flit 穿越 $H=3$ 条链路耗时 $3$ 单位（已包含 Head Flit 自身的第 1 个序列化周期），剩余 $F - 1 = 3$ 个微片紧跟耗时 $3$ 单位，故总耗时 $3 + (4 - 1) = 6$ 周期。
-无论采用哪种对齐口径，本质结论完全一致：<strong>加法关系 $O(H + F)$ 彻底取代了存储转发的乘法关系 $O(H \cdot F)$</strong>。当消息较长（$F \gg H$）时，端到端延迟由序列化时间 $\lceil L/W \rceil t_w$ 主导，几乎与网络跳数 $H$ 无关！</li>
+<li><strong>包头</strong>（Header）：置于最前端，携带目的地址与路由控制信息，使路由器刚收到包头就能提前算路转发；</li>
+<li><strong>载荷</strong>（Payload / Body）：实际搬运的缓存行或控制数据；</li>
+<li><strong>包尾</strong>（Tail）：置于最末端，便于发送端一边发包一边实时（On-the-fly）计算校验和并追加在末尾，同时向沿途路由器发出“释放本通道”信号。</li>
 </ul>
+</li>
+<li><strong>微片</strong>（Flit, Flow Control Digit）：流控与缓冲区分配的最小粒度，一个数据包切分为 1 个 Head Flit、若干 Body Flits 与 1 个 Tail Flit。</li>
+<li><strong>物理传输片</strong>（Phit, Physical Transfer Digit）：单周期内跨越一条物理链路导线束的比特数（即物理链路位宽 $W$）。工程上最常见设计为 $1\text{ Flit} = 1\text{ Phit}$。</li>
+</ol>
+<p>当两个数据包在同一周期竞争同一条输出物理链路时（Slide 36），硬件有三种应对策略：① <strong>缓冲</strong>（Buffer one packet，本讲核心，保序无损）；② <strong>丢弃</strong>（Drop one packet，需端到端超时重传）；③ <strong>偏转重路由</strong>（Deflection / Hot-Potato Routing，将落败包强制改道送往其他空闲出口，催生了低功耗的“无缓冲片上网络 Bufferless NoC”研究方向）。</p>
+<h3 id="32-存储转发虚切通与虫洞流控的零负载延迟建模">3.2 存储转发、虚切通与虫洞流控的零负载延迟建模</h3>
+<p>考察一个总长度为 $L\text{ bits}$ 的数据包，沿物理链路宽度为 $W\text{ bits}$ 的无拥塞路径穿越 $H$ 跳到达目的地。定义微片数量 $F = \lceil L / W \rceil$、单跳路由转发延迟 $t_r$（单位：周期）与单个微片在物理链路上的序列化发射周期 $t_w$（若每周期传 1 Flit 则 $t_w = 1$）。三种经典缓冲流控机制的<strong>零负载延迟</strong>（Zero-Load Latency）严格对比如下（Slides 37–41）：</p>
+<div class="formula-card"><div class="box-label">核心量化公式 · 零负载端到端延迟对比</div>
+<ol>
+<li><strong>存储转发</strong>（Store-and-Forward, S&amp;F）——每一跳必须完整接收全部 $F$ 个微片后才能发往下一跳，跳数与包长呈<strong>乘法耦合</strong>：
+\[T_{\text{SF}} = H \cdot \left( t_r + \left\lceil \frac{L}{W} \right\rceil t_w \right)\]</li>
+<li><strong>虚切通</strong>（Virtual Cut-Through, VCT）与<strong>虫洞流控</strong>（Wormhole, WH）——Head Flit 一经解析即刻跨跳推进，后续微片流水线背靠背紧随，将乘法彻底转化为<strong>加法解耦</strong>：
+\[T_0 = H \cdot t_r + \left\lceil \frac{L}{W} \right\rceil t_w\]
+<em>注：若像 Slide 38 示例那样将头微片在物理链路上前进 1 跳的时间本身计入 $t_r = 1$（即 $H t_r$ 已包含头微片的第 1 个序列化周期），则剩余 $F - 1$ 个微片紧随抵达，写作 $T_0 = H t_r + (F - 1) t_w$。例如 Slide 38 中 $H = 3$ 跳、$F = 4$ 单位时间时，S&amp;F 耗时 $3 \times 4 = 12$ 周期，而 Cut-Through / Wormhole 仅需 $3 + (4 - 1) = 6$ 周期。</em></li>
+</ol>
 </div>
-<h3 id="32-虫洞流控时空流水线图解对比存储转发">3.2 虫洞流控时空流水线图解（对比存储转发）</h3>
-<p>下图首先保留了 Slide 41 的空间快照（4-Flit 包 <code>H, B0, B1, T</code> 横跨 4 个路由器的 Flit Buffer）：</p>
-<figure class="book-figure"><img src="../../assets/images/15_interconnects_s41.png" alt="15_interconnects.pdf Slide 41：虫洞流控 4-Flit 数据包（H、B0、B1、T）在 2×3 网格中的流水线传输快照，每个交换机仅配置单个 Flit Buffer 即可跨跳流水推进" loading="lazy" /><figcaption>15_interconnects.pdf Slide 41：虫洞流控 4-Flit 数据包（H、B0、B1、T）在 2×3 网格中的流水线传输快照，每个交换机仅配置单个 Flit Buffer 即可跨跳流水推进</figcaption></figure>
-<p>用时空流水线图（假设 $H = 3$ 跳：<code>S0 -&gt; S1 -&gt; S2 -&gt; S3</code>，每跳 1 周期，$F = 4$ 个微片 <code>H, B0, B1, T</code>）将 <strong>Wormhole</strong> 与 <strong>Store-and-Forward</strong> 逐周期对比如下：</p>
-<pre><code class="hljs language-text">=== Wormhole / Cut-Through 逐周期时空流水线 (总耗时 = 6 周期) ===
-Cycle | Link0 (S0-&gt;S1) | Link1 (S1-&gt;S2) | Link2 (S2-&gt;S3) | 抵达 S3 的 Flits
-------+----------------+----------------+----------------+------------------
+<p>当传输较长消息（$F \gg H$）时，虫洞流控的端到端延迟被序列化项 $\lceil L/W \rceil t_w$ 主导，<strong>几乎与网络跳数距离 $H$ 无关</strong>——这正是 Slide 41 留给读者的核心思考题答案！</p>
+<figure class="book-figure"><img src="../../assets/images/15_interconnects_s41.png" alt="Slide 41：虫洞流控（Wormhole Flow Control）在 2×3 网格中的空间流水线快照。一个由 4 个微片（Head Flit H、Body Flits B0 与 B1、Tail Flit T）组成的数据包如同一条尺蠖般横跨 4 个路由器同步推进，每个路由器仅需配置单个 Flit 容量的微小 Flit Buffer 即可维持全速流水传输。" loading="lazy" /><figcaption>Slide 41：虫洞流控（Wormhole Flow Control）在 2×3 网格中的空间流水线快照。一个由 4 个微片（Head Flit H、Body Flits B0 与 B1、Tail Flit T）组成的数据包如同一条尺蠖般横跨 4 个路由器同步推进，每个路由器仅需配置单个 Flit 容量的微小 Flit Buffer 即可维持全速流水传输。</figcaption></figure>
+<p>将 Slide 38 与 Slide 41 的动画过程按周期展开为时空流水线图（$H = 3$ 跳：<code>S0 -&gt; S1 -&gt; S2 -&gt; S3</code>，每跳 1 周期，$F = 4$ 个微片 <code>H, B0, B1, T</code>），流水线加速的物理机制一目了然：</p>
+<pre><code class="hljs language-text">=== 虚切通 (VCT) / 虫洞 (Wormhole) 逐周期时空流水线 (总耗时 = 6 周期) ===
+Cycle | Link0 (S0-&gt;S1) | Link1 (S1-&gt;S2) | Link2 (S2-&gt;S3) | 抵达 S3 的微片
+------+----------------+----------------+----------------+----------------------
   t=1 |       H        |       -        |       -        |
   t=2 |      B0        |       H        |       -        |
-  t=3 |      B1        |      B0        |       H        | H   &lt;-- 头微片仅 3 周期到达!
+  t=3 |      B1        |      B0        |       H        | H   &lt;-- 头微片 3 周期即达
   t=4 |       T        |      B1        |      B0        | H, B0
   t=5 |       -        |       T        |      B1        | H, B0, B1
-  t=6 |       -        |       -        |       T        | H, B0, B1, T (完成!)
+  t=6 |       -        |       -        |       T        | H, B0, B1, T (整包完成!)
 
-=== Store-and-Forward 逐周期时空流水线 (总耗时 = 12 周期) ===
-Cycle   | Link0 (S0-&gt;S1) | Link1 (S1-&gt;S2) | Link2 (S2-&gt;S3) | 说明
+=== 存储转发 (Store-and-Forward) 逐周期时空流水线 (总耗时 = 12 周期) ===
+Cycle   | Link0 (S0-&gt;S1) | Link1 (S1-&gt;S2) | Link2 (S2-&gt;S3) | 瓶颈说明
 --------+----------------+----------------+----------------+----------------------
- t=1..4 | H, B0, B1, T   |       -        |       -        | S1 必须等整包收齐
- t=5..8 |       -        | H, B0, B1, T   |       -        | S2 必须等整包收齐
+ t=1..4 | H, B0, B1, T   |       -        |       -        | S1 必须等整包收齐才转发
+ t=5..8 |       -        | H, B0, B1, T   |       -        | S2 必须等整包收齐才转发
  t=9..12|       -        |       -        | H, B0, B1, T   | t=12 才全部抵达 S3
 </code></pre>
-<p><strong>虚切通（VCT）与虫洞（Wormhole）的深层取舍</strong>：虽然两者空载延迟相同，但在芯片面积上，假设一个缓存行数据包为 64B + 8B 包头 = 72B，物理通道宽 16B，VCT 每个输入端口至少需 72B 缓冲（拥塞时整包吸纳进单个交换机，释放上游链路），而 Wormhole 仅需 1–2 个 Flit（16–32B）缓冲，节省数倍 SRAM/触发器面积与静态漏电功耗。代价则是拥塞时虫洞包横跨多跳，霸占沿途空闲物理链路并诱发<strong>队头阻塞（HoL Blocking）</strong>与<strong>更易触发的网络死锁</strong>——这正是下一节虚拟通道（VC）与死锁理论必须解决的核心矛盾。</p>
-<hr>
-<h2 id="4-路由算法通道依赖图cdg与死锁数学证明">4. 路由算法、通道依赖图（CDG）与死锁数学证明</h2>
-<p>在支持反压（不丢包）的虫洞交换网络中，缓冲空间（Flit Buffers）是排他且不可抢占的硬件资源。当一组数据包各自占据了部分通道缓冲，同时又都在等待组内下一个数据包释放其所占的通道缓冲时，整个子网将陷入永久停滞——即<strong>死锁（Deadlock）</strong>。</p>
-<h3 id="41-死锁判定定理通道依赖图channel-dependency-graph-cdg">4.1 死锁判定定理：通道依赖图（Channel Dependency Graph, CDG）</h3>
-<p>Dally &amp; Seitz（1987）给出了互连网络死锁分析的基石定理：</p>
+<p><strong>核心工程取舍：虚切通（VCT）vs. 虫洞（Wormhole）</strong>（Slides 39–41）：
+二者空载延迟完全相同，真正的分水岭出现在<strong>拥塞阻塞与硅片面积</strong>上：</p>
 <ul>
-<li>将网络中所有单向物理（或虚拟）通道记为顶点集合 $C$；</li>
-<li>若路由算法允许某个数据包在占据通道 $c_i$ 后紧接着申请通道 $c_j$，则在有向图 $D = (C, E)$ 中添加一条有向边 $(c_i, c_j) \in E$；</li>
-<li>该有向图 $D = (C, E)$ 称为<strong>通道依赖图（CDG）</strong>。</li>
+<li><strong>虚切通</strong>按<strong>整包粒度</strong>管理缓冲：当 Head Flit 在某路由器出口受阻时，后续 Body/Tail Flits 仍继续涌入该路由器并被完整吸纳（最坏退化为存储转发），从而迅速<strong>腾空上游所有物理链路</strong>。代价是每个路由器的每个输入端口都必须配备至少能装下最大整包的昂贵 SRAM 缓冲（例如 72 B 缓存行包在 16 B 链路上需至少 5 个 Flit 深度）。</li>
+<li><strong>虫洞流控</strong>按<strong>微片粒度</strong>管理缓冲：每个路由器输入口只需 1–2 个 Flit 的极小寄存器缓冲，大幅削减片上面积与静态漏电功耗。但一旦 Head Flit 受阻，由于单台路由器吞不下整包，整条数据包会像拉长的“僵死长虫”一样原地定格，横跨多个上游路由器并牢牢霸占沿途物理链路——这直接诱发了两大致命副作用：<strong>队头阻塞</strong>与<strong>更易触发的网络死锁</strong>。</li>
 </ul>
-<blockquote>
-<p><strong>Dally-Seitz 定理</strong>：对于确定性路由算法，网络无死锁的<strong>充分必要条件</strong>是其通道依赖图 $D = (C, E)$ 为<strong>有向无环图（DAG）</strong>（即存在通道集合上的严格偏序关系使得任意合法跳转均严格递增）。</p>
-</blockquote>
-<h3 id="42-证明-1xy-维序路由如何打破-2d-mesh-中的-4-转向死锁环">4.2 证明 1：XY 维序路由如何打破 2D Mesh 中的 4-转向死锁环？</h3>
-<p>在二维网格（2D Mesh）中，数据包在路由器内可以做出 $8$ 种 $90^\circ$ 转向：</p>
-<ul>
-<li><strong>4 种顺时针（CW）转向</strong>：$N \to E,\; E \to S,\; S \to W,\; W \to N$；</li>
-<li><strong>4 种逆时针（CCW）转向</strong>：$N \to W,\; W \to S,\; S \to E,\; E \to N$。</li>
-</ul>
-<p>如果路由算法不加限制，只需 4 个数据包即可在任意一个 $2 \times 2$ 子网格中构造出致命的顺时针（或逆时针）循环依赖环：</p>
-<pre><code class="hljs language-text">          P0 占据 c_E (等待 c_S)
-   (0,1) ======================&gt; (1,1)
-     ^                             ||
-     || P3 占据 c_N                || P1 占据 c_S
-     || (等待 c_E)                 || (等待 c_W)
-     ||                            v
-   (0,0) &lt;====================== (1,0)
-          P2 占据 c_W (等待 c_N)
-
-   通道依赖环：c_E -&gt; c_S -&gt; c_W -&gt; c_N -&gt; c_E （存在环路 =&gt; 死锁！）
-</code></pre>
-<p><strong>XY 维序路由（Dimension-Order Routing）的打破机制</strong>：
-XY 路由强制所有数据包<strong>先走完 $X$ 维度（东 $E$ 或西 $W$），再走 $Y$ 维度（北 $N$ 或南 $S$）</strong>。</p>
-<ul>
-<li><strong>允许的 4 种转向（仅 $X \to Y$）</strong>：$E \to N,\; E \to S,\; W \to N,\; W \to S$；</li>
-<li><strong>禁止的 4 种转向（全部 $Y \to X$）</strong>：$\cancel{N \to E},\; \cancel{N \to W},\; \cancel{S \to E},\; \cancel{S \to W}$。</li>
-</ul>
-<p><strong>严格无死锁证明（偏序构造法）</strong>：
-为 2D Mesh 中每条单向物理通道赋予如下字典序二元组编号 $\text{rank}(c)$：</p>
+<h3 id="33-队头阻塞虚拟通道与路由器-5-级微架构管线">3.3 队头阻塞、虚拟通道与路由器 5 级微架构管线</h3>
+<p><strong>队头阻塞</strong>（Head-of-Line Blocking, HoL，Slide 42）是纯虫洞网络吞吐崩盘的头号元凶：假设灰色数据包的头微片因目标出口拥塞而卡死，其车身与车尾被迫滞留在上游路由器的输入缓冲中，并死锁住整条上游输入链路的分配权；此时紧随其后的蓝色数据包哪怕前往一条<strong>完全空闲的另一条出口链路</strong>，也因为排在灰色包后面而被活活堵死，导致大量昂贵的空闲物理链路白白空转！</p>
+<p>William Dally（ISCA 1990，Slide 43）提出的<strong>虚拟通道流控</strong>（Virtual Channel Flow Control, VC）用极巧妙的硬件解耦化解了这一困局：<strong>将单个物理输入端口的缓冲区纵向切分为多个相互独立的 FIFO 缓冲队列（<code>VC0</code>, <code>VC1</code>, ...），所有 VC 在微片粒度上按周期动态时分复用同一条物理链路</strong>。当 <code>VC1</code> 中的灰色包受阻停摆时，<code>VC0</code> 中的蓝色包可以直接越过它，继续占用空闲的物理链路全速前进。</p>
+<p>除了消除队头阻塞、把虫洞网络饱和吞吐量推高近一倍之外，虚拟通道在现代互连架构中还承担另外两项不可替代的战略职能（Slide 44）：</p>
 <ol>
-<li>所有沿 $+X$（东行）方向的通道：$(0,\; x_{\text{src}})$，沿行进方向 $x$ 严格递增；</li>
-<li>所有沿 $-X$（西行）方向的通道：$(0,\; -x_{\text{src}})$，沿行进方向 $-x$ 严格递增（注：由于最短路由不掉头，包永远不会从 $+X$ 跳到 $-X$，二者互不相交）；</li>
-<li>所有沿 $+Y$（北行）方向的通道：$(1,\; y_{\text{src}})$，沿行进方向 $y$ 严格递增；</li>
-<li>所有沿 $-Y$（南行）方向的通道：$(1,\; -y_{\text{src}})$，沿行进方向 $-y$ 严格递增。</li>
+<li><strong>死锁规避</strong>（Deadlock Avoidance）：打破通道资源循环依赖——包括路由层逃生通道（Escape VC）、Torus 日界线断环以及协议层请求/响应隔离。</li>
+<li><strong>服务质量与优先级调度</strong>（QoS &amp; Prioritization）：为关键路径上的延迟敏感流量（如高优先级一致性回复、实时控制流）分配高优先级 VC，避免被低优先级批量预取或 DMA 流量淹没。</li>
 </ol>
-<p>考察任意合法的连续两跳 $c_i \to c_j$：</p>
-<ul>
-<li>同维直行（$X \to X$ 或 $Y \to Y$）：第一维分量相等，第二维坐标严格递增；</li>
-<li>跨维转向（只允许 $X \to Y$）：第一维分量由 $0$ 严格递增至 $1$！</li>
-</ul>
-<p>因为任何转向都严格单调增大 $\text{rank}(c)$，所以 CDG 中<strong>绝对不可能出现任何有向环</strong>。顺时针环在 $N \to E$ 与 $S \to W$ 两处同时被斩断，逆时针环在 $N \to W$ 与 $S \to E$ 两处同时被斩断，因此 <strong>2D Mesh 上的 XY 路由严格无死锁</strong>。</p>
-<blockquote>
-<p><strong>延伸：Glass &amp; Ni 转向模型（Turn Model）</strong>：其实 XY 路由“过度禁止”了转向——要同时打断顺时针与逆时针两个 4-环，最少只需禁止 <strong>2 种转向</strong>（1 个 CW + 1 个 CCW，且不构成相对两对）。例如 <strong>West-First（先西后任意）</strong> 仅禁止 $N \to W$ 和 $S \to W$（先走完向西的路，剩余的 $E, N, S$ 方向可自由自适应选路），在保留部分自适应绕障能力的同时依然维持无环 CDG！</p>
-</blockquote>
-<h3 id="43-证明-2为什么-2d-torus-在-xy-路由下仍会死锁日界线逃生-vc-证明">4.3 证明 2：为什么 2D Torus 在 XY 路由下仍会死锁？日界线逃生 VC 证明</h3>
-<p>许多工程师容易陷入一个误区：“既然 XY 路由禁止了 $Y \to X$ 转向，那在 2D Torus 上跑 XY 路由是不是也无死锁？”<strong>答案是否定的！</strong></p>
-<p>在 2D Torus 中，虽然 XY 路由禁止了跨维的二维死锁环，但<strong>每一个单独的 1D 维度内部本身就是一个闭合的物理环（Wrap-around Ring）</strong>！考察一行 $k$ 个节点构成的 $X$ 维度单向环：
-\[c_0 \to c_1 \to c_2 \to \dots \to c_{k-1} \to c_0\]
-即便所有数据包都只沿 $+X$ 方向直走、一次弯都不拐，只要 $k$ 个数据包分别占据 $c_0, c_1, \dots, c_{k-1}$ 且每个包都还需再向前走 1 跳，就会形成<strong>一维环路死锁</strong>！</p>
-<p><strong>硬件解法：2 条虚拟通道 + 日界线（Dateline Virtual Channel）</strong>
-为 Torus 中每条物理链路配置 <strong>2 条虚拟通道</strong>：<code>VC0</code>（低号通道）与 <code>VC1</code>（高号通道），并在环上人为划定一条<strong>日界线（Dateline）</strong>——例如位于节点 $k-1$ 与节点 $0$ 之间的回绕链路处：</p>
-<ul>
-<li><strong>分配规则</strong>：
-<ol>
-<li>任何数据包注入环网时，首先申请并使用 <strong><code>VC0</code></strong>；</li>
-<li>只要不跨越日界线，数据包保持在当前 VC 中直行；</li>
-<li><strong>当且仅当数据包跨越日界线（从节点 $k-1$ 经回绕链路进入节点 $0$）时，强制由 <code>VC0</code> 切换至 <code>VC1</code></strong>；</li>
-<li>进入 <code>VC1</code> 后，禁止再次跨越日界线（因为最短路径跳数 $\le \lfloor k/2 \rfloor < k$，任何包最多跨日界线一次），也禁止退回 <code>VC0</code>。</li>
-</ol>
-</li>
-</ul>
-<pre><code class="hljs language-text">   物理拓扑是闭合环，但在 VC 空间展开为一条无环的双层螺旋 DAG：
-
-   [VC0 层]  (Node 0) --vc0--&gt; (Node 1) --vc0--&gt; ... --vc0--&gt; (Node k-1)
-                                                                  |
-                                                ====== 跨越日界线 (Dateline) ======
-                                                                  v  (强制切换 VC0 -&gt; VC1)
-   [VC1 层]  (Node 0) --vc1--&gt; (Node 1) --vc1--&gt; ... --vc1--&gt; (Node k-2)
-</code></pre>
-<p><strong>无环证明</strong>：定义虚拟通道的全局全序标号 $\text{id}(v, i) = v \cdot k + i$（其中 $v \in \{0, 1\}$ 为 VC 编号，$i \in \{0, \dots, k-1\}$ 为通道起点索引）：</p>
-<ul>
-<li>在 <code>VC0</code> 内前进：$0 < 1 < \dots < k-1$（严格递增）；</li>
-<li>跨越日界线：$(0, k-1) \to (1, 0)$，标号由 $k-1$ 严格跳升至 $k$；</li>
-<li>在 <code>VC1</code> 内前进：$k < k+1 < \dots < 2k-2$（严格递增，且终点绝不会再跨回 $0$）。</li>
-</ul>
-<p>至此，原本闭合的 1D 环被<strong>“剪开并错层拉直”成一条严格递增的无环链</strong>！将其分别应用于 $X$ 维度和 $Y$ 维度，并结合 XY 维序路由，即可严格证明：<strong>2D Torus 实现无死锁维序路由，每条物理链路至少需要且仅需 2 个虚拟通道</strong>。</p>
-<h3 id="44-证明-3协议级死锁requestreply-deadlock与虚拟网络message-class-vcs">4.4 证明 3：协议级死锁（Request/Reply Deadlock）与虚拟网络（Message-Class VCs）</h3>
-<p>即使底层网络已经采用了 <strong>XY 路由的 2D Mesh</strong>（物理路由层 100% 无死锁），在运行真实的缓存一致性协议（如 L11 的目录协议）时，整个芯片依然会瞬间卡死——这被称为<strong>协议级死锁（Protocol-Level / Fetch Deadlock）</strong>！</p>
-<p><strong>故障机理拆解</strong>：
-假设 <code>Request</code>（读/写请求）与 <code>Reply</code>（数据回复）共用同一组虚拟通道缓冲。考虑节点 A 与节点 B 之间的极限高负载场景：</p>
-<pre><code class="hljs language-text">  节点 A (Core / Cache)                             节点 B (Home Directory / Memory)
-  +------------------+                              +------------------+
-  | 注入队列：发 Req  | ===[全网缓冲塞满 Req 包]===&gt; | 接收队列：满 Req  |
-  |                  |                              |   处理 Req 必须   |
-  | 接收队列：等 Rep  | &lt;==[缓冲也被 Req 堵死!]===== |   发出 Rep 才能   |
-  +------------------+                              |   腾出输入队列!   |
-                                                    +------------------+
-  依赖环：网络中的 Req 等待节点 B 消费 -&gt; 节点 B 消费 Req 依赖发出 Rep
-         -&gt; 发出 Rep 依赖网络有空闲缓冲 -&gt; 网络腾出缓冲依赖 Req 被消费！（死锁！）
-</code></pre>
-<p>这里形成环路的<strong>不是物理路径</strong>，而是<strong>终端节点内部“消费请求 $\to$ 产生回复”的因果依赖</strong>！</p>
-<p><strong>硬件根治方案：按协议消息类别划分隔离的虚拟网络（Protocol VC Classes / Virtual Networks）</strong></p>
-<ul>
-<li>为每个协议依赖层级分配<strong>完全独立的虚拟通道集合（Virtual Networks, VN）</strong>，例如经典三跳目录一致性协议（L11）需要 <strong>3 个虚拟网络</strong>：
-<ul>
-<li><code>VN0</code>：<strong>Request（请求类）</strong>——如 <code>GetS</code>、<code>GetM</code>、<code>PutM</code>；</li>
-<li><code>VN1</code>：<strong>Forward / Intervention（转发/监听类）</strong>——如目录转发给当前拥有者的 <code>Fwd-GetS</code>、<code>Inv</code>；</li>
-<li><code>VN2</code>：<strong>Reply / Response（响应/数据类）</strong>——如 <code>Data</code>、<code>Inv-Ack</code>。</li>
-</ul>
-</li>
-<li><strong>关键不变式</strong>：最高层级的 <code>VN2 (Reply)</code> 消息抵达目的节点后<strong>直接被终端消费吸收（Sink），绝不会在发送端触发新的网络发包需求</strong>。因此 <code>VN2</code> 永远可以被持续排空 $\Rightarrow$ 阻塞在 <code>VN1</code> 的节点总能把回复发出去从而排空 <code>VN1</code> $\Rightarrow$ 阻塞在 <code>VN0</code> 的请求也必然被持续消费。依赖图 <code>VN0 -&gt; VN1 -&gt; VN2 -&gt; Sink</code> 成为严格有向无环图！</li>
-<li><strong>真机印证</strong>：回顾课件 Slide 23 的 <strong>Intel Sandy Bridge</strong>，它甚至直接在物理层铺设了 4 条独立环（Request、Snoop、Ack、Data），本质上就是用物理通道隔离实现了与虚拟网络完全相同的协议防死锁机制！</li>
-</ul>
-<h3 id="45-路由策略扩展valiant-随机路由自适应路由与逃生-vcduato-协议">4.5 路由策略扩展：Valiant 随机路由、自适应路由与逃生 VC（Duato 协议）</h3>
-<ul>
-<li><strong>Valiant 随机不敏感路由（Oblivious）</strong>：在 2D Mesh/Torus 上，面对“转置矩阵（Transpose）”或“位反转（Bit-Complement）”等对抗流量时，确定性 XY 路由会把一半流量全部压在少数中心链路上，导致有效吞吐暴跌至理论值的 $25\%$ 以下。Valiant 算法先将包路由至全网均匀随机节点 $R$，再从 $R$ 路由至目的节点 $D$。虽然零负载延迟翻倍（$2 H_{\text{avg}}$），但可严格证明对<strong>任意置换流量</strong>都能保证达到至少 $50\%$ 的对分带宽吞吐。</li>
-<li><strong>自适应路由与活锁（Livelock）</strong>：根据局部相邻路由器的空闲 VC 信用（Credit）选择不拥塞的输出端口。若仅允许在最短路径集合内自适应选路（Minimal Adaptive），数据包每跳距目的地严格减 1，天然无活锁；若允许非最短路径绕行（Non-minimal），则必须设置最大绕行跳数上限或超时降级机制以防止包在网络中无限打转（活锁）。</li>
-<li><strong>Duato 逃生虚拟通道定理（Escape VC）</strong>：想同时拥有“完全自由的自适应路由”与“绝对无死锁”？只需配置 $v \ge 2$ 条 VC：让 <code>VC1..VC(v-1)</code> 运行任意激进的自适应选路，而保留 <strong><code>VC0</code> 作为逃生通道（Escape VC）</strong>严格运行无死锁路由（如 XY 或日界线路由），并保证任意阻塞在自适应 VC 上的包最终都允许转入 <code>VC0</code>。只要存在一条永远畅通的逃生通道，整个网络依然严格无死锁！</li>
-</ul>
-<hr>
-<h2 id="5-路由器微架构与虚拟通道vc交叉开关管线">5. 路由器微架构与虚拟通道（VC）交叉开关管线</h2>
-<p>理解了流控、HoL 阻塞与 VC 原理后，我们把单个片上路由器拆开到寄存器传输级（RTL）微架构，直观查看<strong>虚拟通道如何复用单一物理链路并穿越交叉开关</strong>：</p>
+<p>将一台支持虚拟通道的典型片上路由器展开至 RTL 级，其核心微架构由<strong>多路 VC 输入缓冲</strong>、<strong>信用反压机制</strong>（Credit-Based Flow Control）与 <strong>5 级控制/数据流水线</strong>构成：</p>
 <pre><code class="hljs language-text">输入物理链路 (1条)        多路 VC 输入缓冲队列         路由器控制流水线              输出端口
-(携带 Flit + VC_ID)     (消除队头阻塞的核心)       (4级典型微架构管线)          (共享物理链路)
+(携带 Flit + VC_ID)     (消除队头阻塞的核心)       (典型 5 级微架构管线)        (共享物理链路)
                      +------------------------+
                   +-&gt;| VC0 (Buf0): [T][B0][H] |---+   +-----------+           +-------------+
  ===[Input Link]==+  +------------------------+   |   | 1. RC     |           |             |===&gt; North
-   (Flit, vc_id)  +-&gt;| VC1 (Buf1): [B1][H]    |---+--&gt;| 路由计算   |           |   N x N     |===&gt; South
+   (Flit, vc_id)  +-&gt;| VC1 (Buf1): [B1][H]    |---+--&gt;| 路由计算   |           |   5 x 5     |===&gt; South
                   |  +------------------------+   |   +-----+-----+           |  Crossbar   |===&gt; East
                   +-&gt;| VC2 (Escape/Reply): .. |---+         |                 |  (4. ST)    |===&gt; West
                      +------------------------+             v                 | 交叉开关穿越 |===&gt; Local
@@ -459,170 +443,399 @@ XY 路由强制所有数据包<strong>先走完 $X$ 维度（东 $E$ 或西 $W$�
                                                       | 交叉开关仲裁|  (按 Flit 粒度逐周期仲裁)
                                                       +-----------+
                                                             |
-                                                      5. LT (Link Traversal: 下跳物理线传输)
+                                                      5. LT (Link Traversal: 跨越下跳物理导线)
 </code></pre>
-<p><strong>逐级微架构运作剖析</strong>：</p>
-<ol>
-<li><strong>输入解复用与 VC 隔离</strong>：物理链路上每个到达的 Flit 都携带几位 <code>VC_ID</code> 标签，硬件直接将其写入对应 <code>VC</code> 专属的 FIFO 队列（例如 <code>Buf0</code> 或 <code>Buf1</code>）。即使 <code>VC1</code> 的下游链路已堵死（没有剩余 Credit），<code>VC0</code> 中的 Flit 依然可以独立参与后续仲裁并占用物理输出链路——<strong>彻底消除队头阻塞</strong>！</li>
-<li><strong>RC（Route Computation，路由计算）</strong>：仅对 <strong>Head Flit</strong> 执行一次，根据目的坐标与路由算法（如 XY / 自适应）计算出合法的输出端口集合。</li>
-<li><strong>VA（Virtual Channel Allocation，虚拟通道分配）</strong>：仅对 <strong>Head Flit</strong> 执行，向下游目标输出端口申请一个当前空闲的下游 <code>VC_ID</code>（必须遵守协议消息类与日界线约束）。Body/Tail Flit 直接继承 Head Flit 申请到的下游 <code>VC_ID</code>。</li>
-<li><strong>SA（Switch Allocation，交叉开关仲裁）</strong>：<strong>对每一个 Flit 逐周期执行</strong>！输入端多个非空 VC（只要其对应下游 VC 的 Credit 计数器 $> 0$）竞争本路由器的内部交叉开关端口；胜出的单个 Flit 消耗 1 个下游 Credit。</li>
-<li><strong>ST（Switch Traversal）与 LT（Link Traversal）</strong>：胜出 Flit 穿越 $5 \times 5$ 交叉开关进入输出物理链路，并在下游路由器释放一个缓冲槽位时，由下游反向发回 <code>Credit(+1)</code> 通知上游继续发射。</li>
-</ol>
-<div class="callout"><p><strong>工程权衡陷阱：Credit 往返延迟（Credit Round-Trip Latency）与最小 VC 深度</strong>
-一个极易忽略的片上硬件细节：为了保证单条流在无拥塞时能够以 <strong>100% 满物理链路带宽</strong> 连续发射而不因等待上游 Credit 断流，单个 VC 缓冲区的最小深度（单位 Flits）必须满足：
-\[B_{\min} \ge T_{\text{credit\_RTT}} = t_{\text{link\_fwd}} + t_{\text{router\_process}} + t_{\text{credit\_back}}\]
-如果往返延迟为 4 周期而 VC 深度只设计了 2 Flits，则每发 2 个周期就必须停顿 2 个周期等待 Credit 返回，实际单流峰值带宽直接腰斩至 50%！这说明<strong>在固定片上 SRAM 预算下，盲目将有限缓冲切分成过多极浅的 VC 反而会降低单流吞吐</strong>，工程上通常取每物理端口 2–4 个 VC、每 VC 深度 4–8 Flits 作为最佳甜点区。</p>
+<p>逐级剖析每个流水阶段的触发粒度与硬件职责：</p>
+<ul>
+<li><strong>1. RC（Route Computation，路由计算）</strong>：仅对 <strong>Head Flit</strong> 执行一次，依据目的节点坐标查表或计算合法输出端口集合。</li>
+<li><strong>2. VA（Virtual Channel Allocation，虚拟通道分配）</strong>：仅对 <strong>Head Flit</strong> 执行，向下游目标输出端口申请一个当前空闲的下游 <code>VC_ID</code>（受协议类别与无死锁规则约束）。同一包的 Body/Tail Flits 直接继承该 <code>VC_ID</code>。</li>
+<li><strong>3. SA（Switch Allocation，交叉开关仲裁）</strong>：<strong>对每一个 Flit 逐周期执行</strong>！输入端所有非空且下游对应 VC 剩余信用 <code>Credit &gt; 0</code> 的队列共同竞争内部 $5 \times 5$ Crossbar 的读写端口；胜出者发射 1 个 Flit 并扣减 1 点下游信用。</li>
+<li><strong>4. ST（Switch Traversal）与 5. LT（Link Traversal）</strong>：胜出 Flit 穿越片内交叉开关并沿输出导线抵达下一跳路由器；当下游路由器将该 Flit 转发出去腾出缓冲槽位时，立即沿反向控制线回传 <code>Credit(+1)</code> 给上游。</li>
+</ul>
+<div class="callout"><p><strong>微架构隐藏陷阱 · Credit 往返延迟决定单 VC 最小深度</strong></p>
+<p>在片上固定 SRAM 预算下，是不是把缓冲区切分成越多的 VC 就越好？<strong>绝非如此！</strong> 为了保证单条流在无拥塞时能够以 100% 满物理链路带宽背靠背连续发射，而不必中途停顿干等上游信用回传，单个 VC 的缓冲深度 $B_{\text{vc}}$（单位：Flits）必须满足<strong>信用往返延迟下界</strong>：</p>
+<p>\[B_{\text{vc}} \ge T_{\text{credit\_RTT}} = t_{\text{link\_fwd}} + t_{\text{router\_turnaround}} + t_{\text{credit\_back}}\]</p>
+<p>如果一次信用往返耗时 $T_{\text{credit\_RTT}} = 4$ 周期，而架构师贪多把有限缓冲切成了每 VC 仅深 $2$ Flits，那么单流每连发 2 周期就耗尽信用，被迫空等 2 周期直到第 1 个 Credit 返回，<strong>无拥塞单流峰值带宽直接腰斩至 $50\%$</strong>！因此工业界 NoC 路由器通常将每物理端口配置在 2–4 个 VC、单 VC 深度 4–8 Flits 的甜点区。</p>
 </div>
 <hr>
-<h2 id="6-深度推导与实战自测题">6. 深度推导与实战自测题</h2>
-<p>通过以下三道覆盖<strong>拓扑与零负载延迟计算</strong>、<strong>CDG 与 Torus 死锁构造</strong>以及<strong>目录一致性协议死锁诊断</strong>的完整推演题，检验你对本讲全部核心知识点的掌握程度。</p>
-<details class="problem-details"><summary>自测题 1：64 节点（8×8）2D Mesh、2D Torus 与 6D Hypercube 的定量对比与延迟核算</summary><div class="details-body"><p><strong>题目</strong>：某 64 核众核芯片（$N = 64$，即 $k = 8$）拟在 <strong>2D Mesh</strong>、<strong>2D Torus</strong> 与 <strong>6D Hypercube</strong> 三种拓扑中选型。已知每条物理双向链路宽度 $W = 128\text{ bits}$（单方向 128 bits，工作频率 $2\text{ GHz}$，即每周期每方向传输 16 Bytes，单链路有效带宽 $B = 32\text{ GB/s}$；若以单方向切面计则半边至另一半边为 $16\text{ GB/s}$）。每跳路由器处理延迟 $t_r = 2\text{ cycles}$，链路每周期传输 1 个 128-bit Flit（$t_w = 1\text{ cycle}$）。现有一个缓存行数据包：载荷 $512\text{ bits}$（64 Bytes）+ 控制包头/尾 $64\text{ bits}$，总长度 $L = 576\text{ bits}$。</p>
+<h2 id="四路由算法通道依赖图与死锁数学证明">四、路由算法、通道依赖图与死锁数学证明</h2>
+<p>在无丢包反压的虫洞网络中，通道缓冲区是排他且不可抢占的硬件资源。当一组数据包各自握着一部分通道缓冲不放，又同时陷入环形互等对方释放下一跳缓冲时，整个子网就会永久冻结——即<strong>死锁</strong>（Deadlock）。本节建立互连网络死锁分析的严格数学武器，并给出三类最核心的工程无死锁证明。</p>
+<h3 id="41-死锁判定基石通道依赖图cdg与-dally-seitz-定理">4.1 死锁判定基石：通道依赖图（CDG）与 Dally-Seitz 定理</h3>
+<p>Dally 与 Seitz（1987）将硬件死锁判定等价转化为一个纯粹的图论问题：</p>
+<ul>
+<li>令网络中全部单向物理通道（或虚拟通道）构成有向图顶点集 $C$；</li>
+<li>若路由算法允许某个数据包在占据通道 $c_i$ 后紧接着申请通道 $c_j$，则添加有向边 $(c_i, c_j) \in E$；</li>
+<li>由此构造的有向图 $D = (C, E)$ 称为<strong>通道依赖图</strong>（Channel Dependency Graph, CDG）。</li>
+</ul>
+<blockquote>
+<p><strong>Dally-Seitz 定理</strong>：对于确定性路由算法，互连网络严格无死锁的<strong>充分必要条件</strong>是其通道依赖图 $D = (C, E)$ 为<strong>有向无环图</strong>（DAG）——等价地，存在一种通道偏序编号函数 $\text{rank}: C \to \mathbb{R}$，使得任意合法跳步 $(c_i, c_j) \in E$ 均满足 $\text{rank}(c_i) < \text{rank}(c_j)$。</p>
+</blockquote>
+<h3 id="42-证明-1xy-维序路由为何能打破-2d-mesh-的-4-转向死锁环">4.2 证明 1：XY 维序路由为何能打破 2D Mesh 的 4-转向死锁环？</h3>
+<p>在 2D Mesh 路由器内，数据包共有 $8$ 种 $90^\circ$ 转向：</p>
+<ul>
+<li><strong>4 种顺时针（CW）转向</strong>：$N \to E,\; E \to S,\; S \to W,\; W \to N$；</li>
+<li><strong>4 种逆时针（CCW）转向</strong>：$N \to W,\; W \to S,\; S \to E,\; E \to N$。</li>
+</ul>
+<p>如果路由算法不做任何转向约束，仅需 4 个跨跳虫洞数据包就能在任意一个 $2 \times 2$ 子网格上构造出致命的顺时针循环依赖环：</p>
+<pre><code class="hljs language-text">           P0 占据 c_E (在 (1,1) 等待 c_S)
+    (0,1) ============================&gt; (1,1)
+      ^                                   ||
+      || P3 占据 c_N                      || P1 占据 c_S
+      || (在 (0,1) 等待 c_E)              || (在 (1,0) 等待 c_W)
+      ||                                  v
+    (0,0) &lt;============================ (1,0)
+           P2 占据 c_W (在 (0,0) 等待 c_N)
+
+    通道依赖环：c_E -&gt; c_S -&gt; c_W -&gt; c_N -&gt; c_E （存在闭合有向环 =&gt; 永久死锁！）
+</code></pre>
+<p><strong>XY 维序路由</strong>（Dimension-Order Routing, DOR，Slide 45）的破局法则极其简洁：所有数据包必须<strong>先彻底走完 $X$ 维度（东 $E$ 或西 $W$），到达目标列后再走 $Y$ 维度（北 $N$ 或南 $S$）</strong>。</p>
+<ul>
+<li><strong>允许的 4 种转向（仅 $X \to Y$）</strong>：$E \to N,\; E \to S,\; W \to N,\; W \to S$；</li>
+<li><strong>禁止的 4 种转向（全部 $Y \to X$）</strong>：$\cancel{N \to E},\; \cancel{N \to W},\; \cancel{S \to E},\; \cancel{S \to W}$。</li>
+</ul>
+<p><strong>严格偏序无环证明</strong>：为 2D Mesh 中每条单向物理通道 $c$ 赋予字典序二元组 $\text{rank}(c)$：</p>
 <ol>
-<li>计算三种拓扑的<strong>直径 $D$</strong>、<strong>平均跳数 $H_{\text{avg}}$</strong> 与<strong>对分带宽 $B_{\text{bis}}$</strong>（以单链路带宽 $B = 32\text{ GB/s}$ 计）。</li>
-<li>在 <strong>2D Mesh</strong> 中沿直径路径传输该数据包，分别计算<strong>存储转发（Store-and-Forward）</strong>与<strong>虫洞流控（Wormhole）</strong>的零负载延迟（采用标准公式 $T_{\text{SF}} = H(t_r + F t_w)$ 与 $T_{\text{WH}} = H t_r + F t_w$）。</li>
+<li>沿 $+X$（东行）方向的通道：$(0,\; x_{\text{src}})$，沿前进方向 $x_{\text{src}}$ 严格递增；</li>
+<li>沿 $-X$（西行）方向的通道：$(0,\; -x_{\text{src}})$，沿前进方向 $-x_{\text{src}}$ 严格递增（因最短路径不掉头，$+X$ 与 $-X$ 永不相交）；</li>
+<li>沿 $+Y$（北行）方向的通道：$(1,\; y_{\text{src}})$，沿前进方向 $y_{\text{src}}$ 严格递增；</li>
+<li>沿 $-Y$（南行）方向的通道：$(1,\; -y_{\text{src}})$，沿前进方向 $-y_{\text{src}}$ 严格递增。</li>
+</ol>
+<p>检验任意合法连续两跳 $c_i \to c_j$：同维直行时第一维相等、第二维严格递增；跨维转向时因为只允许 $X \to Y$，第一维由 $0$ 严格跃升至 $1$！因此 $\text{rank}(c_i) < \text{rank}(c_j)$ 恒成立，顺时针环在 $N \to E$ 与 $S \to W$ 两处同时被斩断，逆时针环在 $N \to W$ 与 $S \to E$ 两处同时被斩断，CDG 严格无环。</p>
+<blockquote>
+<p><strong>进阶洞察 · Glass &amp; Ni 转向模型（Turn Model）</strong>：XY 路由其实为了简单而“过度禁用了转向”。要同时破坏顺时针与逆时针两个 4-环，数学上最少只需禁止 <strong>2 种转向</strong>（CW 与 CCW 各 1 种，且不能构成互相独立的一对 $180^\circ$ 对称弯）。例如 <strong>West-First（先西后任意）</strong> 仅禁止 $N \to W$ 和 $S \to W$，一旦走完向西的路程，剩余的 $E, N, S$ 方向即可自由执行部分自适应绕障选路，同时严格保持 CDG 无环！</p>
+</blockquote>
+<h3 id="43-证明-2为什么-2d-torus-跑-xy-路由依然会死锁日界线逃生-vc-证明">4.3 证明 2：为什么 2D Torus 跑 XY 路由依然会死锁？日界线逃生 VC 证明</h3>
+<p>这是一个极高发的设计误区：“既然 XY 路由彻底禁止了 $Y \to X$ 转向，那么在 2D Torus 上跑 XY 路由不也就天然无死锁了吗？”<strong>大错特错！</strong></p>
+<p>XY 路由只打断了二维平面内的跨维环，但 <strong>2D Torus 的每一条单独行或列本身就是一个首尾闭合的一维物理环</strong>！考察单行 $k$ 个节点构成的 $+X$ 方向物理环：
+\[c_0 \to c_1 \to c_2 \to \dots \to c_{k-1} \to c_0\]
+即便所有数据包一辈子都不拐弯、只沿 $+X$ 直线前行，只要 $k$ 个数据包分别占满 $c_0, c_1, \dots, c_{k-1}$ 且每个包都还需再向前跳 1 步，一维物理环立刻原地死锁！</p>
+<p><strong>标准硬件解法：每链路 2 条虚拟通道 + 日界线（Dateline VC）</strong>
+在每条物理链路上划分 <code>VC0</code> 与 <code>VC1</code> 两条虚拟通道，并在环上选定一条固定的<strong>日界线</strong>（例如节点 $k-1$ 经回绕链路连回节点 $0$ 的边）：</p>
+<ol>
+<li>任意数据包初次注入环网时，统一分配并使用 <strong><code>VC0</code></strong>；</li>
+<li>只要不跨越日界线，数据包始终沿当前 VC 前进；</li>
+<li><strong>当且仅当数据包跨越日界线</strong>（从节点 $k-1$ 跨越回绕边抵达节点 $0$ 准备继续前行）时，强制将其切换升级至 <strong><code>VC1</code></strong>；</li>
+<li>进入 <code>VC1</code> 后严禁退回 <code>VC0</code>；且由于最短路径跳数 $\le \lfloor k/2 \rfloor < k$，任何包至多跨越日界线一次，绝不会在 <code>VC1</code> 上再次触碰日界线。</li>
+</ol>
+<pre><code class="hljs language-text">   物理拓扑虽是闭合环，但在虚拟通道空间中被“剪开并错层展开”为无环螺旋链（DAG）：
+
+   [VC0 层]  (Node 0) --vc0--&gt; (Node 1) --vc0--&gt; ... --vc0--&gt; (Node k-1)
+                                                                  |
+                                                ====== 跨越日界线 (Dateline) ======
+                                                                  v  (强制升级 VC0 -&gt; VC1)
+   [VC1 层]  (Node 0) --vc1--&gt; (Node 1) --vc1--&gt; ... --vc1--&gt; (Node k-2)
+</code></pre>
+<p><strong>严格全序证明</strong>：给每个虚拟通道 $(v, i)$（其中 $v \in \{0, 1\}$ 为 VC 号，$i \in \{0, \dots, k-1\}$ 为通道起点号）赋予整数标号 $\text{id}(v, i) = v \cdot k + i$：</p>
+<ul>
+<li>在 <code>VC0</code> 内前进：$0 < 1 < \dots < k-1$ 严格递增；</li>
+<li>跨越日界线进入 <code>VC1</code>：$(0, k-1) \to (1, 0)$，标号由 $k-1$ 严格跳升至 $k$；</li>
+<li>在 <code>VC1</code> 内前进：$k < k+1 < \dots < 2k-2$ 严格递增，永不回绕至 $0$。</li>
+</ul>
+<p>由此证得：<strong>2D Torus 实现无死锁 XY 维序路由，每条物理链路至少需要且仅需 2 个路由虚拟通道</strong>。</p>
+<h3 id="44-证明-3协议级死锁requestreply-deadlock与虚拟网络隔离">4.4 证明 3：协议级死锁（Request/Reply Deadlock）与虚拟网络隔离</h3>
+<p>即便底层物理网络已经完美采用 <strong>2D Mesh + XY 路由</strong>（路由层 100% 无环），一旦在上面运行 <a href="../11_directorycoherence/">Lecture 11</a> 的目录缓存一致性协议，整个芯片仍可能在毫秒内彻底死锁——这就是架构师最常踩坑的<strong>协议级死锁</strong>（Protocol-Level / Fetch Deadlock，Slide 44）。</p>
+<p><strong>致命成因</strong>：若请求消息（<code>Request</code>）与响应消息（<code>Reply</code>）共用同一组虚拟通道缓冲，极端高负载下全网通道与节点输入队列全部被 <code>Request</code> 填满。此时终端节点（如 Home Directory）必须<strong>先向网络发出一条 <code>Reply</code> 消息，才能消费掉输入队头的 <code>Request</code> 腾出槽位</strong>；然而发送 <code>Reply</code> 又必须等待网络中腾出空闲缓冲——而网络缓冲只有等 <code>Request</code> 被消费才能释放！</p>
+<pre><code class="hljs language-text">  节点 A (Core / Cache)                             节点 B (Home Directory / Memory)
+  +------------------+                              +------------------+
+  | 注入队列：发 Req  | ===[全网缓冲塞满 Req 包]===&gt; | 接收队列：满 Req  |
+  |                  |                              |   消费 Req 必须   |
+  | 接收队列：等 Rep  | &lt;==[缓冲也被 Req 堵死!]===== |   发出 Rep 才能   |
+  +------------------+                              |   释放输入队列!   |
+                                                    +------------------+
+  闭环依赖：网内 Req 等节点 B 消费 -&gt; B 消费 Req 依赖发出 Rep -&gt; 发 Rep 依赖网内有空缓冲 -&gt; 循环死锁！
+</code></pre>
+<p>此处构成死锁环的<strong>并非物理跳步路径</strong>，而是<strong>终端节点内部“消费一类消息 $\to$ 生成另一类消息”的协议因果依赖</strong>！</p>
+<p><strong>硬件根治方案：按协议消息依赖层级划分独立虚拟网络（Virtual Networks, VN）</strong>
+以 <a href="../11_directorycoherence/">Lecture 11</a> 的经典三跳目录协议为例，硬件必须划分 <strong>3 个彼此缓冲完全隔离的虚拟网络</strong>：</p>
+<ul>
+<li><strong><code>VN0</code>（Request 类）</strong>：如 <code>GetS</code>、<code>GetM</code>、<code>PutM</code>；</li>
+<li><strong><code>VN1</code>（Forward / Intervention 类）</strong>：如宿主转发给拥有者的 <code>FwdGetS</code>、<code>FwdGetM</code>、<code>Inv</code>；</li>
+<li><strong><code>VN2</code>（Reply / Response 类）</strong>：如 <code>Data</code>、<code>Inv-Ack</code>、<code>PutAck</code>。</li>
+</ul>
+<p><strong>无死锁不变式</strong>：最高层级 <code>VN2</code> 中的响应消息抵达目标节点后<strong>必然直接被终端消费吸收（Sink），绝不会触发任何新的发包依赖</strong>。因此 <code>VN2</code> 永远能持续排空 $\Rightarrow$ 阻塞在 <code>VN1</code> 上准备回传数据的节点总能顺利把 <code>Reply</code> 注入 <code>VN2</code> 从而排空 <code>VN1</code> $\Rightarrow$ 阻塞在 <code>VN0</code> 上的请求也必然被持续消费。依赖链 <code>VN0 -&gt; VN1 -&gt; VN2 -&gt; Sink</code> 构成严格无环图！回头再看 Slide 23 的 <strong>Intel Sandy Bridge 四条物理环</strong>（Request、Snoop、Ack、Data），本质上正是用物理总线彻底实现了同样的协议级防死锁隔离。</p>
+<blockquote>
+<p><strong>VC 总数乘法法则</strong>：若底层拓扑的路由层本身需要 $V_{\text{route}}$ 条 VC 来破除路由死锁（例如 2D Mesh 需 $1$ 条，2D Torus 需 $2$ 条日界线 VC），而上层一致性协议需要 $V_{\text{proto}}$ 个独立虚拟网络（例如三跳目录协议需 $3$ 个），则两者正交相乘，每条物理链路至少需要配置：
+\[V_{\text{total}} = V_{\text{proto}} \times V_{\text{route}}\]
+即三跳目录协议跑在 2D Torus 上至少需要 $3 \times 2 = 6$ 条独立虚拟通道！</p>
+</blockquote>
+<h3 id="45-负载均衡自适应路由活锁与逃生-vc">4.5 负载均衡、自适应路由、活锁与逃生 VC</h3>
+<p>确定性 XY 路由虽然简单且在 2D Mesh 上无死锁，但它对网络拥塞完全“失明”（Oblivious）：一旦遇到转置矩阵（Transpose：节点 $(x, y) \to (y, x)$）或位反转等对抗置换流量，大量路径集中在对角线拐点，有效吞吐会惨跌至理论对分带宽的四分之一以下。Slide 45 引出了两条核心破局路线：</p>
+<ol>
+<li><strong>Valiant 随机不敏感路由</strong>（Valiant's Randomized Oblivious Routing）：
+将原本的 $S \to D$ 拆为两阶段——先从源节点 $S$ 路由至全网均匀随机挑选的<strong>中转节点 $R$</strong>，再从 $R$ 路由至真正目的地 $D$。
+<ul>
+<li><strong>代价</strong>：零负载平均跳数翻倍（$2 H_{\text{avg}}$），彻底破坏原本的空间局部性。</li>
+<li><strong>惊人收益</strong>：可将<strong>任意最坏对抗置换流量</strong>瞬间打散为两段全网均匀随机流量，数学上严格保证对任意置换模式都能稳稳榨出至少 <strong>$50\%$ 的理论对分带宽</strong>！</li>
+</ul>
+</li>
+<li><strong>自适应路由</strong>（Adaptive Routing）与两大隐患：
+路由器实时监测相邻出口的剩余 Credit 数量（局部知识）或全网拥塞遥测信号（全局知识），结合反压动态绕开拥堵链路。但引入自适应后必须严防两类故障：
+<ul>
+<li><strong>活锁</strong>（Livelock）：数据包并未停滞，却因非最短路径（Non-minimal）反复绕行而在网络中永无止境地打转，永远无法抵达目的地。解法：限制在<strong>最短路径集合内自适应</strong>（Minimal Adaptive，每跳距终点严格减 1，天然无活锁），或为非最短绕行设置最大跳数上限与超时强制退化机制。</li>
+<li><strong>自适应死锁与 Duato 逃生通道定理</strong>（Escape VC，Slide 44）：如何在享受完全自由自适应路由的同时保证绝对无死锁？只需配置 $v \ge 2$ 条 VC，让 <code>VC1..VC(v-1)</code> 运行任意激进的自适应算法，同时保留 <strong><code>VC0</code> 作为逃生通道</strong>严格执行无死锁路由（如 XY 或日界线路由），并确保任何在自适应通道中受阻的包都允许转入 <code>VC0</code>。只要全网存在一条永远畅通的“逃生安全网”，整个网络依然严格无死锁！</li>
+</ul>
+</li>
+</ol>
+<h3 id="46-现代互连前沿chiplet3d-堆叠光互连与可重构-noc">4.6 现代互连前沿：Chiplet、3D 堆叠、光互连与可重构 NoC</h3>
+<p>随着单颗超大光罩（Reticle-limit）硅片的良率成本逼近物理极限，Slide 46 指明了当前体系结构界与工业界正在爆发的四大互连演进前沿：</p>
+<ul>
+<li><strong>异构芯粒互连</strong>（Heterogeneous Chiplets）：将巨型芯片拆分为多个良率更高、工艺异构的小芯粒（如计算 Die 采用最先进制程，I/O 与 SRAM Die 采用成熟制程，典型如 Intel Sapphire Rapids 4-Tile MCM 与 AMD EPYC），通过硅桥（EMIB）、硅中介层与 UCIe 标准构成“封装级多芯片片上网络”。</li>
+<li><strong>机器学习驱动的 NoC 设计</strong>（ML for NoCs）：利用强化学习与代理模型自动探索异构拓扑、动态预测拥塞热点并在线调优路由与仲裁策略。</li>
+<li><strong>3D 堆叠与片上光互连</strong>（3D Die Stacking &amp; Photonic NoCs）：3D 硅通孔（TSV）将二维网格拉升为 3D Mesh/Torus，把直径从 $O(N^{1/2})$ 压缩至 $O(N^{1/3})$；<strong>片上硅光互连</strong>用光波导替代金属导线，突破长距离铜线的 RC 延迟墙与焦耳功耗墙（每比特传输能耗几乎与距离无关）。</li>
+<li><strong>面向 FPGA 的定制可重构互连</strong>：不同于通用 CPU 的固定均质拓扑，FPGA 可依据具体应用数据流图综合出专用片上网络（如 CMU 经典的 <strong>CONNECT</strong>、<strong>CoRAM</strong> 与 <strong>Shrinkwrap</strong> 研究项目），彻底消除冗余开关与无效跳数。</li>
+</ul>
+<hr>
+<h2 id="五常见工程误区与体系结构排雷">五、常见工程误区与体系结构排雷</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">编号</th>
+<th style="text-align:left">典型误区</th>
+<th style="text-align:left">真相与底层物理/数学依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong>Pitfall 1</strong></td>
+<td style="text-align:left"><strong>唯对分带宽论</strong>：认为对分带宽越高的拓扑，实际应用吞吐就一定越高。</td>
+<td style="text-align:left">对分带宽只是静态图论割边上界，未计入路由负载不均（如 XY 路由遇 Transpose 流量）与流控 HoL 阻塞；局部性强的 Stencil 计算甚至不依赖对分带宽。</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>Pitfall 2</strong></td>
+<td style="text-align:left"><strong>混淆虚切通与虫洞的硬件成本</strong>：认为二者延迟公式相同，面积也相近。</td>
+<td style="text-align:left">空载延迟虽同为 $O(H + F)$，但 VCT 拥塞时需单路由器吞下整包（需整包深度 SRAM）；Wormhole 仅需 1–2 Flit 缓冲，代价是拥塞时横跨上游链路引发 HoL 阻塞。</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>Pitfall 3</strong></td>
+<td style="text-align:left"><strong>误把 2D Mesh 的 XY 无死锁结论套用到 2D Torus</strong>。</td>
+<td style="text-align:left">XY 仅禁止 $Y \to X$ 跨维转向，却无法打破 Torus 单行/单列首尾相连的一维物理回绕环，必须为每链路增加至少 2 条日界线 VC。</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>Pitfall 4</strong></td>
+<td style="text-align:left"><strong>盲目切分过多极浅的 VC</strong>：以为固定 SRAM 下 VC 数量越多性能越好。</td>
+<td style="text-align:left">若单 VC 深度小于信用往返延迟 $T_{\text{credit\_RTT}}$，单流在无拥塞下也会因等待 Credit 反复断流，峰值带宽惨遭腰斩。</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>Pitfall 5</strong></td>
+<td style="text-align:left"><strong>忽视协议级死锁</strong>：以为只要底层路由无环，跑目录一致性协议就绝对安全。</td>
+<td style="text-align:left">终端节点“消费请求 $\to$ 发射响应”会构造跨协议层的隐藏环路，必须通过物理多环或独立虚拟网络（Request / Forward / Reply）彻底隔离，确保最高层 Reply 为无出度汇点。</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="六互动自测与硬核工程思考题">六、互动自测与硬核工程思考题</h2>
+<p>以下四道覆盖<strong>拓扑与零负载延迟核算</strong>、<strong>转向模型与 Torus 日界线追踪</strong>、<strong>协议级死锁与 VC 总数预算</strong>以及<strong>Credit 往返带宽与 Valiant 权衡</strong>的实战推演题，用于检验你对本讲全部定量工具与微架构直觉的掌握。请先独立推演，再展开核对解析。</p>
+<details class="problem-details">
+<summary>自测题 1：64 核众核芯片（2D Mesh / 2D Torus / 6D Hypercube）拓扑选型与零负载延迟精算</summary>
+<div class="details-body"><p><strong>题目条件</strong>：
+某 64 核众核芯片（$N = 64$，即二维边长 $k = 8$）拟在 <strong>2D Mesh</strong>、<strong>2D Torus</strong> 与 <strong>6D Hypercube</strong> 三种拓扑中选型。已知每条物理链路单方向宽度 $W = 128\text{ bits}$（工作主频 $2\text{ GHz}$，每周期每方向传 16 Bytes，即单链路双向聚合带宽 $B = 32\text{ GB/s}$）。单跳路由器流水线处理延迟 $t_r = 2\text{ cycles}$，链路每周期传输 1 个 128-bit Flit（$t_w = 1\text{ cycle}$）。现有一个目录一致性缓存行数据包：有效载荷 $512\text{ bits}$（64 Bytes）+ 控制包头与校验尾 $64\text{ bits}$，总包长 $L = 576\text{ bits}$。</p>
+<ol>
+<li>精确计算三种拓扑的<strong>直径 $D$</strong>、<strong>平均跳数 $H_{\text{avg}}$</strong> 与<strong>对分带宽 $B_{\text{bis}}$</strong>（以 $B = 32\text{ GB/s}$ 计）。</li>
+<li>在 <strong>2D Mesh</strong> 中沿直径路径传输该数据包，分别采用标准公式 $T_{\text{SF}} = H(t_r + F t_w)$ 与 $T_{\text{WH}} = H t_r + F t_w$ 计算<strong>存储转发</strong>与<strong>虫洞流控</strong>的零负载延迟（单位：周期与纳秒）。</li>
+<li>若单条缓存行包改为仅含 1 个 Flit 的 8-Byte 控制请求包（$F = 1$），虫洞流控相比存储转发还能带来加速吗？请结合公式说明物理原因。</li>
 </ol>
 <hr>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>三大拓扑核心指标（$N = 64,\; k = 8,\; n = \log_2 64 = 6,\; B = 32\text{ GB/s}$）</strong>：</p>
+<p><strong>三大拓扑定量对比</strong>（$N = 64,\; k = 8,\; n = \log_2 64 = 6,\; B = 32\text{ GB/s}$）：</p>
 <ul>
-<li><strong>2D Mesh ($8 \times 8$)</strong>：
+<li><strong>2D Mesh（$8 \times 8$）</strong>：
 <ul>
 <li>直径：$D = 2(k - 1) = 2 \times 7 = \mathbf{14\text{ hops}}$；</li>
-<li>平均跳数：$H_{\text{avg}} = 2 \cdot \frac{k^2 - 1}{3k} = 2 \cdot \frac{63}{24} = \mathbf{5.25\text{ hops}}$（近似值 $\frac{2}{3} \times 8 = 5.33$）；</li>
-<li>对分带宽：$B_{\text{bis}} = k B = 8 \times 32 = \mathbf{256\text{ GB/s}}$。</li>
+<li>平均跳数：$H_{\text{avg}} = 2 \cdot \frac{k^2 - 1}{3k} = 2 \cdot \frac{63}{24} = \mathbf{5.25\text{ hops}}$（近似公式 $\frac{2}{3} \times 8 = 5.33$）；</li>
+<li>对分带宽：$B_{\text{bis}} = kB = 8 \times 32 = \mathbf{256\text{ GB/s}}$。</li>
 </ul>
 </li>
-<li><strong>2D Torus ($8 \times 8$)</strong>：
+<li><strong>2D Torus（$8 \times 8$）</strong>：
 <ul>
-<li>直径：$D = k = \mathbf{8\text{ hops}}$（较 Mesh 缩减 $42.9\%$）；</li>
+<li>直径：$D = k = \mathbf{8\text{ hops}}$（较 Mesh 降低 $42.9\%$）；</li>
 <li>平均跳数：$H_{\text{avg}} = \frac{k}{2} = \mathbf{4.0\text{ hops}}$（排除自身节点精确值为 $4 \times \frac{64}{63} \approx 4.06$）；</li>
-<li>对分带宽：$B_{\text{bis}} = 2k B = 16 \times 32 = \mathbf{512\text{ GB/s}}$（较 Mesh 精准翻倍）。</li>
+<li>对分带宽：$B_{\text{bis}} = 2kB = 16 \times 32 = \mathbf{512\text{ GB/s}}$（较 Mesh 精准翻倍）。</li>
 </ul>
 </li>
-<li><strong>6D Hypercube ($2^6$)</strong>：
+<li><strong>6D Hypercube（$2^6$）</strong>：
 <ul>
 <li>直径：$D = \log_2 64 = \mathbf{6\text{ hops}}$；</li>
 <li>平均跳数：$H_{\text{avg}} = \frac{64}{2 \times 63} \times 6 \approx \mathbf{3.05\text{ hops}}$（含自身为 $3.0$）；</li>
-<li>对分带宽：$B_{\text{bis}} = \frac{N}{2} B = 32 \times 32 = \mathbf{1024\text{ GB/s}}$（满对分带宽，但每个路由器度需 $d = 6$ 且二维布线复杂度高）。</li>
+<li>对分带宽：$B_{\text{bis}} = \frac{N}{2}B = 32 \times 32 = \mathbf{1024\text{ GB/s}}$（满对分带宽，但每个路由器基数需 $d = 6$，且二维硅片长线布线复杂度极高）。</li>
 </ul>
 </li>
 </ul>
 </li>
 <li>
-<p><strong>2D Mesh 直径路径上的零负载延迟对比</strong>：</p>
+<p><strong>2D Mesh 直径路径零负载延迟核算</strong>：</p>
 <ul>
-<li>首先计算数据包的 Flit 数（必须向上取整！）：
+<li>微片数必须<strong>向上取整</strong>：
 \[F = \left\lceil \frac{L}{W} \right\rceil = \left\lceil \frac{576}{128} \right\rceil = \lceil 4.5 \rceil = \mathbf{5\text{ Flits}}\]</li>
-<li>直径跳数 $H = 14$，$t_r = 2$ 周期，$t_w = 1$ 周期：
+<li>代入 $H = 14,\; t_r = 2,\; t_w = 1$（$2\text{ GHz}$ 对应 $0.5\text{ ns/cycle}$）：
 <ul>
-<li><strong>存储转发（Store-and-Forward）</strong>：
-\[T_{\text{SF}} = H \cdot (t_r + F \cdot t_w) = 14 \times (2 + 5 \times 1) = 14 \times 7 = \mathbf{98\text{ cycles}} \quad (49\text{ ns})\]</li>
-<li><strong>虫洞流控（Wormhole）</strong>：
-\[T_{\text{WH}} = H \cdot t_r + F \cdot t_w = 14 \times 2 + 5 \times 1 = 28 + 5 = \mathbf{33\text{ cycles}} \quad (16.5\text{ ns})\]</li>
+<li><strong>存储转发</strong>：$T_{\text{SF}} = 14 \times (2 + 5 \times 1) = \mathbf{98\text{ cycles}} = \mathbf{49\text{ ns}}$；</li>
+<li><strong>虫洞流控</strong>：$T_{\text{WH}} = 14 \times 2 + 5 \times 1 = \mathbf{33\text{ cycles}} = \mathbf{16.5\text{ ns}}$。</li>
 </ul>
 </li>
-<li><strong>结论</strong>：虫洞流控在仅需单 Flit 级微小缓冲的前提下，将端到端空载延迟直接压低了近 <strong>3 倍</strong>（$98 \to 33$ 周期）。</li>
+<li>虫洞流控以单微片级极小缓冲，将端到端延迟压缩至存储转发的约 <strong>$1/3$</strong>。</li>
+</ul>
+</li>
+<li>
+<p><strong>单微片控制包（$F = 1$）退化分析</strong>：</p>
+<ul>
+<li>当 $F = 1$ 时，$T_{\text{SF}} = H(t_r + t_w) = 14 \times 3 = 42$ 周期，而按标准模型 $T_{\text{WH}} = H t_r + t_w = 29$ 周期（若是将链上传输计入 $t_r$ 的口径，则 $T_{\text{SF}} = H \cdot 1$ 与 $T_{\text{WH}} = H + (1 - 1) = H$ <strong>完全相等</strong>）。</li>
+<li><strong>物理本质</strong>：流水线加速源自“让同一包的多个微片在不同链路上时间重叠”。对于仅有 1 个微片的短控制包，包内根本没有后续微片可供流水重叠，虫洞的包内流水优势自然消失——但在真实网络中，虫洞按微片释放资源的机制仍有助于缩短短包在队列中的等待排队时间。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>自测题 2：在 2D Mesh 中放宽一条转向的死锁构造，以及 1D Torus 日界线 VC 轨迹追踪</summary><div class="details-body"><p><strong>题目</strong>：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2：2D Mesh 放宽转向的死锁判定，以及 1D Torus 日界线 VC 轨迹追踪</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li>某工程师在设计 2D Mesh 路由器时，想在标准 XY 路由基础上“多开放一条 $N \to E$（北转东）转向”来增加一点路径灵活性，其余 $Y \to X$ 转向仍禁止。请判断这是否安全？若安全请证明；若不安全，请构造一组显式的死锁数据包集合或说明原因！</li>
-<li>紧接第 1 问，如果他同时开放了 <strong>$N \to E$</strong> 与 <strong>$S \to W$</strong> 两条转向，请构造一个 4 数据包的死锁环。</li>
-<li>在一个 4 节点 1D 单向环（节点 <code>0 -&gt; 1 -&gt; 2 -&gt; 3 -&gt; 0</code>）中，日界线设在链路 <code>3 -&gt; 0</code> 上。追踪一个从节点 <code>2</code> 发送到节点 <code>1</code> 的数据包所经过的 <code>(节点, VC)</code> 序列，并解释为什么该环使用 2 条 VC 绝对不会死锁。</li>
+<li>某架构师想在 2D Mesh 的标准 XY 路由基础上，<strong>仅额外开放一条 $N \to E$（北转东）转向</strong>来提升局部绕行灵活性，其余 $Y \to X$ 转向（$N \to W,\; S \to E,\; S \to W$）仍保持禁止。这会引入死锁吗？请给出严格判定。</li>
+<li>紧接第 1 问，如果他同时开放了 <strong>$N \to E$</strong> 与 <strong>$S \to W$</strong> 两条转向，请显式构造一个 4 数据包死锁环。</li>
+<li>在一个 4 节点 1D 单向环（<code>0 -&gt; 1 -&gt; 2 -&gt; 3 -&gt; 0</code>）中，日界线设在回绕链路 <code>3 -&gt; 0</code> 出口（即跨越节点 <code>0</code> 准备发往 <code>0 -&gt; 1</code> 时强制由 <code>VC0</code> 切至 <code>VC1</code>）。请追踪一个从节点 <code>2</code> 发往节点 <code>1</code> 的数据包经过的每一跳 <code>(链路, VC, 通道全序标号)</code>，并验证为什么 2 条 VC 绝对不会死锁。</li>
 </ol>
 <hr>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>仅额外开放 $N \to E$ 一条转向——出人意料地依然无死锁！</strong></p>
+<p><strong>仅额外开放 $N \to E$——依然严格无死锁！</strong></p>
 <ul>
-<li>检查 2D Mesh 中全部 8 种转向：
+<li>逐一检查 2D Mesh 中的两类闭合转向环：
 <ul>
-<li><strong>顺时针（CW）环</strong>需要全部 4 个转向：$N \to E,\; E \to S,\; S \to W,\; W \to N$。由于 $S \to W$ 仍被禁止，顺时针环在 $S \to W$ 处<strong>依然断开</strong>！</li>
-<li><strong>逆时针（CCW）环</strong>需要全部 4 个转向：$N \to W,\; W \to S,\; S \to E,\; E \to N$。其中 $N \to W$ 和 $S \to E$ 均被禁止，逆时针环<strong>依然断开</strong>！</li>
+<li><strong>顺时针（CW）环</strong>需要全部 4 个转向 $\{N \to E,\; E \to S,\; S \to W,\; W \to N\}$。由于 $S \to W$ 仍被禁止，顺时针环在 $S \to W$ 处<strong>依然彻底断开</strong>；</li>
+<li><strong>逆时针（CCW）环</strong>需要全部 4 个转向 $\{N \to W,\; W \to S,\; S \to E,\; E \to N\}$。其中 $N \to W$ 与 $S \to E$ 均被禁止，逆时针环同样断开。</li>
 </ul>
 </li>
-<li>事实上，仅禁止 $\{N \to W,\; S \to W\}$（West-First 规则）甚至同时允许 $N \to E$ 和 $S \to E$ 都是无死锁的！只要顺时针环与逆时针环各自至少缺失 1 条转向，CDG 就依然是无环图（DAG）。</li>
-</ul>
-</li>
-<li>
-<p><strong>若同时开放 $N \to E$ 与 $S \to W$——立刻发生顺时针死锁！</strong></p>
-<ul>
-<li>此时顺时针 4 种转向 $\{E \to S,\; S \to W,\; W \to N,\; N \to E\}$ 全部合法！</li>
-<li>在 $2 \times 2$ 子网格 $\{(0,0), (1,0), (1,1), (0,1)\}$ 中构造 4 个 4-Flit 虫洞数据包（假设每条链路缓冲深度仅容 1 包）：
-<ul>
-<li>$P_0$：源 $(0,1) \to$ 目的 $(1,0)$，已占据 $(0,1) \to (1,1)$ 的东行通道 $c_E$，在 $(1,1)$ 申请 $E \to S$ 转向进入 $c_S$；</li>
-<li>$P_1$：源 $(1,1) \to$ 目的 $(0,0)$，已占据 $(1,1) \to (1,0)$ 的南行通道 $c_S$，在 $(1,0)$ 申请 $S \to W$ 转向进入 $c_W$；</li>
-<li>$P_2$：源 $(1,0) \to$ 目的 $(0,1)$，已占据 $(1,0) \to (0,0)$ 的西行通道 $c_W$，在 $(0,0)$ 申请 $W \to N$ 转向进入 $c_N$；</li>
-<li>$P_3$：源 $(0,0) \to$ 目的 $(1,1)$，已占据 $(0,0) \to (0,1)$ 的北行通道 $c_N$，在 $(0,1)$ 申请 $N \to E$ 转向进入 $c_E$。</li>
-</ul>
-</li>
-<li>CDG 中形成闭合有向环 $c_E \to c_S \to c_W \to c_N \to c_E$，4 个数据包永久互锁死锁！</li>
+<li>只要顺时针环与逆时针环各自至少缺失 1 条转向（且不存在其他复合 8 字环，这在 Glass &amp; Ni 转向模型中已被证明当仅禁 $\{N \to W, S \to W\}$ 等规则时满足），CDG 依然是有向无环图。</li>
 </ul>
 </li>
 <li>
-<p><strong>4 节点 1D Torus 的日界线 VC 轨迹追踪</strong>：</p>
+<p><strong>同时开放 $N \to E$ 与 $S \to W$——立刻触发顺时针死锁！</strong></p>
 <ul>
-<li>数据包从节点 <code>2</code> 发往节点 <code>1</code>，路径为 <code>2 -&gt; 3 -&gt; 0 -&gt; 1</code>：
+<li>此时顺时针 4 种转向 $\{E \to S,\; S \to W,\; W \to N,\; N \to E\}$ 全部合法。</li>
+<li>在 $2 \times 2$ 子网格 $\{(0,0), (1,0), (1,1), (0,1)\}$ 中构造 4 个虫洞包（设每通道仅容 1 包）：
 <ul>
-<li>注入链路 <code>2 -&gt; 3</code>：使用 <strong><code>VC0</code></strong>（尚未跨日界线），通道标号 $\text{id}(0, 2) = 2$；</li>
-<li>跨越日界线链路 <code>3 -&gt; 0</code>：强制升级并申请 <strong><code>VC1</code></strong>（或在进入 <code>3 -&gt; 0</code> 时即切至 <code>VC1</code>，视日界线切点定义而定；常见定义在进入 <code>3 -&gt; 0</code> 时走 <code>VC0</code>，到达节点 <code>0</code> 准备发往 <code>0 -&gt; 1</code> 时切入 <code>VC1</code>）：
-<ul>
-<li>链路 <code>2 -&gt; 3</code>：<code>VC0</code>，标号 $\text{id}(0, 2) = 2$；</li>
-<li>链路 <code>3 -&gt; 0</code>：<code>VC0</code>，标号 $\text{id}(0, 3) = 3$；</li>
-<li>链路 <code>0 -&gt; 1</code>：跨越节点 <code>0</code> 后切入 <strong><code>VC1</code></strong>，标号 $\text{id}(1, 0) = 4$；</li>
-<li>抵达节点 <code>1</code> 后立即退出网络被吸收。</li>
+<li>$P_0$：$(0,1) \to (1,0)$，占住东行通道 $c_E$，在 $(1,1)$ 申请 $E \to S$ 进入 $c_S$；</li>
+<li>$P_1$：$(1,1) \to (0,0)$，占住南行通道 $c_S$，在 $(1,0)$ 申请 $S \to W$ 进入 $c_W$；</li>
+<li>$P_2$：$(1,0) \to (0,1)$，占住西行通道 $c_W$，在 $(0,0)$ 申请 $W \to N$ 进入 $c_N$；</li>
+<li>$P_3$：$(0,0) \to (1,1)$，占住北行通道 $c_N$，在 $(0,1)$ 申请 $N \to E$ 进入 $c_E$。</li>
 </ul>
 </li>
+<li>CDG 出现闭合环 $c_E \to c_S \to c_W \to c_N \to c_E$，四包永久互锁。</li>
 </ul>
 </li>
-<li><strong>严格无死锁原因</strong>：全网通道形成唯一严格递增序列 $(0,0) < (0,1) < (0,2) < (0,3) < (1,0) < (1,1) < (1,2)$（链路 <code>3-&gt;0</code> 在 <code>VC1</code> 上永不被使用，因为没有包需要绕行超过一整圈）。由于通道全序无回边，CDG 退化为一条简单有向链，彻底杜绝一维环路死锁。</li>
+<li>
+<p><strong>4 节点 1D Torus 日界线 VC 轨迹追踪</strong>：</p>
+<ul>
+<li>从节点 <code>2</code> 到节点 <code>1</code> 的路径为 <code>2 -&gt; 3 -&gt; 0 -&gt; 1</code>，全序标号定义为 $\text{id}(v, i) = 4v + i$：
+<ul>
+<li><strong>第 1 跳</strong>：链路 <code>2 -&gt; 3</code>，注入 <strong><code>VC0</code></strong>，标号 $\text{id}(0, 2) = 2$；</li>
+<li><strong>第 2 跳</strong>：链路 <code>3 -&gt; 0</code>，沿 <strong><code>VC0</code></strong> 跨越回绕链路，标号 $\text{id}(0, 3) = 3$；</li>
+<li><strong>第 3 跳</strong>：经节点 <code>0</code> 跨越日界线，强制升级至 <strong><code>VC1</code></strong> 进入链路 <code>0 -&gt; 1</code>，标号 $\text{id}(1, 0) = 4$；</li>
+<li>抵达目标节点 <code>1</code> 后立即退出网络被吸收。</li>
+</ul>
+</li>
+<li><strong>无环验证</strong>：全网所有合法通道转移严格沿单调链 $(0,0) < (0,1) < (0,2) < (0,3) < (1,0) < (1,1) < (1,2)$ 递增，通道 <code>(1, 3)</code> 永不被使用（任何包最多跨日界线一次），彻底杜绝一维环路死锁。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>自测题 3：三跳目录一致性协议（L11）跑在无死锁 XY Mesh（L15）上的协议级死锁诊断</summary><div class="details-body"><p><strong>题目</strong>：某 16 核芯片采用严格无死锁的 <strong>2D Mesh + XY 路由</strong>，其上运行 L11 讲过的三跳目录一致性协议（包含三类消息：<code>GetM</code> 请求、<code>Fwd-GetM</code> 目录转发干预、<code>Data</code> 响应数据）。为了节省路由器 SRAM，架构师将所有三类消息全部放进 <strong>同一个虚拟网络（1 个 VC 类）</strong>，且每个节点网络接口（NI）仅支持顺序处理输入队列队头消息。</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3：三跳目录一致性协议（Lecture 11）跑在无死锁 2D Mesh / 2D Torus 上的死锁诊断与 VC 核算</summary>
+<div class="details-body"><p><strong>题目</strong>：
+某 16 核芯片采用严格无死锁的 <strong>2D Mesh + XY 路由</strong>，运行 <a href="../11_directorycoherence/">Lecture 11</a> 的三跳目录一致性协议（包含 <code>GetM</code> 请求、<code>FwdGetM</code> 转发干预、<code>Data</code> 数据回复三类消息）。为节省 SRAM，架构师将三类消息全部塞进<strong>同一个虚拟网络</strong>（每链路仅 1 条 VC），且节点网络接口（NI）按 FIFO 顺序处理输入队头。</p>
 <ol>
-<li>请构造一个仅涉及 2 个节点（Node A 与 Node B）的最小协议级死锁场景，说明即便底层 XY 路由无死锁，芯片仍会彻底卡死。</li>
-<li>为了彻底消除该三跳目录协议中的协议级死锁，最少需要配置多少个相互独立的虚拟网络（Message-Class VCs）？如果系统同时改用 <strong>2D Torus + XY 路由</strong>，每条物理链路总共至少需要配置多少个虚拟通道（VCs）？</li>
+<li>构造一个仅涉及 2 个节点（Node A 与 Node B）的最小协议级死锁场景，解释为什么底层 XY 路由无环也救不了整颗芯片。</li>
+<li>若要从硬件结构上彻底根治该三跳目录协议的协议级死锁，最少需要配置多少个相互独立的虚拟网络（Message-Class VNs）？</li>
+<li>如果将底层互连升级为 <strong>2D Torus + XY 路由</strong>，同时还希望在普通流量上叠加 <strong>1 套自适应加速 VC</strong>（利用 Duato 逃生通道定理），每条物理链路总共至少需要配置多少个虚拟通道？</li>
 </ol>
 <hr>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>最小 2 节点协议级死锁追踪</strong>：</p>
+<p><strong>最小 2 节点协议级死锁构造</strong>：</p>
 <ul>
-<li>假设 Node A 同时作为核心发起方和一部分地址的 Home Directory，Node B 同理。</li>
-<li>在高突发写缺失下，Node A 不断向 Node B（Home）发送 <code>GetM</code> 请求，同时 Node B 也不断向 Node A（Home）发送 <code>GetM</code> 请求，直至 A 与 B 之间来回路径上的所有 XY 路由器输入缓冲全部被 <code>GetM</code> 请求塞满。</li>
-<li>此时 Node B 的目录控制器读取队头的 <code>GetM</code>（来自 A），发现该缓存行被其他核持有（或就在主存），为了处理并消费掉这条 <code>GetM</code>，Node B 必须向网络注入一条 <code>Fwd-GetM</code> 或 <code>Data</code> 响应包。</li>
-<li>然而，由于只有 1 个共享 VC，Node B 的输出网络缓冲区已被大量等待发往 Node A 的 <code>GetM</code> 彻底占满，Node B 无法注入回复包 $\Rightarrow$ Node B 无法消费队头 <code>GetM</code> $\Rightarrow$ 指向 B 的路径无法腾出缓冲。</li>
-<li>对称地，Node A 的目录控制器也因网络被 <code>GetM</code> 填满而无法发出回复包给 Node B。双方陷入“必须先发出 Reply/Fwd 才能腾空 Input Queue 消费 Req，但网络缓冲全被未消费的 Req 塞死”的<strong>协议级死锁</strong>！</li>
+<li>Node A 与 Node B 各自既是发起读写的处理器核心，又是不同物理地址区间的 Home Directory。</li>
+<li><strong>僵局形成</strong>：A 向 B 连续突发大量 <code>GetM</code> 请求（填满 A→B 全部链路缓冲与 B 的 NI 输入队列），同时 B 也向 A 连续突发大量 <code>GetM</code> 请求（填满 B→A 全部链路缓冲与 A 的 NI 输入队列）。</li>
+<li><strong>循环互锁</strong>：B 准备处理队头来自 A 的 <code>GetM</code> 时，必须把 <code>Data</code>（或 <code>FwdGetM</code>）塞进 B→A 的输出网络队列；但 B→A 已被 B 发出的 <code>GetM</code> 彻底堵死，而那些 <code>GetM</code> 又卡在 A 的输入队列里等待 A 处理并向 A→B 发送 <code>Data</code>！双方都在等对方先吞下自己的请求，形成跨节点因果闭环死锁——底层 XY 路由全程没走过任何违法转向，却依然全片卡死。</li>
 </ul>
 </li>
 <li>
-<p><strong>虚拟网络数与 2D Torus 总 VC 数计算</strong>：</p>
+<p><strong>三跳目录协议所需最少虚拟网络数</strong>：</p>
 <ul>
-<li><strong>最小虚拟网络（消息类）数</strong>：考察三跳协议中终端节点内部的消息因果链：
-\[\texttt{Request (GetM)} \;\xrightarrow{\text{在 Home 节点生成}}\; \texttt{Forward (Fwd-GetM)} \;\xrightarrow{\text{在 Owner 节点生成}}\; \texttt{Reply (Data)} \;\xrightarrow{\text{在 Requester 直接吸收}}\; \text{Sink}\]
-该依赖链长度为 <strong>3 级</strong>，因此<strong>最少需要 3 个相互独立的虚拟网络（VN0 = Request、VN1 = Forward、VN2 = Reply）</strong>，确保低层级消息绝不会阻塞高层级消息的排空（注意：若把 Request 与 Forward 混在同一 VN，则 Home 节点处理 Req 需发 Fwd，依然会产生两跳环路死锁！）。</li>
-<li><strong>若切换至 2D Torus + XY 路由时的总物理 VC 数</strong>：
+<li>必须严格按消息因果依赖深度划分 <strong>$V_{\text{proto}} = \mathbf{3}$ 个独立虚拟网络</strong>：
 <ul>
-<li>协议级防死锁需要 <strong>3 个虚拟网络（VNs）</strong>；</li>
-<li>在 2D Torus 中，<strong>每一个虚拟网络内部</strong>的 $X$ 环与 $Y$ 环都存在回绕死锁风险，因此每个 VN 都需要独立的 <strong>2 条日界线 VC</strong>（<code>VC0</code> 与 <code>VC1</code>）来打破一维环路！</li>
-<li>两类防死锁维度呈<strong>笛卡尔乘积</strong>关系，故每条物理链路至少需要：
-\[N_{\text{VC, total}} = 3\text{ (协议消息类)} \times 2\text{ (Torus 日界线防死锁)} = \mathbf{6\text{ 个虚拟通道 / 物理链路}}\]
-这一乘法爆炸效应也直观解释了为什么真实众核芯片在选用 Torus 与复杂多跳一致性协议时，必须精细权衡片上路由器缓冲的面积与功耗开销。</li>
+<li><code>VN0</code>：Request（<code>GetS</code>、<code>GetM</code>、<code>PutM</code>）；</li>
+<li><code>VN1</code>：Forward / Intervention（<code>FwdGetS</code>、<code>FwdGetM</code>、<code>Inv</code>）；</li>
+<li><code>VN2</code>：Reply / Response（<code>Data</code>、<code>Inv-Ack</code>、<code>PutAck</code>，作为无出度汇点 Sink 保证永远可排空）。</li>
 </ul>
 </li>
+<li>在 2D Mesh + XY 路由上（$V_{\text{route}} = 1$），每物理链路至少需要 $3 \times 1 = \mathbf{3\text{ VCs}}$。</li>
+</ul>
+</li>
+<li>
+<p><strong>升级为 2D Torus + XY 逃生通道 + 1 套自适应 VC 的总 VC 核算</strong>：</p>
+<ul>
+<li>在 2D Torus 上，每个独立虚拟网络内部为了保证路由层无死锁，单靠 XY 逃生路由就需要 $V_{\text{escape}} = 2$ 条日界线 VC（<code>VC0</code> 与 <code>VC1</code>）；</li>
+<li>再为每个虚拟网络叠加 $1$ 条自由自适应加速通道（<code>VC_adapt</code>，受阻时可随时转入对应虚拟网络的 2 条日界线逃生 VC 之一，满足 Duato 定理），则每个虚拟网络需 $2 + 1 = 3$ 条路由 VC；</li>
+<li>乘以 3 个互不干扰的协议虚拟网络，每条物理链路最少总计需要：
+\[V_{\text{total}} = 3 \text{ (Protocol VNs)} \times (2 \text{ Dateline Escape VCs} + 1 \text{ Adaptive VC}) = \mathbf{9\text{ VCs / physical link}}\]</li>
+<li>这也直观揭示了为何真实商用片上 NoC 通常偏爱 <strong>2D Mesh</strong> 而非 2D Torus：在同等协议复杂度下，Mesh 能直接省下近一半的路由器 VC 状态机与缓冲开销！</li>
 </ul>
 </li>
 </ol>
-</div></details>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 4：Credit 往返延迟引发的单流带宽腰斩诊断与 Valiant 随机路由权衡</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>某片上 2D Mesh 路由器的单链路物理带宽为 $32\text{ GB/s}$（每周期传 1 个 Flit），每个输入端口总 SRAM 缓冲容量固定为 <strong>12 Flits</strong>。实测单跳信用往返延迟为 $T_{\text{credit\_RTT}} = 6\text{ cycles}$（前向链路 1 周期 + 下游路由器转发释放 4 周期 + 反向 Credit 返回 1 周期）。架构师对比了两种缓冲切分方案：
+<ul>
+<li><strong>方案 A</strong>：划分为 <strong>2 个 VC</strong>，每 VC 深度 6 Flits；</li>
+<li><strong>方案 B</strong>：划分为 <strong>6 个 VC</strong>，每 VC 深度 2 Flits。
+在网络空载、仅有一条单流连续发射长数据包时，分别计算方案 A 与方案 B 能达到的<strong>最高有效链路带宽</strong>与<strong>物理链路利用率</strong>。</li>
+</ul>
+</li>
+<li>在 $8 \times 8$ 2D Torus 上运行全网转置通信（节点 $(x, y)$ 持续向节点 $(y, x)$ 发流），解释为什么把 XY 路由替换为 <strong>Valiant 随机路由</strong>能大幅提升高负载吞吐，但又为什么在低负载延迟敏感型场景下往往得不偿失？</li>
+</ol>
+<hr>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>两种缓冲切分方案的单流峰值带宽核算</strong>：</p>
+<ul>
+<li>在基于信用的流控下，上游每发 1 个 Flit 扣 1 点 Credit，该点 Credit 需等待 $T_{\text{credit\_RTT}} = 6$ 周期后才返还。因此在任意长度为 $6$ 周期的滑动窗口内，单条 VC 最多只能发射 $\min(B_{\text{vc}},\; T_{\text{credit\_RTT}})$ 个 Flit：
+\[\text{单流有效链路利用率} = \min\left(1,\; \frac{B_{\text{vc}}}{T_{\text{credit\_RTT}}}\right)\]</li>
+<li><strong>方案 A</strong>（$B_{\text{vc}} = 6$ Flits）：
+<ul>
+<li>利用率 $= \min(1, 6/6) = \mathbf{100\%}$；</li>
+<li>最高有效带宽 $= 32 \times 100\% = \mathbf{32.0\text{ GB/s}}$（第 1 个 Flit 的 Credit 恰好在第 7 周期到达，实现零气泡满速流水）。</li>
+</ul>
+</li>
+<li><strong>方案 B</strong>（$B_{\text{vc}} = 2$ Flits）：
+<ul>
+<li>利用率 $= \min(1, 2/6) = \mathbf{33.3\%}$；</li>
+<li>最高有效带宽 $= 32 \times \frac{1}{3} \approx \mathbf{10.67\text{ GB/s}}$（每发 2 周期就必须强制停顿 4 周期干等 Credit，高达 $66.7\%$ 的昂贵链路带宽白白荒废！）。</li>
+</ul>
+</li>
+<li><strong>工程结论</strong>：片上路由器增加 VC 数量以对抗 HoL 阻塞时，必须同步确保单 VC 深度不跌破 $T_{\text{credit\_RTT}}$；否则单流吞吐反而崩溃。</li>
+</ul>
+</li>
+<li>
+<p><strong>Valiant 随机路由在转置流量与低负载场景下的双刃剑效应</strong>：</p>
+<ul>
+<li><strong>高负载对抗流量收益</strong>：在转置模式 $(x, y) \to (y, x)$ 下，XY 路由迫使整行 $(x, *)$ 的流量全部先汇集到对角线节点 $(y, y)$ 再沿列下行，对角线附近少数链路瞬间过载，其余大量链路长期闲置，吞吐量远低于对分带宽。Valiant 算法把每条流随机中转至全网任意节点 $R$，将高度病态的局部热点彻底打平为均匀流量，使全网所有链路均衡分担负载，把饱和吞吐量一举拉升至理论对分带宽的 $50\%$ 以上。</li>
+<li><strong>低负载与局部性代价</strong>：Valiant 路由完全无视源与目的原本的物理邻近性——哪怕源和目的紧挨着仅距 1 跳，数据包也会被强行绕远路抛到全网另一端的随机节点 $R$ 再折返。这不仅使<strong>零负载平均延迟翻倍</strong>（从 $H_{\text{avg}} = 4$ 跳恶化为 $8$ 跳），更让全网动态导线翻转功耗与总链路占空比直接翻倍。因此现代体系结构往往采用<strong>最小自适应路由</strong>或<strong>局部/全局混合随机路由</strong>（如 UGAL）来兼顾低负载局部性与高负载抗热点能力。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<hr>
+<p><strong>延伸阅读与课程衔接</strong>：至此，我们完整打通了多核机器底层硬件的两大支柱——缓存一致性（<a href="../10_cachecoherence/">Lecture 10</a>–<a href="../12_snoopimpl/">Lecture 12</a>）与片上/集群互连网络（本讲）。下一讲 <a href="../16_synchronization/">Lecture 16：硬件同步原语与锁实现</a> 将直接利用本讲的互连带宽与拥塞视角，剖析高竞争自旋锁为何在总线与 Mesh 上引发灾难性失效风暴，以及 MCS 队列锁如何化广播争用为点对点接力；而在 <a href="../21_dl_data_parallel/">Lecture 21</a> 与 <a href="../23_dl_model_pipeline/">Lecture 23</a> 中，你将在 GPU NVSwitch、TPU 3D Torus 与 InfiniBand Fat-Tree 上再次亲眼见证本讲每一个拓扑公式的决定性威力。</p>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -630,7 +843,7 @@ XY 路由强制所有数据包<strong>先走完 $X$ 维度（东 $E$ 或西 $W$�
         <a class="pager-card next" href="../16_synchronization/"><span class="pager-dir">下一节 (Lec 16) →</span><span class="pager-title">L16 同步原语与锁实现</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-全栈体系结构定位互连如何主导性能与可扩展性">1. 全栈体系结构定位：互连如何主导性能与可扩展性</a></li><li class="toc-h2"><a href="#2-主流拓扑闭式公式推导与交互计算器">2. 主流拓扑闭式公式推导与交互计算器</a></li><li class="toc-h3"><a href="#21-双向环bidirectional-ringn-节点">2.1 双向环（Bidirectional Ring，$N$ 节点）</a></li><li class="toc-h3"><a href="#22-二维网格2d-meshn-k-times-k">2.2 二维网格（2D Mesh，$N = k \times k$）</a></li><li class="toc-h3"><a href="#23-二维环面2d-torusn-k-times-kk-为偶数">2.3 二维环面（2D Torus，$N = k \times k$，$k$ 为偶数）</a></li><li class="toc-h3"><a href="#24-超立方体n-d-hypercuben-2n">2.4 超立方体（$n$-D Hypercube，$N = 2^n$）</a></li><li class="toc-h3"><a href="#25-胖树与-clos-网络fat-tree-folded-clos">2.5 胖树与 Clos 网络（Fat-Tree / Folded Clos）</a></li><li class="toc-h2"><a href="#3-交换流控机制与零负载延迟zero-load-latency推导">3. 交换流控机制与零负载延迟（Zero-Load Latency）推导</a></li><li class="toc-h3"><a href="#31-存储转发-vs-虚切通-vs-虫洞流控的延迟公式">3.1 存储转发 vs. 虚切通 vs. 虫洞流控的延迟公式</a></li><li class="toc-h3"><a href="#32-虫洞流控时空流水线图解对比存储转发">3.2 虫洞流控时空流水线图解（对比存储转发）</a></li><li class="toc-h2"><a href="#4-路由算法通道依赖图cdg与死锁数学证明">4. 路由算法、通道依赖图（CDG）与死锁数学证明</a></li><li class="toc-h3"><a href="#41-死锁判定定理通道依赖图channel-dependency-graph-cdg">4.1 死锁判定定理：通道依赖图（Channel Dependency Graph, CDG）</a></li><li class="toc-h3"><a href="#42-证明-1xy-维序路由如何打破-2d-mesh-中的-4-转向死锁环">4.2 证明 1：XY 维序路由如何打破 2D Mesh 中的 4-转向死锁环？</a></li><li class="toc-h3"><a href="#43-证明-2为什么-2d-torus-在-xy-路由下仍会死锁日界线逃生-vc-证明">4.3 证明 2：为什么 2D Torus 在 XY 路由下仍会死锁？日界线逃生 VC 证明</a></li><li class="toc-h3"><a href="#44-证明-3协议级死锁requestreply-deadlock与虚拟网络message-class-vcs">4.4 证明 3：协议级死锁（Request/Reply Deadlock）与虚拟网络（Message-Class VCs）</a></li><li class="toc-h3"><a href="#45-路由策略扩展valiant-随机路由自适应路由与逃生-vcduato-协议">4.5 路由策略扩展：Valiant 随机路由、自适应路由与逃生 VC（Duato 协议）</a></li><li class="toc-h2"><a href="#5-路由器微架构与虚拟通道vc交叉开关管线">5. 路由器微架构与虚拟通道（VC）交叉开关管线</a></li><li class="toc-h2"><a href="#6-深度推导与实战自测题">6. 深度推导与实战自测题</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与第一性原理直觉">一、核心脉络与第一性原理直觉</a></li><li class="toc-h3"><a href="#11-为什么现代众核芯片必然抛弃共享总线">1.1 为什么现代众核芯片必然抛弃共享总线？</a></li><li class="toc-h3"><a href="#12-互连网络的四大基本构件与三层设计空间">1.2 互连网络的四大基本构件与三层设计空间</a></li><li class="toc-h3"><a href="#13-刻画拓扑的五大核心结构属性">1.3 刻画拓扑的五大核心结构属性</a></li><li class="toc-h2"><a href="#二主流互连拓扑的闭式数学推导与真机演进">二、主流互连拓扑的闭式数学推导与真机演进</a></li><li class="toc-h3"><a href="#21-交互实验台ring2d-mesh-与-2d-torus-扩展性直观对比">2.1 交互实验台：Ring、2D Mesh 与 2D Torus 扩展性直观对比</a></li><li class="toc-h3"><a href="#22-小规模极端方案shared-bus-与-crossbar">2.2 小规模极端方案：Shared Bus 与 Crossbar</a></li><li class="toc-h3"><a href="#23-低维度片上拓扑bidirectional-ring2d-mesh-与-2d-torus">2.3 低维度片上拓扑：Bidirectional Ring、2D Mesh 与 2D Torus</a></li><li class="toc-h3"><a href="#24-对数直径与满对分带宽拓扑hypercube多级对数网络与-fat-tree-clos">2.4 对数直径与满对分带宽拓扑：Hypercube、多级对数网络与 Fat-Tree / Clos</a></li><li class="toc-h3"><a href="#25-七类核心拓扑横向决策矩阵">2.5 七类核心拓扑横向决策矩阵</a></li><li class="toc-h2"><a href="#三缓冲交换流控与零负载延迟推导">三、缓冲、交换流控与零负载延迟推导</a></li><li class="toc-h3"><a href="#31-电路交换-vs-分组交换以及通信的四级粒度">3.1 电路交换 vs. 分组交换，以及通信的四级粒度</a></li><li class="toc-h3"><a href="#32-存储转发虚切通与虫洞流控的零负载延迟建模">3.2 存储转发、虚切通与虫洞流控的零负载延迟建模</a></li><li class="toc-h3"><a href="#33-队头阻塞虚拟通道与路由器-5-级微架构管线">3.3 队头阻塞、虚拟通道与路由器 5 级微架构管线</a></li><li class="toc-h2"><a href="#四路由算法通道依赖图与死锁数学证明">四、路由算法、通道依赖图与死锁数学证明</a></li><li class="toc-h3"><a href="#41-死锁判定基石通道依赖图cdg与-dally-seitz-定理">4.1 死锁判定基石：通道依赖图（CDG）与 Dally-Seitz 定理</a></li><li class="toc-h3"><a href="#42-证明-1xy-维序路由为何能打破-2d-mesh-的-4-转向死锁环">4.2 证明 1：XY 维序路由为何能打破 2D Mesh 的 4-转向死锁环？</a></li><li class="toc-h3"><a href="#43-证明-2为什么-2d-torus-跑-xy-路由依然会死锁日界线逃生-vc-证明">4.3 证明 2：为什么 2D Torus 跑 XY 路由依然会死锁？日界线逃生 VC 证明</a></li><li class="toc-h3"><a href="#44-证明-3协议级死锁requestreply-deadlock与虚拟网络隔离">4.4 证明 3：协议级死锁（Request/Reply Deadlock）与虚拟网络隔离</a></li><li class="toc-h3"><a href="#45-负载均衡自适应路由活锁与逃生-vc">4.5 负载均衡、自适应路由、活锁与逃生 VC</a></li><li class="toc-h3"><a href="#46-现代互连前沿chiplet3d-堆叠光互连与可重构-noc">4.6 现代互连前沿：Chiplet、3D 堆叠、光互连与可重构 NoC</a></li><li class="toc-h2"><a href="#五常见工程误区与体系结构排雷">五、常见工程误区与体系结构排雷</a></li><li class="toc-h2"><a href="#六互动自测与硬核工程思考题">六、互动自测与硬核工程思考题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

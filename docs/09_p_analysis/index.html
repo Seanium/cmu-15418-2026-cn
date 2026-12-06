@@ -75,347 +75,692 @@
           <a href="../guide/09_p_analysis/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲对应 CMU 15-418/15-618（Fall 2026）<strong>Lecture 09（原始课件编号 Lecture 14：<code>09_p_analysis.pdf</code>，共 60 页）</strong>，主题为<strong>负载驱动的性能评估与并行程序性能量化分析（Workload-Driven Performance Evaluation &amp; Parallel Program Performance Analysis）</strong>。内容系统涵盖并行性能度量体系、固定问题规模分析陷阱与超线性加速、强扩展与弱扩展（问题受限 PC、时间受限 TC、内存受限 MC）、Work/Span 并行模型与 Brent/Amdahl/Gustafson 定律、缩尺调试原则、高水位线（High Watermarks）与 Roofline 瓶颈诊断方法，以及基于 <code>top</code>、<code>time</code>、<code>gprof</code>、<code>perf</code> 硬件性能计数器与反汇编的 <code>paraGraph</code> 实战性能剖析。</p>
+      <article class="prose"><p>本讲对应 <strong>CMU 15-418 / 15-618（Fall 2026）</strong> 课件 <code>09_p_analysis.pdf</code>（原课件封面标注为 Lecture 14：<em>Workload-Driven Performance Evaluation</em>，共 60 页）。在前面两讲系统讨论并行程序的工作分配、局部性、通信代价与争用优化（参见 <a href="../07_progperf1/">性能优化（一）</a> 与 <a href="../08_progperf2/">性能优化（二）</a>）的基础上，本讲聚焦<strong>负载驱动的性能评估</strong>与<strong>并行程序实战性能剖析</strong>，全面覆盖性能度量指标、固定规模加速比陷阱与超线性加速、强扩展与弱扩展、三种资源约束扩展模型（问题受限 PC、时间受限 TC、内存受限 MC）、缩尺调试原则、高水位线（High Watermarks）瓶颈诊断策略，以及以 <code>paraGraph</code> 图计算框架为实例的 <code>top</code>、<code>time</code>、<code>gprof</code>、<code>perf</code> 硬件计数器与指令级反汇编性能剖析全流程。下文严格按原课件第 1 至 60 页逐页对照呈现完整中文精译与图示解析。</p>
 <hr>
-<h2 id="一性能度量体系与并行架构设计起点slides-14">一、性能度量体系与并行架构设计起点（Slides 1–4）</h2>
-<p>设想你入职一家芯片公司，第一天主管交给你一项任务：由你主导设计下一代并行处理器，并指定了公司最核心的应用负载，要求你“在该应用上展示出卓越的性能”。面对这一需求，体系结构工程师必须首先明确：<strong>如何衡量一个并行设计是否优秀？</strong></p>
-<p>并行计算领域的性能度量通常分为三个核心维度：</p>
-<ol>
-<li><strong>绝对性能（Absolute Performance）</strong>
-<ul>
-<li>最常见指标为<strong>挂钟执行时间（Wall Clock Time）</strong>。</li>
-<li>另一类常见指标为吞吐率，例如<strong>每秒操作数（Operations per Second，如 FLOP/s、TEPS）</strong>。</li>
-</ul>
-</li>
-<li><strong>加速比（Speedup）</strong>：衡量并行化带来的性能提升。
-\[\text{Speedup}(P) = \frac{T_1}{T_P} = \frac{\text{Throughput}_P}{\text{Throughput}_1}\]
-即串行程序在单处理器上的执行时间与并行程序在 $P$ 个处理器上的执行时间之比（等价于 $P$ 个处理器的每秒操作数除以单处理器的每秒操作数）。</li>
-<li><strong>效率（Efficiency）</strong>：衡量单位硬件或成本资源所换取的性能。
-<ul>
-<li>并行效率常定义为 $E(P) = \frac{\text{Speedup}(P)}{P}$。</li>
-<li>在芯片与系统工程中，更广义的效率是<strong>单位资源性能（Performance per Unit Resource）</strong>，例如：单位芯片面积的每秒操作数（ops/s per $\text{mm}^2$）、每美元性能（ops/s per dollar）以及每瓦特性能（ops/s per watt）。</li>
-</ul>
-</li>
-</ol>
+<h2 id="一课程导入与并行性能度量基础slides-0104">一、课程导入与并行性能度量基础（Slides 01–04）</h2>
+<h3 id="slide-01-课程封面负载驱动的性能评估">Slide 01 · 课程封面：负载驱动的性能评估</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-01.jpg" alt="Slide 01：课程封面——负载驱动的性能评估" loading="lazy" /><figcaption>Slide 01：课程封面——负载驱动的性能评估</figcaption></figure>
+<p><strong>第 14 讲（Lecture 14）</strong>
+<strong>负载驱动的性能评估</strong>（<em>Workload-Driven Performance Evaluation</em>）</p>
+<p>并行计算机体系结构与编程（<em>Parallel Computer Architecture and Programming</em>）
+CMU 15-418 / 15-618，2026 年秋季学期（Fall 2026）</p>
 <hr>
-<h2 id="二固定问题规模分析的陷阱与超线性加速slides-59">二、固定问题规模分析的陷阱与超线性加速（Slides 5–9）</h2>
-<h3 id="21-ocean-2d-网格模拟的加速比反常现象slides-56">2.1 Ocean 2D 网格模拟的加速比反常现象（Slides 5–6）</h3>
-<p>以经典的海洋环流模拟应用（Ocean Simulation，2D 网格求解器）在 32 核 SGI Origin 2000 机器上的实测加速比为例（数据来源：Culler, Singh, and Gupta）：当网格规模固定为 $258 \times 258$ 时，随着处理器数量 $P$ 从 1 增至 32，加速比不仅远低于理想线性值，在核数增加到一定程度后甚至出现停滞与倒退。</p>
-<p>回顾 Ocean 求解器的 2D 分块任务分配（2D Blocked Assignment）：将一个 $N \times N$ 的网格（共 $N^2$ 个元素）均匀划分为 $\sqrt{P} \times \sqrt{P}$ 个子块分配给 $P$ 个处理器（如 $P_1 \sim P_9$ 对应 $3 \times 3$ 划分）：</p>
+<h3 id="slide-02-课程提醒作业-2-设计讨论">Slide 02 · 课程提醒：作业 2 设计讨论</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-02.jpg" alt="Slide 02：课程提醒——与助教进行作业 2 设计讨论" loading="lazy" /><figcaption>Slide 02：课程提醒——与助教进行作业 2 设计讨论</figcaption></figure>
+<p><strong>课程提醒</strong>（<em>Reminders</em>）</p>
 <ul>
-<li><strong>每个处理器计算的元素数</strong>：
-\[N_{\text{comp}} = \frac{N^2}{P}\]</li>
-<li><strong>每个处理器需要通信的边界（Halo/Ghost Cell）元素数</strong>：
-\[N_{\text{comm}} \approx 4 \cdot \frac{N}{\sqrt{P}}\]</li>
-<li><strong>算术强度（计算与通信比，Arithmetic Intensity）</strong>：
-\[\text{AI} \propto \frac{N^2 / P}{4 N / \sqrt{P}} = \frac{N}{4\sqrt{P}}\]</li>
-</ul>
-<p>由此可见，<strong>当问题规模 $N$ 较小时，算术强度很低，通信开销占比随 $\sqrt{P}$ 迅速放大</strong>。</p>
-<h3 id="22-问题过小与问题过大的双向陷阱slides-79">2.2 问题过小与问题过大的双向陷阱（Slides 7–9）</h3>
-<p>对比 Ocean 在 32 核 SGI Origin 2000 上运行不同网格规模的表现：</p>
-<ol>
-<li>
-<p><strong>问题规模过小（Too Small a Problem）</strong>：</p>
-<ul>
-<li>当网格为 $258 \times 258$ 并运行在 32 个处理器上时，每个处理器仅分到约 $310$ 个网格单元（而 $1\text{K} \times 1\text{K}$ 网格在 32 个处理器上每核约有 $32\text{K}$ 个网格单元）。</li>
-<li>此时并行收益完全消失，甚至出现轻微减速（Slowdown）。根本原因在于问题规模相对于机器规模过小，<strong>通信-计算比过高</strong>，同步与通信开销压倒了并行计算收益。</li>
-<li>此外，评估小规模问题在大型并行机上的扩展性往往缺乏实际意义——这类小问题在单核上可能本身就已运行得足够快。</li>
-</ul>
-</li>
-<li>
-<p><strong>问题规模过大与超线性加速（Too Large a Problem &amp; Super-linear Speedup）</strong>：</p>
-<ul>
-<li>若为了适配大机器而选择一个极大的固定问题规模，在 32 核 SGI Origin 2000 上反而可能观察到<strong>超过理想线性的超线性加速（Super-linear Speedup，$\text{Speedup}(P) > P$）</strong>。</li>
-<li><strong>缓存容量效应（Cache Capacity Effect）</strong>：当处理器数量 $P$ 足够大时，每个处理器分得的网格子块（关键工作集，Key Working Set）缩小到能够完整装入该处理器的私有缓存（L2/L3 Cache）中，访存延迟大幅骤降；而在单核或少核执行时，整个工作集远超单核缓存容量，导致频繁的缓存容量未命中（Capacity Misses）与主存访问。</li>
-<li><strong>主存溢出与磁盘抖动（Thrashing to Disk）</strong>：另一个极端案例是问题规模超出单机物理内存容量，导致单核运行时不断发生虚拟内存换页与磁盘抖动；此时若在拥有更多总内存的大型并行机上运行，测得的加速比会显得“极其惊人”，但这并非纯粹的算力并行收益，而是内存容量差异造成的基线失真。</li>
-</ul>
-</li>
-</ol>
-<figure class="book-figure"><img src="../assets/images/09_p_analysis_s09.png" alt="Slide 9：理解扩展性——问题规模与机器规模的复杂交互及固定规模评估的双向陷阱" loading="lazy" /><figcaption>Slide 9：理解扩展性——问题规模与机器规模的复杂交互及固定规模评估的双向陷阱</figcaption></figure>
-<p>如图（Slide 9）所示，<strong>问题规模与并行计算机规模之间存在复杂的交互作用</strong>，会显著影响负载均衡、并行开销、算术强度与数据访问局部性，且这种影响高度依赖具体应用。因此，<strong>随着机器规模增大而同步扩大问题规模往往更为合理</strong>——在许多场景下，购买更大规模的机器是为了计算<strong>更多</strong>内容，而不仅仅是为了更快地计算同一个小问题。</p>
-<hr>
-<h2 id="三并行理论模型与扩展性法则work-spanbrentamdahl-与-gustafson">三、并行理论模型与扩展性法则（Work / Span、Brent、Amdahl 与 Gustafson）</h2>
-<p>在进入三种资源约束扩展模型的推导之前，并行程序性能分析建立在以下四项基础量化模型之上（Slide 42 进一步重访了 Amdahl 定律在热点剖析中的指导作用）：</p>
-<h3 id="31-work-spandag模型与-brent-定理">3.1 Work-Span（DAG）模型与 Brent 定理</h3>
-<p>将任意并行计算的执行过程抽象为有向无环图（DAG）$G = (V, E)$，每个节点代表一个单位时间的基本操作，有向边代表操作间的数据或控制依赖：</p>
-<ul>
-<li><strong>工作量（Work，$W$ 或 $T_1$）</strong>：完成全部计算所需的总操作数，即单处理器执行时间 $T_1 = |V|$。</li>
-<li><strong>跨度 / 关键路径长度（Span，$D$ 或 $T_\infty$）</strong>：DAG 中从起点到终点的最长依赖路径长度，即拥有无限多处理器时的最短执行时间 $T_\infty$。</li>
-<li><strong>平均并行度（Parallelism）</strong>：$\frac{T_1}{T_\infty}$，表示算法本身在理论上能够有效利用的最大处理器数量上界。</li>
-</ul>
-<p>在忽略调度与通信开销的理想 PRAM/共享内存模型下，<strong>工作量定律（Work Law）</strong>给出 $T_P \ge T_1 / P$，<strong>跨度定律（Span Law）</strong>给出 $T_P \ge T_\infty$。<strong>Brent 定理（Brent's Theorem）</strong>进一步指出，对于任意贪心调度器（Greedy Scheduler，只要存在就绪任务就不让处理器空闲），在 $P$ 个处理器上的执行时间满足双边紧界：</p>
-<p>\[\max\left(\frac{T_1}{P},\; T_\infty\right) \le T_P \le \frac{T_1 - T_\infty}{P} + T_\infty \le \frac{T_1}{P} + T_\infty\]</p>
-<p>这表明：当处理器数 $P \ll T_1 / T_\infty$（并行度裕量充足）时，加速比接近线性；一旦 $P$ 逼近或超过 $T_1 / T_\infty$，关键路径 $T_\infty$ 将成为无法突破的硬性瓶颈。</p>
-<h3 id="32-amdahl-定律与-gustafson-定律">3.2 Amdahl 定律与 Gustafson 定律</h3>
-<ul>
-<li>
-<p><strong>Amdahl 定律（固定问题规模 / 强扩展上界，对应 Slide 42）</strong>：
-设程序中不可并行化的串行部分占比为 $s$（可并行部分占比为 $1 - s$），将可并行部分加速 $p$ 倍（理想情况下 $p = P$），则整体加速比为：
-\[\text{Speedup}_{\text{Amdahl}}(P) = \frac{1}{s + \frac{1 - s}{P}} \le \frac{1}{s}\]
-在 Slide 42 中，Amdahl 定律被推广为针对程序任意组件的优化法则：若某组件占总运行时间比例为 $1 - s$，将其局部加速 $p$ 倍，则总加速比为 $\frac{1}{s + (1 - s)/p}$。<strong>某部分耗时占比越大，微小的局部优化带来的全局加速收益就越大</strong>——因此性能优化必须集中在<strong>热点代码（Hot Code）</strong>与<strong>常见路径（Common Cases）</strong>。</p>
-</li>
-<li>
-<p><strong>Gustafson 定律（固定执行时间 / 缩放加速比）</strong>：
-若在 $P$ 个处理器上固定总挂钟时间（令串行部分耗时占比为 $s'$，并行部分在 $P$ 核上耗时占比为 $1 - s'$），则单核完成同样膨胀后工作量所需时间为 $s' + P(1 - s')$，对应的<strong>缩放加速比（Scaled Speedup）</strong>为：
-\[\text{Speedup}_{\text{Gustafson}}(P) = s' + P(1 - s') = P - s'(P - 1)\]
-Gustafson 定律从理论上揭示了为何在实际大规模并行计算中，随着机器规模增长同步扩大问题规模（弱扩展/时间受限扩展）可以持续获得接近线性的有效算力扩展。</p>
-</li>
+<li>与助教（TAs）进行 <strong>5 分钟</strong>一对一会面，讨论<strong>作业 2</strong>（Assignment 2）的设计方案。</li>
 </ul>
 <hr>
-<h2 id="四强扩展弱扩展与三种资源约束扩展模型slides-1021">四、强扩展、弱扩展与三种资源约束扩展模型（Slides 10–21）</h2>
-<h3 id="41-常见扩展术语slide-10">4.1 常见扩展术语（Slide 10）</h3>
-<p>考虑将问题 $X$ 映射到拥有 $P$ 个处理器的并行系统上，业界最常用的两个术语是：</p>
-<ul>
-<li><strong>强扩展（Strong Scaling）</strong>：
-<ul>
-<li>比较问题 $X$ 在 $P$ 个处理器上的运行时间与在 $1$ 个处理器上的运行时间。</li>
-<li>理想目标：$P\times$ 更快（运行时间降至 $1/P$）。</li>
-<li>核心问题：“增加处理器数量能否让我<strong>更快地完成同一项任务</strong>？”</li>
-</ul>
-</li>
-<li><strong>弱扩展（Weak Scaling）</strong>：
-<ul>
-<li>比较规模为 $P \cdot X$ 的问题在 $P$ 个处理器上的运行时间与问题 $X$ 在 $1$ 个处理器上的运行时间。</li>
-<li>理想目标：运行时间保持 $1.0\times$ 不变。</li>
-<li>核心问题：“增加处理器数量能否让我<strong>处理更大规模的任务</strong>？”</li>
-</ul>
-</li>
-</ul>
-<h3 id="42-扩展问题规模时的两个核心追问slides-1112">4.2 扩展问题规模时的两个核心追问（Slides 11–12）</h3>
-<p>当允许问题规模随机器规模变化时，必须回答两个问题：</p>
-<ol>
-<li><strong>在何种约束下扩展问题？</strong> “程序完成的总工作量”不再是唯一固定量，可能的固定约束包括：固定数据集大小、固定单处理器内存占用、固定执行时间等。</li>
-<li><strong>具体应当如何调整问题参数？</strong> 实际问题规模通常由多个参数共同决定，例如 Ocean 模拟由四元组 $(N, \epsilon, \Delta t, T)$ 定义：
-<ul>
-<li>$N$：网格尺寸（$N \times N$）；</li>
-<li>$\epsilon$：求解器收敛阈值；</li>
-<li>$\Delta t$：时间步长；</li>
-<li>$T$：程序模拟的物理总时长（例如模拟一天的海洋环流）。</li>
-</ul>
-</li>
-</ol>
-<p>扩展约束可分为两类：</p>
-<ul>
-<li><strong>应用导向（Application-Oriented）</strong>：与特定领域强相关，如“每个处理器分配固定数量的粒子（Particles per processor）”或“每个处理器处理固定数量的事务（Transactions per processor）”。这类指标直观，但缺乏跨领域通用性。</li>
-<li><strong>资源导向（Resource-Oriented）</strong>：跨领域通用，是本讲的核心分析框架：
-<ol>
-<li><strong>问题受限扩展（Problem-Constrained Scaling, PC）</strong></li>
-<li><strong>内存受限扩展（Memory-Constrained Scaling, MC）</strong></li>
-<li><strong>时间受限扩展（Time-Constrained Scaling, TC）</strong></li>
-</ol>
-</li>
-</ul>
-<h3 id="43-问题受限扩展pcslide-13">4.3 问题受限扩展（PC，Slide 13）</h3>
-<ul>
-<li><strong>核心目标</strong>：利用并行计算机<strong>更快地求解同一个固定问题</strong>（常称为“强扩展 / Hard Scaling”）。</li>
-<li><strong>典型场景</strong>：课程前期大部分并行化案例，以及 Assignment 1、Assignment 2。</li>
-<li><strong>加速比定义</strong>：
-\[\text{Speedup}_{\text{PC}} = \frac{\text{time}(1\text{ processor})}{\text{time}(P\text{ processors})}\]</li>
-<li><strong>潜在陷阱</strong>：即前述小问题不代表大机器真实负载、大问题在单机上溢出缓存或内存的两难困境。</li>
-</ul>
-<h3 id="44-时间受限扩展tcslides-1415">4.4 时间受限扩展（TC，Slides 14–15）</h3>
-<ul>
-<li><strong>核心目标</strong>：在<strong>固定的执行时间窗口内完成更多工作</strong>。随着机器规模（及问题规模）增大，挂钟执行时间保持恒定。</li>
-<li><strong>加速比定义</strong>：
-\[\text{Speedup}_{\text{TC}} = \frac{\text{work done by } P \text{ processors}}{\text{work done by } 1 \text{ processor}}\]</li>
-<li><strong>如何度量“工作量（Work）”的挑战</strong>：
-<ul>
-<li>程序完成的工作量往往不是输入规模的线性函数（例如矩阵乘法对于 $O(N^2)$ 规模的输入矩阵，其工作量为 $O(N^3)$）。</li>
-<li>一种定义方法是将“工作量”定义为同等计算在单处理器上的执行时间（但若问题过大导致单机磁盘抖动，该基准会失效）。</li>
-<li>理想的工作量度量应当具备两个特性：（1）直观易懂；（2）与串行运行时间成线性关系（从而保证理想加速比仍与 $P$ 成线性）。</li>
-</ul>
-</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/09_p_analysis_s15.png" alt="Slide 15：时间受限扩展（TC）经典案例——大型综合巡天望远镜（LSST）的 15 秒实时天文事件检测流水线" loading="lazy" /><figcaption>Slide 15：时间受限扩展（TC）经典案例——大型综合巡天望远镜（LSST）的 15 秒实时天文事件检测流水线</figcaption></figure>
-<p><strong>TC 典型案例：大型综合巡天望远镜（LSST，Slide 15）</strong>：</p>
-<ul>
-<li>位于智利 Cerro Pachón 山顶，已于 2025 年 4 月上线运行。</li>
-<li>每晚持续采集高分辨率全天巡天图像：<strong>每 15 秒生成一张 30 亿像素（3-gigapixel）的图像</strong>，常年不间断。</li>
-<li>图像立即送入快速图像分析计算平台，实时检测“潜在有趣的天文事件”并通知全球其他天文台进行联动观测。</li>
-<li>由于物理采样周期被严格锁定在 15 秒内，提升集群算力的目标不是把时间压缩到 1 秒，而是<strong>在固定 15 秒内运行更精细、更复杂的检测算法</strong>（减少误报 False Positives，并覆盖更广泛类型的瞬变天文事件）。</li>
-</ul>
-<h3 id="45-内存受限扩展mcslides-1617">4.5 内存受限扩展（MC，Slides 16–17）</h3>
-<ul>
-<li><strong>核心目标</strong>：在不溢出主存的前提下，<strong>运行尽可能大规模的问题</strong>（常称为“弱扩展 / Weak Scaling”）。</li>
-<li><strong>核心前提</strong>：（1）总内存资源随处理器数量 $P$ 线性扩展（即单处理器内存占用保持恒定，如向集群不断添加节点）；（2）溢出到磁盘（Spilling to disk）在性能上完全不可行。</li>
-<li><strong>关键特性</strong>：在 MC 扩展下，<strong>总工作量和总执行时间均不保持恒定</strong>。特别需要注意的是，对于工作量增长快于内存增长的算法（如 $O(N^2)$ 内存对应 $O(N^3)$ 计算的矩阵乘法），MC 扩展会导致实际运行时间大幅拉长。</li>
-<li><strong>加速比定义（按单位时间完成的工作量，即吞吐率之比）</strong>：
-\[\text{Speedup}_{\text{MC}} = \frac{\text{work per unit time on } P \text{ processors}}{\text{work per unit time on } 1 \text{ processor}} = \frac{\text{work}(P) \times \text{time}(1)}{\text{time}(P) \times \text{work}(1)}\]</li>
-</ul>
-<p><strong>MC 典型案例（Slide 17）</strong>：</p>
-<ul>
-<li>使用超级计算机和大型集群的一个核心动机，单纯就是为了把海量问题装进聚合内存中：
-<ol>
-<li><strong>超大规模 N-body 天体模拟</strong>：2012 年超算 Gordon Bell 奖得主（Ishiyama 等人）在日本 K Computer 上使用 MPI 与 2D 域分解完成了 $1{,}073{,}741{,}824{,}000$（约 1 万亿）个粒子的 N-body 模拟。</li>
-<li><strong>大规模机器学习</strong>：处理数十亿条点击日志、文档与海量参数。</li>
-<li><strong>Memcached（Web 应用分布式内存缓存系统）</strong>：增加服务器数量直接换取更大的可用内存缓存容量。</li>
-</ol>
-</li>
-</ul>
-<h3 id="46-案例深度分析2d-网格求解器在-pc-tc-mc-下的扩展特性slides-1821">4.6 案例深度分析：2D 网格求解器在 PC / TC / MC 下的扩展特性（Slides 18–21）</h3>
-<p>考虑 $N \times N$ 规模的 2D 网格求解器（采用 2D 分块划分）：</p>
-<ul>
-<li><strong>内存需求</strong>：$O(N^2)$。</li>
-<li><strong>总工作量</strong>：每轮迭代计算 $O(N^2)$ 个网格点，求解器达到收敛需要 $O(N)$ 轮迭代，因此总工作量为 $O(N^3)$。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/09_p_analysis_s19.png" alt="Slide 19：2D 网格求解器在问题受限（PC）、时间受限（TC）与内存受限（MC）三种扩展模型下的复杂度对比" loading="lazy" /><figcaption>Slide 19：2D 网格求解器在问题受限（PC）、时间受限（TC）与内存受限（MC）三种扩展模型下的复杂度对比</figcaption></figure>
-<p>将三种资源约束扩展模型分别应用于该 2D 网格求解器（对照 Slide 18–19）：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">指标（2D 分块划分）</th>
-<th style="text-align:left">问题受限扩展（PC，$N$ 固定）</th>
-<th style="text-align:left">时间受限扩展（TC，网格缩放至 $K \times K$）</th>
-<th style="text-align:left">内存受限扩展（MC，网格缩放至 $NP^{1/2} \times NP^{1/2}$）</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>缩放后网格边长</strong></td>
-<td style="text-align:left">$N$（常量）</td>
-<td style="text-align:left">$K = N P^{1/3}$（由 $K^3 / P = N^3$ 解得）</td>
-<td style="text-align:left">$N P^{1/2}$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>执行时间</strong></td>
-<td style="text-align:left">$O(1/P)$</td>
-<td style="text-align:left">固定为 $O(N^3)$（TC 定义）</td>
-<td style="text-align:left">$O\left(\frac{(N P^{1/2})^3}{P}\right) = O(P^{1/2})$（<strong>随 $P$ 增长！</strong>）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>每核计算元素数</strong></td>
-<td style="text-align:left">$N^2 / P = O(1/P)$</td>
-<td style="text-align:left">$K^2 / P = N^2 / P^{1/3}$</td>
-<td style="text-align:left">固定为 $N^2$（MC 定义）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>每核通信元素数</strong></td>
-<td style="text-align:left">$O(N / P^{1/2}) = O(1/P^{1/2})$</td>
-<td style="text-align:left">$O(K / P^{1/2}) = O(N / P^{1/6})$</td>
-<td style="text-align:left">$O\left(\frac{N P^{1/2}}{P^{1/2}}\right) = O(N)$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>通信-计算比</strong></td>
-<td style="text-align:left">$O(P^{1/2})$</td>
-<td style="text-align:left">$O(P^{1/6})$</td>
-<td style="text-align:left"><strong>固定为 $O(1/N)$</strong></td>
-</tr>
-</tbody>
-</table></div>
-<p><strong>核心工程推论（Slide 19）</strong>：
-受通信-计算比随 $P$ 演化的差异影响，同一个并行程序在不同扩展模型下测得的“加速比”表现排序为：
-\[\text{MC 扩展加速比（最佳）} > \text{TC 扩展加速比（次之）} > \text{PC 扩展加速比（最差）}\]
-但同时必须清醒地注意到：<strong>MC 扩展的优异加速比是以总挂钟执行时间按 $O(P^{1/2})$ 增长为代价换来的！</strong></p>
-<p><strong>多参数耦合警告与扩展性总结（Slides 20–21）</strong>：</p>
-<ul>
-<li>上述推导将问题规模简化为单一参数 $N$，但在真实应用中（如 Ocean 的 $(N, \epsilon, \Delta t, T)$，或 Barnes-Hut 的 $(n, \theta, \Delta t, T)$），参数之间并非彼此独立：例如在 Barnes-Hut 中增加粒子数 $n$ 会因为物理精度要求而改变所需的时间步长 $\Delta t$ 以及力场近似精度参数 $\theta$。</li>
-<li>在执行 TC 或 MC 扩展评估时，必须充分理解领域物理与算法参数间的联动关系；加速比指标的形式取决于具体扩展模型，只有结合应用领域知识、在<strong>真实工作区间（Realistic Regimes of Operation）</strong>内进行评估，结论才具备工程意义。</li>
-</ul>
-<hr>
-<h2 id="五缩尺调试与调优的工程陷阱slides-2226">五、缩尺调试与调优的工程陷阱（Slides 22–26）</h2>
-<p>问题规模的放大与缩小不仅困扰硬件架构评估，也同样困扰在真实机器上调试（Debugging）和调优（Tuning）并行程序的软件工程师：</p>
-<ul>
-<li><strong>调试插桩的副作用</strong>：在全规模问题上记录日志会导致日志文件爆炸；代码插桩会显著拖慢执行速度，更重要的是，<strong>插桩会改变线程时序，从而意外消除原本在全速运行时存在的资源争用（Contention）</strong>。</li>
-<li><strong>缩尺开发的需求</strong>：在将程序提交到超级计算机运行长达两周的全规模模拟之前，开发者必然希望先在小机器上用缩小的测试问题进行调试、验证与调优。</li>
-</ul>
-<h3 id="51-缩尺scaling-down的四大保持原则slide-23">5.1 缩尺（Scaling Down）的四大保持原则（Slide 23）</h3>
-<ol>
-<li><strong>保持不同程序阶段的时间占比（Phase Ratios）</strong>：
-<ul>
-<li>例如 Assignment 2 包含“圆形分箱（bin circles）”和“列表处理（process lists）”两个阶段；Ray-tracing 与 Barnes-Hut 均包含“建树（tree build）”和“遍历树（tree traverse）”两个阶段。</li>
-<li>若直接缩小屏幕分辨率，光线追踪阶段开销下降，但建树开销不变，阶段比例失真；若改变 Barnes-Hut 的粒子空间密度，单粒子的遍历代价会发生变化。</li>
-</ul>
-</li>
-<li><strong>保持关键执行行为特征</strong>：算术强度、负载均衡、访存局部性、工作集大小（例如缩小求解器网格会直接降低算术强度）。</li>
-<li><strong>保持争用与通信模式</strong>：这一点最难保持，因为争用本质上是时序和规模的非线性函数。</li>
-<li><strong>保持问题参数间的物理/数学耦合关系</strong>：如 Barnes-Hut 增加粒子数 $n$ 必须相应缩小时间步长 $\Delta t$。</li>
-</ol>
-<h3 id="52-两个典型缩尺案例slides-2425">5.2 两个典型缩尺案例（Slides 24–25）</h3>
-<ul>
-<li><strong>案例 1：缩尺 Barnes-Hut $(n, \theta, \Delta t, T)$（Slide 24）</strong>：
-<ul>
-<li>最容易缩减的参数是总模拟时间 $T$（即只模拟更少的时间步）。</li>
-<li>潜在问题：若系统特性随时间不变，则缩短 $T$ 独立于其他参数；但引力模拟中粒子会随时间不断聚团，粒子分布密度变化会剧烈改变并行性能特征。</li>
-<li>工程解法：<strong>抽取若干个具有代表性的时间窗口</strong>（例如在模拟初始阶段与聚团末期各截取一段连续时间步进行测试）。</li>
-</ul>
-</li>
-<li><strong>案例 2：缩尺 Assignment 2 圆形渲染器 $(w, h, \text{num\_circles}, \dots)$（Slide 25）</strong>：
-<ul>
-<li>若将图像分辨率减半（如从 $w=8$ 缩至 $w=4$），但保持场景中圆的数量不变，会导致：（1）圆与 Tile 边框的过滤（Filtering）开销相对逐像素着色开销的比例发生畸变；（2）在固定 Tile 尺寸下，落入单个 Tile 内的圆数量发生改变。</li>
-<li>工程解法：<strong>渲染全尺寸图像的局部裁剪窗口（Crop）</strong>（例如在 $w=8$ 原图上仅渲染宽度为 4 的裁剪子区域），从而精准维持每像素圆密度、单 Tile 圆数量与阶段开销比例。</li>
-</ul>
-</li>
-</ul>
-<h3 id="53-性能评估的核心警示slide-26">5.3 性能评估的核心警示（Slide 26）</h3>
-<p>亲手编写与调优并行程序的经验无可替代，但必须时刻保持警惕：评估和调优并行软件与并行硬件极易陷入误区，一不小心就会得出误导性结论，甚至把代码（乃至十亿美元级的芯片硬件设计）调优到一个脱离真实场景的伪负载上。<strong>一切评估应当始于清晰陈述应用的性能目标，并检验你的评估方案是否与该目标严格一致。</strong></p>
-<hr>
-<h2 id="六实用性能诊断策略高水位线high-watermarks与-roofline-模型slides-2729">六、实用性能诊断策略：高水位线（High Watermarks）与 Roofline 模型（Slides 27–29）</h2>
-<h3 id="61-第一铁律与高水位线控制变量法slides-2729">6.1 第一铁律与高水位线控制变量法（Slides 27–29）</h3>
+<h3 id="slide-03-架构师情景导入主导下一代并行处理器设计">Slide 03 · 架构师情景导入：主导下一代并行处理器设计</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-03.jpg" alt="Slide 03：架构师情景导入——主导设计公司下一代并行处理器" loading="lazy" /><figcaption>Slide 03：架构师情景导入——主导设计公司下一代并行处理器</figcaption></figure>
+<p>你刚刚被 <strong>[在此填入你最喜欢的芯片公司]</strong> 录用。</p>
+<p>入职第一天你走进办公室，老板对你说：</p>
 <blockquote>
-<p><strong>“永远、永远、永远先实现最简单的并行方案，然后立即实测性能，看清当前所处的位置。”</strong>（Slide 27）</p>
+<p>“我们所有的资深架构师都决定休假一年。你的任务是主导设计我们的下一代并行处理器。”</p>
 </blockquote>
-<p>拿到初版并行程序的实测数据后，首要任务是判断性能瓶颈究竟属于以下哪一类：<strong>计算受限（Computation）</strong>、<strong>访存带宽或延迟受限（Memory Bandwidth / Latency）</strong>，还是<strong>同步受限（Synchronization）</strong>。</p>
-<p>建立<strong>“高水位线（High Watermarks）”</strong>是一种极其高效的控制变量实验法——通过刻意修改代码构造理想上界，评估每一类优化在实践中的最大潜在收益：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">诊断修改实验</th>
-<th style="text-align:left">观察指标</th>
-<th style="text-align:left">诊断结论与上界含义</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>1. 增加纯算术指令（Add non-memory math）</strong></td>
-<td style="text-align:left">执行时间是否随算术指令数线性增加？</td>
-<td style="text-align:left">若是，说明程序受<strong>指令发射速率 / 计算能力限制（Instruction-rate / Compute Limited）</strong>。</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>2. 将所有数组访问改为 <code>A[0]</code></strong></td>
-<td style="text-align:left">程序加速了多少？</td>
-<td style="text-align:left">确立<strong>优化数据访问局部性 / 消除缓存未命中</strong>所能带来的性能收益上界。</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>3. 移除所有原子操作或锁</strong>（保持总工作量近似不变）</td>
-<td style="text-align:left">程序加速了多少？</td>
-<td style="text-align:left">确立<strong>降低同步开销与锁争用</strong>所能带来的性能收益上界。</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>4. 移除几乎所有算术计算，仅保留相同的数据加载</strong></td>
-<td style="text-align:left">执行时间下降了多少？</td>
-<td style="text-align:left">若耗时几乎没有减少，则高度怀疑存在<strong>访存带宽或内存延迟瓶颈</strong>。</td>
-</tr>
-</tbody>
-</table></div>
+<p><strong>你会提出哪些问题？</strong></p>
+<hr>
+<h3 id="slide-04-如何评估并行设计绝对性能加速比与效率">Slide 04 · 如何评估并行设计：绝对性能、加速比与效率</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-04.jpg" alt="Slide 04：如何评估并行设计——绝对性能、加速比与效率" loading="lazy" /><figcaption>Slide 04：如何评估并行设计——绝对性能、加速比与效率</figcaption></figure>
+<p>你的老板挑选了公司最看重的核心应用程序，并说道：</p>
 <blockquote>
-<p><strong>工程注记（Slide 29 脚注）</strong>：在实际处理器上，计算、访存与同步几乎从未完美重叠，因此整体性能很少 100% 单纯由计算、带宽或同步某一项决定。即便如此，性能对上述四类扰动修改的敏感度依然能够非常准确地指明当前的主导瓶颈。</p>
+<p>“我希望你在这个应用程序上展现出优异的性能。”</p>
 </blockquote>
-<h3 id="62-roofline-性能建模框架">6.2 Roofline 性能建模框架</h3>
-<p>高水位线思想在体系结构定量建模中对应的标准化工具即 <strong>Roofline 模型</strong>。它将硬件的峰值计算吞吐率 $P_{\text{peak}}$（FLOP/s）与各级存储子系统的持续内存带宽 $B_{\text{peak}}$（Byte/s）绘于双对数坐标系中，以程序的<strong>算术强度（Arithmetic Intensity）</strong> $I = \frac{\text{FLOPs}}{\text{Bytes Transferred}}$ 为横轴，可得可达性能上界：</p>
-<p>\[P_{\text{attainable}}(I) = \min\Big(P_{\text{peak}},\; B_{\text{peak}} \cdot I\Big)\]</p>
-<p>两条包络线的交点称为硬件的<strong>脊点（Ridge Point）</strong>：
-\[I^* = \frac{P_{\text{peak}}}{B_{\text{peak}}}\]</p>
+<p><strong>你如何判断自己是否做出了一个优秀的设计？</strong></p>
 <ul>
-<li>当 $I < I^*$ 时，程序处于<strong>访存受限区（Memory-Bound）</strong>，对应高水位线实验 4 中“删去算术耗时几乎不变”的现象，优化重心必须是提高数据复用率（Cache Blocking）或减少冗余内存读写；</li>
-<li>当 $I > I^*$ 时，程序处于<strong>计算受限区（Compute-Bound）</strong>，对应高水位线实验 1 中“增加算术耗时线性增长”的现象，优化重心应转向 SIMD 向量化、指令级并行（ILP）与减少冗余指令。</li>
+<li><strong>绝对性能</strong>（Absolute performance）？
+<ul>
+<li>通常以<strong>挂钟时间</strong>（wall clock time）衡量。</li>
+<li>另一个例子：<strong>每秒操作数</strong>（operations per second）。</li>
+</ul>
+</li>
+<li><strong>加速比</strong>（Speedup）：由并行化带来的性能提升？
+<ul>
+<li>串行程序的执行时间 / 在 $P$ 个处理器上的执行时间：
+\[\text{Speedup} = \frac{\text{Execution time of sequential program}}{\text{Execution time on } P \text{ processors}}\]</li>
+<li>或等价表示为：$P$ 个处理器上的每秒操作数 / 串行程序的每秒操作数：
+\[\text{Speedup} = \frac{\text{Operations per second on } P \text{ processors}}{\text{Operations per second of sequential program}}\]</li>
+</ul>
+</li>
+<li><strong>效率</strong>（Efficiency）？
+<ul>
+<li><strong>单位资源所获得的性能</strong>（Performance per unit resource）。</li>
+<li>例如：单位芯片面积的每秒操作数、每美元的每秒操作数、每瓦特的每秒操作数（operations per second per chip area, per dollar, per watt）。</li>
+</ul>
+</li>
 </ul>
 <hr>
-<h2 id="七测量驱动的系统剖析实战paragraph-与-linux-性能工具链slides-3056">七、测量驱动的系统剖析实战：<code>paraGraph</code> 与 Linux 性能工具链（Slides 30–56）</h2>
-<p>在答疑室中经常出现这样的场景：“我的代码很慢 / 占了很多内存 / 被 SIGKILLED 杀掉了。我实现了优化 X、Y、Z，这些做法好吗？下一步该怎么办？”答案永远是：<strong>视实测数据而定（It depends）</strong>。<strong>测量比直觉更有价值——正确的直觉必须建立在测量之上；作为计算机科学家，我们可以用程序去分析程序。</strong>（Slides 30–31）</p>
-<h3 id="71-示例系统paragraph-并行图计算框架slides-3235">7.1 示例系统：<code>paraGraph</code> 并行图计算框架（Slides 32–35）</h3>
-<p>本讲后续的剖析案例来自 2016 春季学期的 Assignment 3（<code>paraGraph</code>），这是一个基于 OpenMP 的大规模图处理负载，处理数百万至数千万个节点的图，运行于 CMU GHC 机器及 Intel Xeon Phi 协处理器上。系统需要优化三个核心图内核：</p>
+<h2 id="二固定问题规模分析的陷阱与超线性加速slides-0509">二、固定问题规模分析的陷阱与超线性加速（Slides 05–09）</h2>
+<h3 id="slide-05-案例观察ocean-海洋模拟在-258-258-网格上的加速比">Slide 05 · 案例观察：Ocean 海洋模拟在 258 × 258 网格上的加速比</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-05.jpg" alt="Slide 05：Ocean 海洋模拟在 258 x 258 网格上的加速比曲线" loading="lazy" /><figcaption>Slide 05：Ocean 海洋模拟在 258 x 258 网格上的加速比曲线</figcaption></figure>
+<p><strong>海洋模拟应用（Ocean Sim）的加速比：258 × 258 网格</strong>
+运行平台：32 处理器 SGI Origin 2000</p>
 <ul>
-<li><code>bfs</code>：单源广度优先搜索；</li>
-<li><code>kbfs</code>：从 $k$ 个不同起点同时执行 $k$ 次 BFS；</li>
-<li><code>pagerank</code>：网页排名迭代计算。</li>
-</ul>
-<p><code>paraGraph</code> 采用在 OpenMP 之上将函数映射到顶点与边的高层编程接口（类似 Ligra 抽象）：</p>
+<li><strong>曲线图解析</strong>（横轴为处理器数量 Processors：$1, 2, 4, 8, 16, 32$；纵轴为加速比 Speedup：$0 \sim 30$）：
 <ul>
-<li><code>vertexMap(U: vertexSubset, F: vertex -&gt; bool) : vertexSubset</code></li>
-<li><code>edgeMap(G: graph, U: vertexSubset, C: vertex -&gt; bool, F: (vertex, vertex) -&gt; bool) : vertexSubset</code></li>
+<li><strong>Ideal（理想线性加速比）</strong>：实心圆点连线，从 $(1, 1)$ 线性攀升至 $(32, 32)$。</li>
+<li><strong>Ocean: 258 × 258（实测曲线）</strong>：在 $1, 2, 4$ 个处理器上贴近理想曲线；在 $8$ 个处理器上略低于理想值（约 $7.5\times$）；在 $16$ 个处理器上达到峰值约 $9\times$；然而扩展到 $32$ 个处理器时，加速比反而大幅回落至约 $4.5\times$。</li>
 </ul>
-<p>以下为 Slide 35 中 <code>bfs</code> 的核心实现代码：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-type">int</span>* parents = ... <span class="hljs-comment">// initialized to -1</span>
+</li>
+</ul>
+<p><em>图片来源（Figure credit）：Culler, Singh, and Gupta</em></p>
+<hr>
+<h3 id="slide-06-回顾ocean-中的二维分块工作分配与算术强度">Slide 06 · 回顾：Ocean 中的二维分块工作分配与算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-06.jpg" alt="Slide 06：回顾 Ocean 中的二维分块工作分配与算术强度推导" loading="lazy" /><figcaption>Slide 06：回顾 Ocean 中的二维分块工作分配与算术强度推导</figcaption></figure>
+<p><strong>回顾：Ocean 中的工作分配</strong>（<em>Remember: work assignment in ocean</em>）</p>
+<ul>
+<li><strong>左侧图示</strong>：<strong>二维分块分配：$N \times N$ 网格</strong>（<em>2D blocked assignment: N × N grid</em>）。图示将一个 $12 \times 12$ 网格均匀划分为 $3 \times 3$ 共 9 个子块，分别分配给处理器 $P_1 \sim P_9$（每个处理器负责一个 $4 \times 4$ 的子网格区域）。</li>
+<li><strong>右侧量化推导</strong>：共有 $N^2$ 个元素、$P$ 个处理器：
+<ul>
+<li><strong>每个处理器计算的元素数</strong>（elements computed per processor）：
+\[\frac{N^2}{P}\]</li>
+<li><strong>每个处理器通信的元素数</strong>（elements communicated per processor）：
+\[\propto \frac{N}{\sqrt{P}}\]</li>
+<li><strong>算术强度</strong>（arithmetic intensity，红框重点标注）：
+\[\frac{N}{\sqrt{P}}\]</li>
+</ul>
+</li>
+<li><strong>核心结论</strong>（红色警示文字）：<strong>较小的 $N$ 会导致极低的算术强度！</strong>（<em>Small N yields low arithmetic intensity!</em>）</li>
+</ul>
+<hr>
+<h3 id="slide-07-固定问题规模分析的陷阱一问题规模过小">Slide 07 · 固定问题规模分析的陷阱（一）：问题规模过小</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-07.jpg" alt="Slide 07：固定问题规模加速比分析的陷阱——问题规模过小导致性能退化" loading="lazy" /><figcaption>Slide 07：固定问题规模加速比分析的陷阱——问题规模过小导致性能退化</figcaption></figure>
+<p><strong>固定问题规模加速比分析的陷阱</strong>（<em>Pitfalls of fixed problem size speedup analysis</em>）
+Ocean 在 32 处理器 SGI Origin 2000 上的执行结果</p>
+<ul>
+<li><strong>多规模对比曲线图解析</strong>（横轴为处理器数 $1 \sim 32$，纵轴为加速比 $0 \sim 30$，虚线为 <code>Ideal</code> 理想线性加速）：
+<ul>
+<li>$N = 1,026$（菱形）：在 32 核上达到约 $24.5\times$，扩展性良好。</li>
+<li>$N = 514$（三角形）：在 16 核约 $11.5\times$，在 32 核缓慢爬升至约 $14\times$。</li>
+<li>$N = 258$（方形）：在 16 核达到约 $7\times$ 后，到 32 核倒退至约 $4\times$。</li>
+<li>$N = 130$（圆形）：在 4 核达到约 $3.5\times$ 后一路下滑，到 32 核时加速比甚至低于 $1$（图中以<strong>红色圆圈</strong>圈出该数据点）。</li>
+</ul>
+</li>
+<li><strong>右侧红色标注解析</strong>（指向 $N=130$、32 核处的红圈）：
+<ul>
+<li><strong>毫无收益！（甚至出现轻微减速）</strong>（<em>No benefit! (slight slowdown)</em>）</li>
+<li><strong>问题规模相对于这台机器来说实在太小了</strong>（通信与计算之比过高）。</li>
+<li><strong>扩展小规模问题的性能本来也未必那么重要</strong>（它在单个核心上可能已经运行得足够快了）。</li>
+</ul>
+</li>
+<li><strong>底部网格粒度对比</strong>：
+<ul>
+<li>$258 \times 258$ 网格运行在 32 个处理器上：每个处理器约 $310$ 个网格单元（注：原课件此处标注为 <code>~ 310 grid cells per processor</code>）。</li>
+<li>$1\text{K} \times 1\text{K}$ 网格运行在 32 个处理器上：每个处理器约 $32\text{K}$ 个网格单元（<code>~ 32K grid cells per processor</code>）。</li>
+</ul>
+</li>
+</ul>
+<p><em>图片来源（Figure credit）：Culler, Singh, and Gupta</em></p>
+<hr>
+<h3 id="slide-08-固定问题规模分析的陷阱二问题规模过大与超线性加速">Slide 08 · 固定问题规模分析的陷阱（二）：问题规模过大与超线性加速</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-08.jpg" alt="Slide 08：固定问题规模加速比分析的陷阱——缓存与内存容量引发的超线性加速" loading="lazy" /><figcaption>Slide 08：固定问题规模加速比分析的陷阱——缓存与内存容量引发的超线性加速</figcaption></figure>
+<p><strong>固定问题规模加速比分析的陷阱</strong>（<em>Pitfalls of fixed problem size speedup analysis</em>）
+在 32 处理器 SGI Origin 2000 上的执行结果</p>
+<ul>
+<li><strong>左侧曲线图解析</strong>（横轴为处理器数 $1 \sim 32$，纵轴加速比高达 $50$）：
+<ul>
+<li><strong>Ideal（理想线性加速）</strong>：圆点连线，32 核对应 $32\times$。</li>
+<li><strong>Grid solver: 12 K × 12 K（实测曲线）</strong>：方形点连线，在 $1, 2, 4, 8$ 核上与理想线重合；但在 16 核时跃升至约 $23.5\times$，在 24 核达到约 $33\times$，在 32 核更是飙升至约 $46.5\times$，远超理想线性上限。</li>
+</ul>
+</li>
+<li><strong>右侧文字解释</strong>：
+<ul>
+<li><strong>此处出现了超线性加速（super-linear speedup）！</strong> 当处理器数量足够多时，分配给每个处理器的网格子块开始能够完整装入缓存（关键工作集装入了每处理器缓存，key working set fits in per-processor cache）。</li>
+<li><strong>另一个例子</strong>：如果问题规模对于单台机器来说过大，工作集可能无法装入主存，从而引发<strong>向磁盘频繁换页抖动</strong>（thrashing to disk）。</li>
+<li>（这会让拥有更大内存容量的大型并行机上测得的加速比看起来极其惊人！）</li>
+</ul>
+</li>
+</ul>
+<p><em>图片来源（Figure credit）：Culler, Singh, and Gupta</em></p>
+<hr>
+<h3 id="slide-09-理解扩展性问题规模至关重要">Slide 09 · 理解扩展性：问题规模至关重要</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-09.jpg" alt="Slide 09：理解扩展性——问题规模与并行机规模的复杂交互" loading="lazy" /><figcaption>Slide 09：理解扩展性——问题规模与并行机规模的复杂交互</figcaption></figure>
+<p><strong>理解扩展性：规模至关重要！</strong>（<em>Understanding scaling: size matters!</em>）</p>
+<ul>
+<li><strong>问题规模与并行计算机规模之间可能存在复杂的交互作用</strong>（complex interactions between the size of the problem and the size of the parallel computer）。
+<ul>
+<li>这会影响负载均衡（load balance）、并行开销（overhead）、算术强度（arithmetic intensity）以及数据访问局部性（locality of data access）。</li>
+<li>这种影响可能是剧烈的，并且高度依赖于具体应用。</li>
+</ul>
+</li>
+<li><strong>使用固定问题规模来评估一台机器可能会产生误导</strong>：
+<ul>
+<li><strong>问题过小</strong>（Too small a problem）：
+<ul>
+<li>并行化<strong>开销主导</strong>（overheads dominate）了并行化收益（甚至可能导致减速）。</li>
+<li>该问题规模可能适用于小型机器，但不适用于大型机器（无法反映大型机器的真实使用场景！）。</li>
+</ul>
+</li>
+<li><strong>问题过大</strong>（Too large a problem，即所选问题规模仅适配大型机器）：
+<ul>
+<li>关键<strong>工作集</strong>可能“装不下”小型机器（导致向磁盘抖动、关键工作集超出缓存容量，或者根本无法运行）。</li>
+<li>当问题工作集在大型机器上“装得下”而在小型机器上“装不下”时，就会出现<strong>超线性加速</strong>（super-linear speedups）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>随着机器规模的增长，同步放大问题规模往往是更可取的做法</strong>
+<ul>
+<li>（购买更大的机器是为了计算<strong>更多</strong>的内容，而不仅仅是为了更快地计算同一个问题。）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="三强扩展弱扩展与三种资源约束扩展模型slides-1021">三、强扩展、弱扩展与三种资源约束扩展模型（Slides 10–21）</h2>
+<h3 id="slide-10-常见扩展性术语强扩展与弱扩展">Slide 10 · 常见扩展性术语：强扩展与弱扩展</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-10.jpg" alt="Slide 10：常见扩展性术语——强扩展与弱扩展的定义与对比" loading="lazy" /><figcaption>Slide 10：常见扩展性术语——强扩展与弱扩展的定义与对比</figcaption></figure>
+<p><strong>常见扩展性术语</strong>（<em>Common Scaling Terminology</em>）</p>
+<ul>
+<li>考虑将问题 $X$ 映射到拥有 $P$ 个处理器的系统上：</li>
+<li><strong>强扩展</strong>（Strong scaling）
+<ul>
+<li>比较问题 $X$ 在 $P$ 个处理器上的运行时间，与问题 $X$ 在 $1$ 个处理器上的运行时间。</li>
+<li><strong>目标</strong>：快 $P\times$，或运行时间降至 $1/P\times$。</li>
+<li><em>核心问题：拥有更多处理器是否能让任务更快完成？</em>（<em>Q. Does having more processors get job done faster?</em>）</li>
+</ul>
+</li>
+<li><strong>弱扩展</strong>（Weak scaling）
+<ul>
+<li>比较规模为 $P \times X$ 的问题在 $P$ 个处理器上的运行时间，与问题 $X$ 在 $1$ 个处理器上的运行时间。</li>
+<li><strong>目标</strong>：保持 $1.0\times$ 的运行时间。</li>
+<li><em>核心问题：拥有更多处理器是否能让我处理更大规模的任务？</em>（<em>Q. Does having more processors let me do bigger jobs?</em>）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-11-缩放问题规模时需要思考的问题">Slide 11 · 缩放问题规模时需要思考的问题</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-11.jpg" alt="Slide 11：缩放问题规模时的两大问题——约束条件与多参数缩放" loading="lazy" /><figcaption>Slide 11：缩放问题规模时的两大问题——约束条件与多参数缩放</figcaption></figure>
+<p><strong>缩放问题规模时需要提出的问题</strong>（<em>Questions to ask when scaling a problem</em>）</p>
+<ul>
+<li><strong>应当在何种约束条件下缩放问题？</strong>（<em>Under what constraints should the problem be scaled?</em>）
+<ul>
+<li>“程序所完成的工作量”可能不再是保持不变的量。</li>
+<li>应当固定数据集大小、固定每个处理器的内存占用，还是固定执行时间等？</li>
+</ul>
+</li>
+<li><strong>应当如何缩放问题？</strong>（<em>How should the problem be scaled?</em>）
+<ul>
+<li>问题规模通常由不止一个参数共同决定。</li>
+<li><strong>Ocean 示例</strong>：问题由四元组 $(N, \varepsilon, \Delta t, T)$ 定义（图中以斜线分别标注每个参数的物理含义）：
+<ul>
+<li>$N$：网格尺寸（grid size: $N \times N$）</li>
+<li>$\varepsilon$：求解器的收敛阈值（convergence threshold of solver）</li>
+<li>$\Delta t$：时间步长（time step size）</li>
+<li>$T$：程序模拟的总物理时长（total time simulated by program，例如模拟一天的洋流运动 <code>one day of ocean flow</code>）</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-12-扩展性约束分类面向应用与面向资源">Slide 12 · 扩展性约束分类：面向应用与面向资源</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-12.jpg" alt="Slide 12：扩展性约束分类——面向应用与面向资源的扩展属性" loading="lazy" /><figcaption>Slide 12：扩展性约束分类——面向应用与面向资源的扩展属性</figcaption></figure>
+<p><strong>扩展性约束</strong>（<em>Scaling constraints</em>）</p>
+<ul>
+<li><strong>面向应用</strong>（Application-oriented）的扩展属性（与具体应用绑定）：
+<ul>
+<li>每个处理器的粒子数（Particles per processor）</li>
+<li>每个处理器的事务数（Transactions per processor）</li>
+</ul>
+</li>
+<li><strong>面向资源</strong>（Resource-oriented）的扩展属性：
+<ol>
+<li><strong>问题受限扩展</strong>（Problem constrained scaling，简称 PC）</li>
+<li><strong>内存受限扩展</strong>（Memory constrained scaling，简称 MC）</li>
+<li><strong>时间受限扩展</strong>（Time constrained scaling，简称 TC）</li>
+</ol>
+</li>
+</ul>
+<p>面向用户的属性通常更直观，但面向资源的属性更具通用性，能够跨领域应用（因此今天我们将重点讨论这三类面向资源的模型）。</p>
+<hr>
+<h3 id="slide-13-问题受限扩展problem-constrained-scaling">Slide 13 · 问题受限扩展（Problem-Constrained Scaling）</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-13.jpg" alt="Slide 13：问题受限扩展的定义、加速比公式与示例" loading="lazy" /><figcaption>Slide 13：问题受限扩展的定义、加速比公式与示例</figcaption></figure>
+<p><strong>问题受限扩展</strong>（注 1）（<em>Problem-constrained scaling</em>）</p>
+<ul>
+<li><strong>关注点</strong>：利用并行计算机更快地求解<strong>同一个问题</strong>（the same problem）。</li>
+</ul>
+<p>\[\text{Speedup} = \frac{\text{time 1 processor}}{\text{time } P \text{ processors}}\]</p>
+<ul>
+<li>回顾本讲前面讨论的陷阱（小问题对大型机器而言可能不具代表性，而大问题可能在小型机器上装不下）。</li>
+<li><strong>问题受限扩展的实例</strong>：
+<ul>
+<li>截至目前我们在课堂上讨论并行化的几乎所有问题。</li>
+<li>作业 1 与作业 2（Assignments 1 and 2）。</li>
+</ul>
+</li>
+</ul>
+<p><em>注 1（原注星号）：问题受限扩展通常也被称为「硬扩展」（hard scaling）。</em></p>
+<hr>
+<h3 id="slide-14-时间受限扩展time-constrained-scaling">Slide 14 · 时间受限扩展（Time-Constrained Scaling）</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-14.jpg" alt="Slide 14：时间受限扩展的定义、加速比公式与工作量度量难题" loading="lazy" /><figcaption>Slide 14：时间受限扩展的定义、加速比公式与工作量度量难题</figcaption></figure>
+<p><strong>时间受限扩展</strong>（<em>Time-constrained scaling</em>）</p>
+<ul>
+<li><strong>关注点</strong>：在<strong>固定的时间预算内完成更多的工作量</strong>（completing more work in a fixed amount of time）。</li>
+</ul>
+<p>\[\text{Speedup} = \frac{\text{work done by } P \text{ processors}}{\text{work done by 1 processor}}\]</p>
+<ul>
+<li>随着机器规模（以及问题规模）扩大，<strong>执行时间保持固定</strong>。</li>
+<li><strong>如何度量「工作量」（work）？</strong>
+<ul>
+<li><strong>挑战</strong>：“完成的工作量”可能并非问题输入参数值的线性函数（例如，矩阵乘法对 $O(N^2)$ 规模的输入需要 $O(N^3)$ 的工作量）。</li>
+<li><strong>一种做法</strong>：将“完成的工作量”定义为同一计算任务在单个处理器上的执行时间（但需注意若问题过大，单核可能发生磁盘抖动效应）。</li>
+<li><strong>理想情况下，工作量的度量应当满足</strong>：
+<ul>
+<li>简单易懂；</li>
+<li>与串行运行时间呈线性缩放关系（从而使理想加速比仍然关于 $P$ 保持线性）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-15-时间受限扩展实例大型综合巡天望远镜lsst">Slide 15 · 时间受限扩展实例：大型综合巡天望远镜（LSST）</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-15.jpg" alt="Slide 15：时间受限扩展实例——大型综合巡天望远镜 LSST 实时巡天计算平台" loading="lazy" /><figcaption>Slide 15：时间受限扩展实例——大型综合巡天望远镜 LSST 实时巡天计算平台</figcaption></figure>
+<p><strong>时间受限扩展实例</strong>（<em>Time-constrained scaling example</em>）</p>
+<p><strong>大型综合巡天望远镜（Large Synoptic Survey Telescope，LSST）</strong></p>
+<ul>
+<li>于 2025 年 4 月投入运行（Came online in April 2025）。</li>
+<li>对天空进行高分辨率巡天观测（每 15 秒采集一张 <strong>30 亿像素</strong> / 3-gigapixel 的图像，连续多年每晚持续采集）。</li>
+<li><strong>图示与数据流说明</strong>：
+<ul>
+<li>右上方展示 LSST 望远镜三维结构模型与官方徽标，并标注其选址位于智利帕穹山山顶（<em>LSST will be located on top of Cerro Pachón Mountain, Chile</em>）。</li>
+<li>望远镜采集的图像经实线箭头送入左侧的<strong>快速图像分析计算平台</strong>（<em>Rapid Image analysis compute platform (detect &quot;potentially&quot; interesting events)</em>，用于检测“潜在”有趣的天文暂现事件）。</li>
+<li>计算平台再通过三条虚线箭头向下方展示的多个其他天文台发送预警：<strong>一旦检测到潜在事件，立即通知其他天文台</strong>（<em>Notify other observatories if potential event detected.</em>）。</li>
+</ul>
+</li>
+<li><strong>右侧核心说明</strong>：提升计算能力允许在固定的 15 秒时间窗口内运行<strong>更精密的检测算法</strong>（更低的误报率 <code>fewer false positives</code>，并能检测更广泛类型的天文事件 <code>detect broader class of events</code>）。</li>
+</ul>
+<p><em>图片来源（Image credits）：<code>http://www.lsst.org</code>、<code>http://mcdonaldobservatory.org</code></em></p>
+<hr>
+<h3 id="slide-16-内存受限扩展memory-constrained-scaling">Slide 16 · 内存受限扩展（Memory-Constrained Scaling）</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-16.jpg" alt="Slide 16：内存受限扩展的定义、加速比公式与隐含假设" loading="lazy" /><figcaption>Slide 16：内存受限扩展的定义、加速比公式与隐含假设</figcaption></figure>
+<p><strong>内存受限扩展</strong>（注 1）（<em>Memory-constrained scaling</em>）</p>
+<ul>
+<li><strong>关注点</strong>：在不溢出主存的前提下，<strong>运行尽可能大规模的问题</strong>（run the largest problem possible without overflowing main memory）（注 2）。</li>
+<li><strong>每个处理器的内存容量保持固定</strong>（例如向集群中增加更多节点机器）。</li>
+</ul>
+<p>\[\text{Speedup} = \frac{\text{work}(P \text{ processors}) \times \text{time}(1 \text{ processor})}{\text{time}(P \text{ processors}) \times \text{work}(1 \text{ processor})} = \frac{\text{work per unit time on } P \text{ processors}}{\text{work per unit time on 1 processor}}\]</p>
+<ul>
+<li>在该模式下，<strong>工作量和执行时间均不保持恒定</strong>。</li>
+<li><strong>注意</strong>：扩大问题规模可能会导致运行时间变得非常长。
+<ul>
+<li>例如在 $O(N^2)$ 规模的矩阵上执行 $O(N^3)$ 复杂度的矩阵乘法。</li>
+</ul>
+</li>
+</ul>
+<p><em>注 1（原注单星号）：内存受限扩展通常被称为「弱扩展」（weak scaling）。</em>
+<em>注 2（原注双星号）：隐含假设：（1）内存资源随处理器数量线性增长；（2）溢出到磁盘是不可行的行为（速度太慢）。</em></p>
+<hr>
+<h3 id="slide-17-内存受限扩展实例大规模-n-体模拟机器学习与-memcached">Slide 17 · 内存受限扩展实例：大规模 N 体模拟、机器学习与 Memcached</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-17.jpg" alt="Slide 17：内存受限扩展实例——万亿粒子 N 体模拟、大规模机器学习与 Memcached" loading="lazy" /><figcaption>Slide 17：内存受限扩展实例——万亿粒子 N 体模拟、大规模机器学习与 Memcached</figcaption></figure>
+<p><strong>内存受限扩展实例</strong>（<em>Memory-constrained scaling examples</em>）</p>
+<ul>
+<li>使用超级计算机和大型集群的一个核心动机，单纯就是为了<strong>能够将超大规模问题装入内存</strong>。</li>
+<li><strong>大规模 N 体问题</strong>（Large N-body problems）
+<ul>
+<li>2012 年超算戈登·贝尔奖（Gordon Bell Prize）获奖项目：在日本「京」计算机（K-Computer）上基于 MPI 实现的 <strong>1,073,741,824,000（约 1 万亿）粒子</strong> N 体模拟。</li>
+</ul>
+</li>
+<li><strong>大规模机器学习</strong>（Large-scale machine learning）
+<ul>
+<li>数十亿级别的点击日志、文档语料等。</li>
+</ul>
+</li>
+<li><strong>Memcached</strong>（面向 Web 应用的分布式内存缓存系统）
+<ul>
+<li>更多服务器 = 更多可用内存缓存容量。</li>
+</ul>
+</li>
+<li><strong>右侧图示</strong>：N 体模拟的二维区域分解示意图（<em>2D domain decomposition of N-body simulation</em>），深蓝色宇宙粒子密度场被不均匀的矩形网格线自适应划分，以确保不同密度区域的粒子负载均衡。</li>
+</ul>
+<p><em>图片来源（Image credit）：Ishiyama et al. 2012</em></p>
+<hr>
+<h3 id="slide-18-案例研究二维网格求解器的问题受限扩展">Slide 18 · 案例研究：二维网格求解器的问题受限扩展</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-18.jpg" alt="Slide 18：案例研究——二维网格求解器的复杂度与问题受限扩展特征" loading="lazy" /><figcaption>Slide 18：案例研究——二维网格求解器的复杂度与问题受限扩展特征</figcaption></figure>
+<p><strong>案例研究：我们的二维网格求解器</strong>（<em>Case study: our 2D grid solver</em>）</p>
+<ul>
+<li><strong>对于 $N \times N$ 网格</strong>：
+<ul>
+<li>内存需求为 $O(N^2)$。</li>
+<li>$O(N^2)$ 个网格元素 $\times\; O(N)$ 次收敛迭代……因此<strong>总工作量按 $O(N^3)$ 增长</strong>（<em>total work increases as $O(N^3)$</em>）。</li>
+</ul>
+</li>
+<li><strong>问题受限扩展</strong>（Problem-constrained scaling）：
+<ul>
+<li>执行时间：$1/P$</li>
+<li>每个处理器的元素数：$N^2/P$</li>
+<li>可用并发度：固定为 $P$</li>
+<li><strong>通信-计算比</strong>（Comm-to-comp ratio）：$O(P^{1/2})$（针对二维分块分配）</li>
+</ul>
+</li>
+<li><strong>右侧配图</strong>：重现二维分块分配（2D blocked assignment）示意（$P_1 \sim P_9$ 共 9 块，$N^2$ 个元素，$P$ 个处理器），每处理器计算元素数为 $\frac{N^2}{P}$，通信元素数 $\propto \frac{N}{\sqrt{P}}$。</li>
+</ul>
+<hr>
+<h3 id="slide-19-二维网格求解器在三种扩展模型下的量化对比">Slide 19 · 二维网格求解器在三种扩展模型下的量化对比</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-19.jpg" alt="Slide 19：二维网格求解器在 PC、TC、MC 三种扩展模型下的复杂度与通信-计算比推导" loading="lazy" /><figcaption>Slide 19：二维网格求解器在 PC、TC、MC 三种扩展模型下的复杂度与通信-计算比推导</figcaption></figure>
+<p><strong>缩放二维网格求解器</strong>（<em>Scaling the 2D grid solver</em>）</p>
+<ul>
+<li><strong>对于 $N \times N$ 网格</strong>：
+<ul>
+<li>内存需求：$O(N^2)$</li>
+<li>$O(N^2)$ 个网格元素 $\times\; O(N)$ 次收敛迭代……因此总工作量按 $O(N^3)$ 增长。</li>
+</ul>
+</li>
+</ul>
+<ol>
+<li>
+<p><strong>问题受限扩展（PC）</strong>（注意：此处 $N$ 为常数）：</p>
+<ul>
+<li>执行时间：$O(1/P)$</li>
+<li>每处理器元素数：$O(1/P)$</li>
+<li>每处理器通信量：$O(1/P^{1/2})$</li>
+<li><strong>通信-计算比</strong>（红色标出）：$O(P^{1/2})$（针对二维分块分配）</li>
+</ul>
+</li>
+<li>
+<p><strong>时间受限扩展（TC）</strong>：</p>
+<ul>
+<li>设缩放后的网格尺寸为 $K \times K$。</li>
+<li>假设达到线性加速：$K^3 / P = N^3$，解得 $K = N P^{1/3}$（回想：$K \times K$ 网格在 $P$ 个处理器上的计算时间等于 $N \times N$ 网格在 1 个处理器上的计算时间）。</li>
+<li>执行时间：按 TC 扩展定义，固定为 $O(N^3)$。</li>
+<li>每处理器元素数：$K^2 / P = N^2 / P^{1/3}$。</li>
+<li>每处理器通信量：$K / P^{1/2} = O(1/P^{1/6})$。</li>
+<li><strong>通信-计算比</strong>（红色标出）：$O(P^{1/6})$。</li>
+</ul>
+</li>
+<li>
+<p><strong>内存受限扩展（MC）</strong>：</p>
+<ul>
+<li>设缩放后的网格尺寸为 $N P^{1/2} \times N P^{1/2}$。</li>
+<li>执行时间：$O\big((N P^{1/2})^3 / P\big) = O(P^{1/2})$（右上角红色箭头特别标注：<strong>注意：在 MC 扩展下，执行时间会随 $P$ 增长而增加！</strong>）。</li>
+<li>每处理器元素数：<strong>固定不变</strong>！仍为 $N^2$（依据内存受限扩展的定义）。</li>
+<li><strong>通信-计算比</strong>（红色标出）：固定为 $1/N$。</li>
+</ul>
+</li>
+</ol>
+<ul>
+<li><strong>核心推论</strong>（右下角红色总结）：
+<ul>
+<li><strong>预期加速比表现排序</strong>：<strong>MC 扩展最好</strong>，其次是 <strong>TC 扩展</strong>，<strong>PC 扩展最差</strong>（原因在于通信开销占比的变化趋势：$1/N < O(P^{1/6}) < O(P^{1/2})$）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-20-问题规模缩放的注意事项多参数耦合关系">Slide 20 · 问题规模缩放的注意事项：多参数耦合关系</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-20.jpg" alt="Slide 20：问题规模缩放的注意事项——多参数并非彼此独立" loading="lazy" /><figcaption>Slide 20：问题规模缩放的注意事项——多参数并非彼此独立</figcaption></figure>
+<p><strong>关于问题规模缩放的警示</strong>（<em>Word of caution about problem scaling</em>）</p>
+<ul>
+<li>前面的示例均将问题规模简化为了单个参数 $n$。</li>
+<li><strong>在实际应用中，问题规模往往是多个参数的组合</strong>。
+<ul>
+<li>回顾 Ocean 示例：问题由四元组 $(n, \varepsilon, \Delta t, T)$ 定义。</li>
+</ul>
+</li>
+<li><strong>问题参数之间通常是相互关联的（并非彼此独立）</strong>。
+<ul>
+<li><strong>Barnes-Hut 示例</strong>：增加粒子数量 $n$ 时，会连带改变所需的模拟时间步长 $\Delta t$ 以及引力计算精度参数 $\Theta$。</li>
+</ul>
+</li>
+<li><strong>在时间受限（TC）或内存受限（MC）扩展场景下，必须充分认识到这些参数之间的耦合关系</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-21-扩展性分析小结">Slide 21 · 扩展性分析小结</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-21.jpg" alt="Slide 21：扩展性分析小结——不同扩展模型与真实运行区间" loading="lazy" /><figcaption>Slide 21：扩展性分析小结——不同扩展模型与真实运行区间</figcaption></figure>
+<p><strong>扩展性总结</strong>（<em>Scaling summary</em>）</p>
+<ul>
+<li>并行化带来的性能提升通过<strong>加速比</strong>（speedup）来衡量。</li>
+<li>但<strong>加速比指标在不同的扩展模型下具有不同的数学形式</strong>。
+<ul>
+<li>哪一种模型最重要，取决于具体的应用场景与上下文。</li>
+</ul>
+</li>
+<li>除工作分配（assignment）与协同编排（orchestration）之外，并行程序的行为还显著依赖于<strong>问题的扩展特性</strong>以及<strong>机器的扩展特性</strong>。
+<ul>
+<li>进行性能分析时，务必谨慎地在<strong>真实的运行区间</strong>（realistic regimes of operation，即真实的问题规模与真实的参数组合）下展开评估。</li>
+<li><strong>这需要深入的应用领域知识</strong>（application knowledge）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="四程序缩尺调试挑战与高水位线瓶颈诊断slides-2229">四、程序缩尺调试挑战与高水位线瓶颈诊断（Slides 22–29）</h2>
+<h3 id="slide-22-缩放挑战同样适用于真实机器上的并行调试与调优">Slide 22 · 缩放挑战同样适用于真实机器上的并行调试与调优</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-22.jpg" alt="Slide 22：缩放挑战同样适用于真实机器上的并行程序调试与调优" loading="lazy" /><figcaption>Slide 22：缩放挑战同样适用于真实机器上的并行程序调试与调优</figcaption></figure>
+<p><strong>放大或缩小问题规模所面临的挑战，同样适用于在真实机器上调试与调优并行程序的软件开发者。</strong></p>
+<p><strong>常见场景</strong>：</p>
+<ul>
+<li><strong>调试时可能需要记录代码运行日志</strong>：
+<ul>
+<li>在完整问题规模下运行，调试日志的体积会膨胀到无法承受。</li>
+<li>插桩（Instrumentation）会显著拖慢程序执行速度。</li>
+<li>插桩会改变应用程序的时序（timing），进而<strong>掩盖或消除原本存在的资源争用</strong>（contention）。</li>
+</ul>
+</li>
+<li>在超级计算机上运行长达两周的完整规模模拟之前，开发者往往希望先在<strong>小型机器上用缩小后的问题规模</strong>进行调试、测试与性能调优。</li>
+</ul>
+<hr>
+<h3 id="slide-23-缩小或放大问题规模的四大核心挑战">Slide 23 · 缩小（或放大）问题规模的四大核心挑战</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-23.jpg" alt="Slide 23：缩小或放大问题规模时需要保持不变的四大特征" loading="lazy" /><figcaption>Slide 23：缩小或放大问题规模时需要保持不变的四大特征</figcaption></figure>
+<p><strong>缩小（或放大）问题规模的挑战</strong>（<em>Challenges of scaling down (or up)</em>）</p>
+<ul>
+<li><strong>保持程序不同阶段之间的耗时比例</strong>（Preserve ratio of time spent in different program phases）
+<ul>
+<li>作业 2（Assignment 2）：“圆形分箱”（bin circles）阶段与“处理列表”（process lists）阶段。</li>
+<li>光线追踪（Ray-trace）与 Barnes-Hut：两者都包含<strong>建树</strong>（tree build）与<strong>遍历树</strong>（tree traverse）两个阶段。
+<ul>
+<li>缩小屏幕分辨率会改变光线追踪的开销，但不会改变建树的开销。</li>
+<li>改变粒子密度会改变 Barnes-Hut 中每个粒子的计算开销。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>保持关键的行为特征</strong>（Preserve important behavioral characteristics）
+<ul>
+<li>算术强度、负载均衡、局部性、工作集大小（arithmetic intensity, load balance, locality, working set sizes）。</li>
+<li>例如：缩小网格求解器的网格尺寸会改变其算术强度。</li>
+</ul>
+</li>
+<li><strong>保持争用与通信模式</strong>（Preserve contention and communication patterns）
+<ul>
+<li>保持争用极为困难，因为争用是精确执行时序与各部分耗时比例的函数。</li>
+</ul>
+</li>
+<li><strong>保持问题参数之间的缩放关系</strong>（Preserve scaling relationships between problem parameters）
+<ul>
+<li>例如 Barnes-Hut：出于物理精度与稳定性原因，增加粒子数量时必须同步缩小时间步长。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-24-缩尺案例一缩小-barnes-hut-n-体模拟问题规模">Slide 24 · 缩尺案例一：缩小 Barnes-Hut N 体模拟问题规模</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-24.jpg" alt="Slide 24：缩尺案例一——如何合理缩小 Barnes-Hut N 体模拟问题规模" loading="lazy" /><figcaption>Slide 24：缩尺案例一——如何合理缩小 Barnes-Hut N 体模拟问题规模</figcaption></figure>
+<p><strong>示例：缩小 Barnes-Hut 的问题规模</strong>（<em>Example: scaling down Barnes-Hut</em>）</p>
+<ul>
+<li><strong>问题规模</strong> $= (n, \Theta, \Delta t, T)$，图中通过斜线标注各参数含义：
+<ul>
+<li>$n$：网格/粒子规模（原图注为 <code>grid size</code>，对应 Barnes-Hut 中的粒子/空间规模）</li>
+<li>$\Theta$：精度阈值（accuracy threshold）</li>
+<li>$\Delta t$：时间步长（time step）</li>
+<li>$T$：总模拟时长（total time to simulate）</li>
+</ul>
+</li>
+<li><strong>图示说明</strong>：
+<ul>
+<li>右上方展示了 Barnes-Hut 的二维空间划分（<em>Spatial Domain<em>，展示质心区域宽度 $L$ 与目标红点到质心的距离 $D$）及其对应的<strong>四叉树表示</strong>（</em>Quad-Tree Representation</em>）。</li>
+<li>右下方展示三维宇宙 N 体模拟中的粒子引力聚集可视化图。</li>
+</ul>
+</li>
+<li><strong>最容易缩小的参数很可能是 $T$（直接减少模拟的总时长）</strong>：
+<ul>
+<li>如果模拟的运行特征不随时间发生剧烈变化，则 $T$ 与其他参数相互独立（但实际上特征<strong>大概率会变化</strong>：引力会随时间将粒子拉扯聚集到一起，而程序性能高度依赖于粒子密度）。</li>
+<li><strong>一种实用方案</strong>：选取若干具有代表性的时间片段进行评估（例如：分别截取模拟初期和模拟末期的连续若干个时间步）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-25-缩尺案例二缩小作业-2-圆形渲染器问题规模">Slide 25 · 缩尺案例二：缩小作业 2 圆形渲染器问题规模</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-25.jpg" alt="Slide 25：缩尺案例二——缩小作业 2 渲染器分辨率与裁剪局部视口的对比" loading="lazy" /><figcaption>Slide 25：缩尺案例二——缩小作业 2 渲染器分辨率与裁剪局部视口的对比</figcaption></figure>
+<p><strong>示例：缩小作业 2 的问题规模</strong>（<em>Example: scaling down assignment 2</em>）</p>
+<ul>
+<li><strong>问题规模</strong> $= (w, h, \text{num\_circles}, \dots)$
+<ul>
+<li>$w, h$：图像宽度与高度（image width, height）</li>
+<li><code>num_circles</code>：场景中的圆形数量（number of scene circles）</li>
+</ul>
+</li>
+<li><strong>左侧对比图示</strong>：
+<ul>
+<li><strong>原始图像（$w=8$）</strong>：一个 $8 \times 8$ 像素网格，由粗黑十字线划分为 4 个 $4 \times 4$ 尺寸的分块（Tile），其上覆盖若干彩色半透明圆。</li>
+<li><strong>缩小后的图像（$1/2$ 尺寸：$w=4$）</strong>：整个场景的所有圆形被等比压缩进单个 $4 \times 4$ 的区域内。</li>
+</ul>
+</li>
+<li><strong>直接缩小图像但保持圆形数据不变会引发的问题</strong>：
+<ul>
+<li>圆形/边界框「过滤」工作（circle/box &quot;filtering&quot; work）与逐像素渲染工作（per-pixel work）之间的比例发生了改变。</li>
+<li>在<strong>固定分块尺寸</strong>（fixed tile size）的前提下，单个分块内落入的圆形数量发生了变化（原本分散在 4 个分块中的圆全部挤进了 1 个分块）。</li>
+</ul>
+</li>
+<li><strong>右侧替代方案</strong>（<em>Alternative solution<em>）：<strong>渲染完整尺寸图像的局部裁剪区域</strong>（</em>Render crop of full-size image</em>）。
+<ul>
+<li>图示在原始 $w=8$ 的画布左上角标出灰色的 <code>width-4 crop of original image</code>（宽为 4 的裁剪窗口），这样既减少了总像素与计算量，又完整保留了单个分块内的圆形密度与计算比例特征。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-26-性能评估与调优的核心警示务必谨慎">Slide 26 · 性能评估与调优的核心警示：务必谨慎</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-26.jpg" alt="Slide 26：性能评估与调优的核心警示——务必明确应用目标并谨慎设计评估方式" loading="lazy" /><figcaption>Slide 26：性能评估与调优的核心警示——务必明确应用目标并谨慎设计评估方式</figcaption></figure>
+<p><strong>亲手编写并调优自己的并行程序，这种实战经验是无可替代的。</strong></p>
+<p><strong>但今天的核心要义是：务必谨慎！（BE CAREFUL!）</strong></p>
+<ul>
+<li>评估和调优并行软件与并行机器可能非常棘手。</li>
+<li>人们很容易得出误导性的结论，或者针对一个<strong>无法代表真实世界用例</strong>的负载去调优代码（甚至去指导价值数十亿美元的硬件设计）。</li>
+<li><strong>最佳起点</strong>：首先精确地陈述你的应用程序性能目标，然后检验你的评估方法是否与这些目标保持一致。</li>
+</ul>
+<hr>
+<h3 id="slide-27-并行优化第一铁律先实现最简单方案再测量性能">Slide 27 · 并行优化第一铁律：先实现最简单方案，再测量性能</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-27.jpg" alt="Slide 27：并行优化第一铁律——永远先尝试最简单的并行方案再测量性能" loading="lazy" /><figcaption>Slide 27：并行优化第一铁律——永远先尝试最简单的并行方案再测量性能</figcaption></figure>
+<blockquote>
+<p><strong>永远、永远、永远先尝试最简单的并行解决方案，然后测量性能（measure performance），看看你当前所处的位置。</strong></p>
+</blockquote>
+<p>（原页以醒目的红色字体重点突出 <strong>measure performance</strong>。）</p>
+<hr>
+<h3 id="slide-28-实用的性能分析策略定位瓶颈与建立高水位线">Slide 28 · 实用的性能分析策略：定位瓶颈与建立高水位线</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-28.jpg" alt="Slide 28：实用的性能分析策略——区分计算、带宽、延迟、同步瓶颈并建立高水位线" loading="lazy" /><figcaption>Slide 28：实用的性能分析策略——区分计算、带宽、延迟、同步瓶颈并建立高水位线</figcaption></figure>
+<p><strong>一套实用的性能分析策略</strong>（<em>A useful performance analysis strategy</em>）</p>
+<ul>
+<li><strong>确定你的性能瓶颈究竟受限于哪一方面</strong>：是计算（computation）、内存带宽（memory bandwidth）或内存延迟（memory latency），还是同步（synchronization）？</li>
+<li><strong>尝试建立「高水位线」</strong>（high watermarks）：
+<ul>
+<li>在实践中你能达到的最佳上限是多少？</li>
+<li>你当前的实现距离理想最佳场景还有多远？</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-29-建立高水位线的四项受控实验方法">Slide 29 · 建立「高水位线」的四项受控实验方法</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-29.jpg" alt="Slide 29：建立高水位线的四项受控代码改动实验与敏感度分析" loading="lazy" /><figcaption>Slide 29：建立高水位线的四项受控代码改动实验与敏感度分析</figcaption></figure>
+<p><strong>建立高水位线</strong>（注）（<em>Establishing high watermarks</em>）</p>
+<ol>
+<li><strong>增加「数学运算」（非访存指令）</strong>（<em>Add &quot;math&quot; (non-memory instructions)</em>）
+<ul>
+<li>随着算术运算次数增加，执行时间是否随之线性增长？</li>
+<li>（如果是，这证明代码受限于<strong>指令发射/执行速率</strong>，即 instruction-rate limited。）</li>
+</ul>
+</li>
+<li><strong>移除几乎所有数学运算，但保留相同的数据加载</strong>（<em>Remove almost all math, but load same data</em>）
+<ul>
+<li>执行时间减少了多少？如果减少不多，则怀疑存在<strong>内存瓶颈</strong>（memory bottleneck）。</li>
+</ul>
+</li>
+<li><strong>将所有数组访问全部改为访问 <code>A[0]</code></strong>（<em>Change all array accesses to <code>A[0]</code></em>）
+<ul>
+<li>代码运行快了多少？</li>
+<li>（这为你通过改善<strong>数据访问局部性</strong>所能获得的收益建立了一个<strong>上界</strong>。）</li>
+</ul>
+</li>
+<li><strong>移除所有原子操作或锁</strong>（<em>Remove all atomic operations or locks</em>）
+<ul>
+<li>代码运行快了多少？（前提是程序仍然执行大致相同数量的工作。）</li>
+<li>（这为你通过降低<strong>同步开销</strong>所能获得的收益建立了一个<strong>上界</strong>。）</li>
+</ul>
+</li>
+</ol>
+<p><em>注（原注星号）：计算、内存访问与同步几乎永远无法完美重叠。因此，整体性能很少完全由单一的计算、带宽或同步决定。即便如此，程序性能对上述修改的敏感程度，依然能够很好地指示出占主导地位的开销来源。</em></p>
+<hr>
+<h2 id="五实战性能剖析paragraph-图计算案例与系统观测slides-3038">五、实战性能剖析：paraGraph 图计算案例与系统观测（Slides 30–38）</h2>
+<h3 id="slide-30-典型答疑场景程序变慢或被-sigkill-终止该怎么办">Slide 30 · 典型答疑场景：程序变慢或被 SIGKILL 终止该怎么办？</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-30.jpg" alt="Slide 30：答疑情景——没有测量数据时只能回答视情况而定" loading="lazy" /><figcaption>Slide 30：答疑情景——没有测量数据时只能回答视情况而定</figcaption></figure>
+<p><strong>典型场景</strong>（<em>Scenario</em>）</p>
+<ul>
+<li>一名学生走进答疑时间（office hours）问道：
+<blockquote>
+<p>“我的代码跑得很慢 / 占用了大量内存 / 被 <code>SIGKILL</code> 杀掉了。我实现了 X、Y 和 Z。这些优化好不好？我下一步该做什么？”</p>
+</blockquote>
+</li>
+<li>回答：<strong>视情况而定（It depends.）</strong></li>
+</ul>
+<hr>
+<h3 id="slide-31-我的程序在做什么测量胜于臆测">Slide 31 · 我的程序在做什么？测量胜于臆测</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-31.jpg" alt="Slide 31：性能剖析哲学——测量比直觉更有价值，用程序去分析程序" loading="lazy" /><figcaption>Slide 31：性能剖析哲学——测量比直觉更有价值，用程序去分析程序</figcaption></figure>
+<p><strong>我的程序究竟在做什么？</strong>（<em>What is my program doing?</em>）</p>
+<ul>
+<li><strong>测量数据比主观洞察更有价值</strong>（<em>Measurements are more valuable than insights</em>）
+<ul>
+<li>真正的洞察最好是从实测数据中提炼出来的！</li>
+</ul>
+</li>
+<li><strong>我们是计算机科学家</strong>（<em>We're Computer Scientists</em>）
+<ul>
+<li>我们可以<strong>编写程序来分析程序</strong>（write programs to analyze programs）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-32-实战案例说明2016-春季作业-3-paragraph">Slide 32 · 实战案例说明：2016 春季作业 3 paraGraph</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-32.jpg" alt="Slide 32：实战案例背景说明——基于 OpenMP 的图处理负载 paraGraph" loading="lazy" /><figcaption>Slide 32：实战案例背景说明——基于 OpenMP 的图处理负载 paraGraph</figcaption></figure>
+<p><strong>关于示例程序的说明</strong>（<em>Note about Examples</em>）</p>
+<ul>
+<li>本讲使用的示例程序源自 2016 年春季学期的作业 3（Spring 2016 Assignment 3）：
+<ul>
+<li>基于 <strong>OpenMP</strong> 的图处理工作负载（<code>paraGraph</code>）；</li>
+<li>图规模涵盖<strong>数百万到数千万个顶点</strong>（Millions to tens of millions of nodes）；</li>
+<li>代码面向 CMU GHC 集群机器与 Intel Xeon Phi 平台编写。</li>
+</ul>
+</li>
+<li>这也是一个很有意思的并行编程范例（附加拓展内容，bonus content）。</li>
+</ul>
+<hr>
+<h3 id="slide-33-paragraph-的三大图计算核心算子">Slide 33 · paraGraph 的三大图计算核心算子</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-33.jpg" alt="Slide 33：paraGraph 需要优化的三大图计算内核——bfs、kbfs 与 pagerank" loading="lazy" /><figcaption>Slide 33：paraGraph 需要优化的三大图计算内核——bfs、kbfs 与 pagerank</figcaption></figure>
+<p><strong>paraGraph</strong></p>
+<ul>
+<li>优化以下三个图计算核心算子（graph kernels）：
+<ul>
+<li><code>bfs</code>：广度优先搜索（Breadth-First Search）</li>
+<li><code>kbfs</code>：从 $k$ 个不同起点同时或连续执行 $k$ 次 BFS（<code>bfs k times, using different starting points</code>）</li>
+<li><code>pagerank</code>：网页排名迭代算法（PageRank）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-34-图上的高阶函数映射vertexmap-与-edgemap">Slide 34 · 图上的高阶函数映射：vertexMap 与 edgeMap</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-34.jpg" alt="Slide 34：paraGraph 编程抽象——将函数映射到图的顶点与边" loading="lazy" /><figcaption>Slide 34：paraGraph 编程抽象——将函数映射到图的顶点与边</figcaption></figure>
+<p><strong>将函数映射到图上</strong>（<em>Mapping functions onto Graphs</em>）</p>
+<ul>
+<li>虽然底层基于 OpenMP 实现，但编程模型采用的是将函数映射到<strong>顶点与边</strong>（vertices and edges）的高阶算子抽象（受 Ligra 框架启发）：
+<ul>
+<li><code>vertexMap(U: vertexSubset, F: vertex -&gt; bool) : vertexSubset</code>
+（注：原课件文本此处笔误多写了一层 <code>vertexMap(</code>，语义为对顶点子集 <code>U</code> 中的每个顶点应用函数 <code>F</code>，返回满足条件的新顶点子集。）</li>
+<li><code>edgeMap(G: graph, U: vertexSubset, C: vertex -&gt; bool, F: (vertex, vertex) -&gt; bool) : vertexSubset</code>
+（对图 <code>G</code> 中由当前活跃顶点子集 <code>U</code> 出发的边遍历目标顶点，若目标顶点满足条件函数 <code>C</code> 则执行更新函数 <code>F</code>，返回新激活的顶点子集。）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-35-使用-edgemap-实现并行广度优先搜索bfs">Slide 35 · 使用 edgeMap 实现并行广度优先搜索（BFS）</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-35.jpg" alt="Slide 35：使用 edgeMap 与 compare_and_swap 实现并行 BFS 的核心代码" loading="lazy" /><figcaption>Slide 35：使用 edgeMap 与 compare_and_swap 实现并行 BFS 的核心代码</figcaption></figure>
+<p><strong>广度优先搜索（BFS）实现代码</strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span>* parents = ... initialized to <span class="hljs-number">-1</span>
 
 <span class="hljs-type">bool</span> <span class="hljs-built_in">cond</span>(<span class="hljs-type">int</span> v) {
     <span class="hljs-keyword">return</span> parents[v] == <span class="hljs-number">-1</span>;
@@ -426,112 +771,350 @@ Gustafson 定律从理论上揭示了为何在实际大规模并行计算中，�
 }
 
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">bfs</span><span class="hljs-params">(graph g, <span class="hljs-type">int</span> root, <span class="hljs-type">int</span>* parents)</span> </span>{
-    parents[root] = root; <span class="hljs-comment">// parent of root vertex is itself</span>
+    parents[root] = root; <span class="hljs-comment">// parent of root vertex is itself（根节点的父节点是自身）</span>
     vertexSubset frontier = {root};
     <span class="hljs-keyword">while</span> (<span class="hljs-built_in">size</span>(frontier) &gt; <span class="hljs-number">0</span>) {
         frontier = <span class="hljs-built_in">edgeMap</span>(graph, frontier, cond, update);
     }
 }
 </code></pre>
-<h3 id="72-系统级监控top-与-usrbintimeslides-3638">7.2 系统级监控：<code>top</code> 与 <code>/usr/bin/time</code>（Slides 36–38）</h3>
-<p><strong>第一步：排查机器环境干扰与资源利用率（<code>top</code>，Slides 36–37）</strong></p>
-<p>当感觉“我的程序今天变慢了”，首先应通过 <code>top</code> 检查共享机器上是否运行着其他进程、CPU 空闲率以及系统负载（Load Average）：</p>
+<ul>
+<li><strong>代码逻辑说明</strong>：<code>parents</code> 数组初始化为 <code>-1</code> 表示尚未访问；<code>cond(v)</code> 判断目标顶点 <code>v</code> 是否未被访问；<code>update(u, v)</code> 通过原子比较并交换（<code>compare_and_swap</code>）尝试将 <code>parents[v]</code> 从 <code>-1</code> 更新为 <code>u</code>，保证多线程并发访问同一未发现顶点时只有一个线程成功并将其加入下一轮活跃前沿（<code>frontier</code>）。</li>
+</ul>
+<hr>
+<h3 id="slide-36-系统级排查用-top-检查机器上还在运行什么">Slide 36 · 系统级排查：用 top 检查机器上还在运行什么</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-36.jpg" alt="Slide 36：系统级排查——使用 top 检查多用户共享机器的空闲状态与内存余量" loading="lazy" /><figcaption>Slide 36：系统级排查——使用 top 检查多用户共享机器的空闲状态与内存余量</figcaption></figure>
+<p><strong>我的程序今天变慢了。</strong>（<em>My program is slow today.</em>）</p>
+<ul>
+<li><strong>机器上还在运行什么其他任务？</strong>
+<ul>
+<li>试试运行 <code>top</code> 命令：</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-text">top - 14:43:26 up 25 days,  3:46, 50 users,  load average: 0.04, 0.05, 0.01
 Tasks: 1326 total,   1 running, 1319 sleeping,   2 stopped,   4 zombie
 Cpu(s):  0.0%us,  0.1%sy,  0.0%ni, 99.9%id,  0.0%wa,  0.0%hi,  0.0%si,  0.0%st
 Mem:  16220076k total,  7646188k used,  8573888k free,   246280k buffers
 Swap:  4194296k total,     3560k used,  4190736k free,  5219176k cached
-PID    USER     PR NI  VIRT   RES  SHR S %CPU %MEM   TIME+  COMMAND
-2801   nobody   20  0  481m  3860 1192 S  1.0  0.0 63:45.33 gmetad
-3306   root     20  0  258m   11m 2128 S  0.7  0.1 161:54.86 lsi_mrdsnmpagen
-4920   nobody   20  0  297m   18m 3380 S  0.7  0.1 181:11.80 gmond
-49781  -------- 20  0  106m  2144 1456 S  0.3  0.0  0:00.10 bash
-58119  bpr      20  0 15976  2220  936 R  0.3  0.0  0:00.30 top
-106182 -------- 20  0 24584  2184 1136 S  0.3  0.0  2:27.99 tmux
-134225 -------- 20  0  143m  1732  608 S  0.3  0.0  0:02.92 intelremotemond
+
+  PID USER      PR  NI  VIRT  RES  SHR S %CPU %MEM    TIME+  COMMAND
+ 2801 nobody    20   0  481m 3860 1192 S  1.0  0.0  63:45.33 gmetad
+ 3306 root      20   0  258m  11m 2128 S  0.7  0.1 161:54.86 lsi_mrdsnmpagen
+ 4920 nobody    20   0  297m  18m 3380 S  0.7  0.1 181:11.80 gmond
+49781 --------  20   0  106m 2144 1456 S  0.3  0.0   0:00.10 bash
+58119 bpr       20   0 15976 2220  936 R  0.3  0.0   0:00.30 top
+106182 -------- 20   0 24584 2184 1136 S  0.3  0.0   2:27.99 tmux
+134225 -------- 20   0  143m 1732  608 S  0.3  0.0   0:02.92 intelremotemond
+...
 </code></pre>
-<p>同时，<code>top</code> 还能实时观测我们自己程序的 CPU 并行利用率与物理内存占用（运行 <code>./paraGraph kbfs com-orkut_117m.graph -t 8 -r</code>）：</p>
+<ul>
+<li><strong>图中三个红色圆圈重点标注的观测项</strong>：
+<ol>
+<li><code>50 users</code>：虽然当前有 50 个登录会话，但需要进一步看真实负载。</li>
+<li><code>99.9%id</code>：CPU 空闲率高达 99.9%（且 load average 仅 <code>0.04, 0.05, 0.01</code>），说明此时几乎没有其他活跃计算任务争抢 CPU。</li>
+<li><code>8573888k free</code>（圈出 <code>free</code>）：物理内存尚有约 8.5 GB 空闲（外加 5.2 GB 页面缓存），没有发生内存枯竭或交换分区抖动。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-37-top-进阶观测查看程序的-cpu-与内存占用">Slide 37 · top 进阶观测：查看程序的 CPU 与内存占用</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-37.jpg" alt="Slide 37：使用 top 观测 8 线程 paraGraph 的 CPU 利用率与内存占用" loading="lazy" /><figcaption>Slide 37：使用 top 观测 8 线程 paraGraph 的 CPU 利用率与内存占用</figcaption></figure>
+<p><strong><code>top</code> 还能告诉我们什么？</strong>（<em>What else can top tell us?</em>）</p>
+<ul>
+<li><strong>我们程序的 CPU / 内存占用情况</strong>：
+<ul>
+<li>运行命令：<code>./paraGraph kbfs com-orkut_117m.graph -t 8 -r</code>（图中红圈标注了线程数参数 <code>8</code>）。</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-text">top - 15:54:27 up 3 days, 23:58,  6 users,  load average: 3.43, 1.15, 0.43
 Tasks: 286 total,   2 running, 284 sleeping,   0 stopped,   0 zombie
 %Cpu(s): 99.8 us,  0.2 sy,  0.0 ni,  0.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
 KiB Mem:  32844548 total, 31305468 used,  1539080 free,   435012 buffers
 KiB Swap:  7999484 total,    13176 used,  7986308 free. 27364456 cached Mem
-PID   USER PR NI    VIRT    RES   SHR S  %CPU %MEM   TIME+ COMMAND
-23457 bpr  20  0 1559584 979704  3420 R 796.4  3.0 0:27.91 paraGraph
-1071  root 20  0   75892   6560  5564 S   2.0  0.0 19:58.05 cups-brows+
-21506 root 20  0   87680  17300  5460 S   0.7  0.1  1:08.43 cupsd
-23408 bpr  20  0   24956   3196  2588 R   0.3  0.0  0:00.18 top
-1     root 20  0   36100   4204  2632 S   0.0  0.0  0:01.02 init
+
+  PID USER      PR  NI    VIRT    RES    SHR S  %CPU %MEM     TIME+ COMMAND
+23457 bpr       20   0 1559584 979704   3420 R 796.4  3.0   0:27.91 paraGraph
+ 1071 root      20   0   75892   6560   5564 S   2.0  0.0  19:58.05 cups-brows+
+21506 root      20   0   87680  17300   5460 S   0.7  0.1   1:08.43 cupsd
+23408 bpr       20   0   24956   3196   2588 R   0.3  0.0   0:00.18 top
+    1 root      20   0   36100   4204   2632 S   0.0  0.0   0:01.02 init
 </code></pre>
-<p>这里 <code>paraGraph</code> 达到了 <code>796.4%</code> 的 <code>%CPU</code>（8 线程近乎打满 8 个核心），常驻内存 <code>RES</code> 约 <code>979 MB</code>。</p>
-<p><strong>第二步：非交互式批处理统计（<code>/usr/bin/time</code>，Slide 38）</strong></p>
-<p>在作业提交脚本（如 <code>qsub</code>）中无需盯守 <code>top</code>，可以直接使用 <code>/usr/bin/time</code> 二进制程序（注意区别于 shell 内建的 <code>time</code> 命令）：</p>
-<pre><code class="hljs language-bash">$ /usr/bin/time ./paraGraph kbfs com-orkut_117m.graph -t 8 -r
+<ul>
+<li><strong>图中三个红色圆圈重点标注的对应关系</strong>：
+<ol>
+<li>命令行参数 <code>-t 8</code>：指定启用 8 个线程。</li>
+<li><code>%Cpu(s): 99.8 us</code>：整机 CPU 用户态利用率达到 99.8%，处于满载计算状态。</li>
+<li>进程 <code>paraGraph</code> 的 <code>%CPU</code> 为 <code>796.4</code>（约等于 $8 \times 100\%$）：确认 8 个线程都在满负荷运行；同时 <code>RES</code> 为 <code>979704</code> KiB（约 957 MB，占整机内存 <code>3.0%</code>）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-38-必须用-top-吗使用-time-与-usrbintime-测量资源开销">Slide 38 · 必须用 top 吗？使用 time 与 /usr/bin/time 测量资源开销</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-38.jpg" alt="Slide 38：使用 Shell 内建 time 与 /usr/bin/time 二进制程序统计耗时、CPU 利用率与最大驻留内存" loading="lazy" /><figcaption>Slide 38：使用 Shell 内建 time 与 /usr/bin/time 二进制程序统计耗时、CPU 利用率与最大驻留内存</figcaption></figure>
+<p><strong>我必须使用 <code>top</code> 吗？</strong>（<em>Do I have to use top?</em>）</p>
+<ul>
+<li><strong>不必。<code>time</code> 本身就是作业 3 <code>qsub</code> 批处理任务脚本的一部分。</strong></li>
+</ul>
+<pre><code class="hljs language-bash">$ <span class="hljs-built_in">tail</span> -n 1 bpr_grade_performance.job
+<span class="hljs-keyword">time</span> ./grade_performance.py ./<span class="hljs-variable">$exe</span>
+</code></pre>
+<ul>
+<li><strong><code>time</code> 通常是 Shell 内建命令，但系统中还存在独立的 <code>/usr/bin/time</code> 二进制程序</strong>（可输出更丰富的资源统计信息）：</li>
+</ul>
+<pre><code class="hljs language-bash">/usr/bin/time ./paraGraph kbfs com-orkut_117m.graph -t 8 -r
+...
 33.16user 0.10system 0:05.54elapsed 600%CPU (0avgtext+0avgdata 979708maxresident)k
 0inputs+0outputs (0major+5624minor)pagefaults 0swaps
 </code></pre>
-<p>单条命令即可获取用户态总 CPU 时间（<code>33.16s</code>）、内核态时间（<code>0.10s</code>）、挂钟时间（<code>5.54s</code>）、平均并行度（<code>600%CPU</code>，即平均利用 6 核）、峰值常驻内存（<code>979708 KiB</code>）、硬/软缺页中断次数（<code>0 major + 5624 minor</code>）以及是否发生磁盘交换（<code>0 swaps</code>）。</p>
-<h3 id="73-程序插桩与剖析工具谱系slides-3944">7.3 程序插桩与剖析工具谱系（Slides 39–44）</h3>
-<p>为了回答“时间究竟花在哪里”，除了手动在可疑代码段前后插入计时语句并打印之外，更规范的方法是使用自动插桩或采样工具。插桩注入时机分为<strong>编译期（Compile-time）</strong>与<strong>运行期（Run-time）</strong>两类，常用工具可分为三大谱系（Slide 41）：</p>
 <ul>
-<li><strong>性能优化（Program Optimization）</strong>：Gprof、Perf、Intel VTune；</li>
-<li><strong>程序调试（Program Debugging）</strong>：Valgrind、Sanitizers（ASan/TSan/UBSan）；</li>
-<li><strong>高级分析（Advanced Analysis）</strong>：Pin（动态二进制插桩）、Contech。</li>
+<li><strong>输出关键指标解读</strong>：总用户态 CPU 时间 <code>33.16s</code>、内核态时间 <code>0.10s</code>、实际挂钟耗时 <code>5.54s</code>、平均 CPU 利用率 <code>600%</code>（即全过程平均仅等效利用了 6 个核心而非 8 个核心，暗示存在串行初始化阶段或并行度不足）、最大常驻内存集合 <code>979708k</code>（约 957 MB）、0 次主缺页中断与 0 次换出（<code>0swaps</code>）。</li>
 </ul>
-<p>结合 <strong>Amdahl 定律重访（Slide 42）</strong>——时间占比最大的组件（$1-s$）在获得同等局部加速 $p$ 时带来的全局加速最大，优化必须直指热点函数。</p>
-<p><strong>编译期调用图剖析：<code>gprof</code>（Slides 43–44）</strong></p>
-<p>使用 <code>-pg</code> 编译选项后，编译器会在每个函数入口插入钩子调用，在运行时记录完整调用图（Call Graph）与各函数耗时；运行程序后执行 <code>gprof &lt;progname&gt;</code> 即可输出自身耗时（self）与调用树累计耗时（cumulative/total）。</p>
-<p>在 8 线程 <code>pagerank</code> 运行 <code>soc-pokec_30m.graph</code> 上的 <code>gprof</code> 输出如下：</p>
-<pre><code class="hljs language-text">$ ./paraGraph pagerank -t 8 -r soc-pokec_30m.graph
-$ gprof
-  %   cumulative   self              self     total
+<hr>
+<h2 id="六程序插桩gprof-与-perf-硬件计数器深度剖析slides-3956">六、程序插桩、gprof 与 perf 硬件计数器深度剖析（Slides 39–56）</h2>
+<h3 id="slide-39-但它为何这么慢定位时间消耗位置">Slide 39 · 但它为何这么慢？定位时间消耗位置</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-39.jpg" alt="Slide 39：定位耗时位置的两种途径——手动计时与自动插桩工具" loading="lazy" /><figcaption>Slide 39：定位耗时位置的两种途径——手动计时与自动插桩工具</figcaption></figure>
+<p><strong>但它为什么这么慢？</strong>（<em>But why is it slow?</em>）</p>
+<ul>
+<li><strong>时间都花在了哪里？</strong>（<em>Where is the time spent?</em>）
+<ul>
+<li>在可能存在问题的代码段前后手动插入计时语句；</li>
+<li>打印计时结果。</li>
+</ul>
+</li>
+<li><strong>或者</strong>（<em>OR</em>）
+<ul>
+<li><strong>使用工具自动插入计时/分析语句</strong>（Use a tool to insert timing statements）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-40-程序插桩program-instrumentation何时注入测量代码">Slide 40 · 程序插桩（Program Instrumentation）：何时注入测量代码？</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-40.jpg" alt="Slide 40：程序插桩的两种注入时机——编译期与运行期" loading="lazy" /><figcaption>Slide 40：程序插桩的两种注入时机——编译期与运行期</figcaption></figure>
+<p><strong>程序插桩</strong>（<em>Program Instrumentation</em>）</p>
+<ul>
+<li><strong>何时注入插桩代码？</strong>（<em>When to inject the instrumentation?</em>）
+<ul>
+<li><strong>在程序编译时</strong>（When the program is compiled）——静态/编译期插桩。</li>
+<li><strong>在程序运行时</strong>（When the program is run）——动态/运行期插桩或采样。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-41-插桩与性能分析工具家族">Slide 41 · 插桩与性能分析工具家族</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-41.jpg" alt="Slide 41：插桩与分析工具三大类别——性能优化、程序调试与高级分析" loading="lazy" /><figcaption>Slide 41：插桩与分析工具三大类别——性能优化、程序调试与高级分析</figcaption></figure>
+<p><strong>插桩工具家族</strong>（<em>Instrumentation Tool Families</em>）</p>
+<ul>
+<li><strong>程序优化</strong>（Program Optimization）
+<ul>
+<li><strong>Gprof</strong></li>
+<li><strong>Perf</strong></li>
+<li><strong>VTune</strong></li>
+</ul>
+</li>
+<li><strong>程序调试</strong>（Program Debugging）
+<ul>
+<li><strong>Valgrind</strong></li>
+<li><strong>Sanitizers</strong></li>
+</ul>
+</li>
+<li><strong>高级分析</strong>（Advanced Analysis）
+<ul>
+<li><strong>Pin</strong></li>
+<li><strong>Contech</strong></li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-42-重温-amdahl-定律聚焦热点代码与常见路径">Slide 42 · 重温 Amdahl 定律：聚焦热点代码与常见路径</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-42.jpg" alt="Slide 42：重温 Amdahl 定律——将优化精力集中在热点代码与常见路径上" loading="lazy" /><figcaption>Slide 42：重温 Amdahl 定律——将优化精力集中在热点代码与常见路径上</figcaption></figure>
+<p><strong>重温 Amdahl 定律</strong>（<em>Amdahl's Law Revisited</em>）</p>
+<ul>
+<li>$1 - s$：程序中的某一个组件所占的执行时间比例。</li>
+<li>$p$：该组件获得的局部加速比。</li>
+</ul>
+<p>\[\text{speedup} \le \frac{1}{s + \dfrac{1 - s}{p}}\]</p>
+<ul>
+<li><strong>某部分耗时越多</strong>：
+<ul>
+<li>对其做出的微小改进所能带来的全局加速比就越大。</li>
+</ul>
+</li>
+<li><strong>将程序优化精力集中在</strong>：
+<ul>
+<li><strong>热点代码</strong>（Hot code）</li>
+<li><strong>常见路径</strong>（Common cases）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-43-gprof-简介编译期插桩与调用图分析">Slide 43 · gprof 简介：编译期插桩与调用图分析</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-43.jpg" alt="Slide 43：GProf 工作原理与基本使用流程" loading="lazy" /><figcaption>Slide 43：GProf 工作原理与基本使用流程</figcaption></figure>
+<p><strong>GProf</strong></p>
+<ul>
+<li>通过编译器选项 <strong><code>-pg</code></strong> 启用（Enabled with <code>&quot;-pg&quot;</code> compiler flag）。</li>
+<li>编译器会在<strong>每一个函数入口处插入一个记录调用</strong>：
+<ul>
+<li>这些调用记录<strong>函数调用图</strong>（call graph）；</li>
+<li>这些调用记录<strong>消耗的时间</strong>（time elapsed）。</li>
+</ul>
+</li>
+<li>运行程序（生成性能剖析数据文件 <code>gmon.out</code>）。</li>
+<li>运行 <code>gprof &lt;prog name&gt;</code> 查看剖析报告。</li>
+</ul>
+<hr>
+<h3 id="slide-44-gprof-实战输出paragraph-pagerank-耗时分布">Slide 44 · gprof 实战输出：paraGraph PageRank 耗时分布</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-44.jpg" alt="Slide 44：GProf 实战输出——paraGraph PageRank 的函数级耗时统计表" loading="lazy" /><figcaption>Slide 44：GProf 实战输出——paraGraph PageRank 的函数级耗时统计表</figcaption></figure>
+<p><strong>GProf（续）</strong>（<em>GProf cont</em>）</p>
+<ul>
+<li>输出报告同时展示<strong>每个函数的总耗时</strong>，以及<strong>调用树中的累计耗时</strong>（cumulative time in calling trees）。</li>
+<li>在面对大型复杂调用图时非常有用。</li>
+<li><strong>示例命令</strong>：
+<ul>
+<li><code>$ ./paraGraph pagerank -t 8 -r soc-pokec_30m.graph</code></li>
+<li><code>$ gprof</code></li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-text">  %   cumulative   self              self     total
  time   seconds   seconds    calls  ms/call  ms/call  name
-69.35      0.43     0.43        1   430.00   430.00  build_incoming_edges(graph*)
-30.65      0.62     0.19       18    10.56    10.56  pagerank(graph*, ...)
- 0.00      0.62     0.00  1632803     0.00     0.00  addVertex(VertexSet*, int)
- 0.00      0.62     0.00        7     0.00     0.00  newVertexSet(T, int, int)
- 0.00      0.62     0.00        7     0.00     0.00  freeVertexSet(VertexSet*)
+ 69.35      0.43     0.43        1   430.00   430.00  build_incoming_edges(graph*)
+ 30.65      0.62     0.19       18    10.56    10.56  pagerank(graph*, ...)
+  0.00      0.62     0.00  1632803     0.00     0.00  addVertex(VertexSet*, int)
+  0.00      0.62     0.00        7     0.00     0.00  newVertexSet(T, int, int)
+  0.00      0.62     0.00        7     0.00     0.00  freeVertexSet(VertexSet*)
 </code></pre>
-<p><code>gprof</code> 直观暴露出一个意外事实：单次调用的图预处理函数 <code>build_incoming_edges</code> 竟然吃掉了 69.35% 的记录时间，而 18 次 <code>pagerank</code> 迭代仅占 30.65%。</p>
-<h3 id="74-硬件性能计数器与-perf-剖析slides-4551">7.4 硬件性能计数器与 <code>perf</code> 剖析（Slides 45–51）</h3>
-<p>现代处理器硬件内置了<strong>性能监控计数器（Hardware Performance Counters / PMU）</strong>，可直接统计缓存未命中、分支预测失败、IPC 等微架构事件。Linux <code>perf</code> 工具提供了轻量级访问接口：</p>
 <ul>
-<li><code>perf list</code>：列出当前硬件支持的所有性能事件；</li>
-<li><code>perf stat [-e ...]</code>：统计程序完整运行周期内的事件总数（许多事件成对使用，每个需单独用 <code>-e</code> 指定，如 <code>cycles</code>/<code>instructions</code>、<code>branches</code>/<code>branch-misses</code>、<code>cache-references</code>/<code>cache-misses</code>、<code>stalled-cycles-frontend</code>/<code>stalled-cycles-backend</code>）。注意处理器物理计数器数量有限（通常仅约 4 个），同时监测更多事件时内核必须进行<strong>时间片多路复用（Multiplexing）</strong>并外推估算；</li>
-<li><code>perf record</code>：选定某事件（默认为 <code>cycles</code>），每当计数器溢出时硬件触发中断，内核记录此刻的程序计数器（PC）位置；</li>
-<li><code>perf report</code>：交互式浏览 <code>perf record</code> 的采样归因报告。</li>
+<li><strong>结果观察</strong>：单次调用 <code>build_incoming_edges(graph*)</code> 竟占据了 <code>gprof</code> 统计时间的 <code>69.35%</code>（<code>0.43s</code>），而 18 次 <code>pagerank</code> 迭代占 <code>30.65%</code>（<code>0.19s</code>）；此外还需注意传统 <code>gprof</code> 在多线程 OpenMP 程序下对子线程采样支持有限，进一步深入剖析需借助 <code>perf</code>。</li>
 </ul>
-<p><strong><code>perf stat</code> 默认输出（Slide 47，8 线程 <code>pagerank</code> 运行 <code>soc-pokec_30m.graph</code>）</strong>：</p>
-<pre><code class="hljs language-text">./paraGraph -t 8 -r pagerank /afs/cs/academic/class/15418-s16/public/asst3_graphs/soc-pokec_30m.graph:
-       2366.633970  task-clock (msec)         #    1.758 CPUs utilized
-               109  context-switches          #    0.046 K/sec
-                 9  cpu-migrations            #    0.004 K/sec
-             6,168  page-faults               #    0.003 M/sec
-     7,513,900,068  cycles                    #    3.175 GHz                   (83.23%)
-     6,327,732,886  stalled-cycles-frontend   #   84.21% frontend cycles idle  (83.42%)
-     4,019,403,839  stalled-cycles-backend    #   53.49% backend  cycles idle  (66.86%)
-     3,222,030,372  instructions              #    0.43  insns per cycle
-                                              #    1.96  stalled cycles per insn (83.43%)
-       457,170,532  branches                  #  193.173 M/sec                 (83.30%)
-        12,354,902  branch-misses             #    2.70% of all branches       (83.24%)
+<hr>
+<h3 id="slide-45-perf-简介借助现代处理器的硬件性能计数器">Slide 45 · perf 简介：借助现代处理器的硬件性能计数器</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-45.jpg" alt="Slide 45：Linux perf 工具简介及其四大核心子命令" loading="lazy" /><figcaption>Slide 45：Linux perf 工具简介及其四大核心子命令</figcaption></figure>
+<p><strong>Perf</strong></p>
+<ul>
+<li><strong>现代处理器体系结构暴露了丰富的硬件性能计数器</strong>（performance counters）：
+<ul>
+<li>缓存未命中（Cache misses）、分支预测失败（branch mispredicts）、每周期指令数（IPC）等。</li>
+</ul>
+</li>
+<li><strong><code>perf</code> 工具提供了访问这些硬件计数器的便捷接口</strong>：
+<ul>
+<li><code>perf list</code> — 列出当前系统所有可用的性能计数器事件。</li>
+<li><code>perf stat</code> — 统计整个程序运行期间的事件总数。</li>
+<li><code>perf record</code> — 基于指定事件对程序进行采样剖析。</li>
+<li><code>perf report</code> — 浏览并分析 <code>perf record</code> 生成的采样结果。</li>
+</ul>
+</li>
+<li>经测试，CMU 的 GHC 机器上均已预装 <code>perf</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-46-perf-stat统计指定事件或默认性能事件套件">Slide 46 · perf stat：统计指定事件或默认性能事件套件</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-46.jpg" alt="Slide 46：perf stat 常用成对事件与硬件计数器数量限制" loading="lazy" /><figcaption>Slide 46：perf stat 常用成对事件与硬件计数器数量限制</figcaption></figure>
+<p><strong>Perf stat</strong></p>
+<ul>
+<li>可以针对特定事件运行，也可以运行默认的一组综合事件套件。</li>
+<li>命令格式：<code>perf stat [-e ...] app</code>
+<ul>
+<li>许多计数器是<strong>成对出现</strong>的，每个事件都需要单独使用一个 <code>-e</code> 参数指定：
+<ul>
+<li><code>cycles</code>, <code>instructions</code>（时钟周期数、指令数）</li>
+<li><code>branches</code>, <code>branch-misses</code>（分支指令数、分支预测失败数）</li>
+<li><code>cache-references</code>, <code>cache-misses</code>（缓存引用数、缓存未命中数）</li>
+<li><code>stalled-cycles-frontend</code>（前端流水线停顿周期数）</li>
+<li><code>stalled-cycles-backend</code>（后端流水线停顿周期数）</li>
+</ul>
+</li>
+<li><strong>硬件限制</strong>：处理器同一时间通常仅能启用 <strong>约 4 个</strong>硬件计数器，若同时监控的事件超出该数量，内核必须对其进行<strong>时分复用</strong>（multiplex，即轮流采样并按比例推算总数）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-47-perf-stat-默认输出实战解读pagerank">Slide 47 · perf stat 默认输出实战解读（PageRank）</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-47.jpg" alt="Slide 47：perf stat 默认输出实战——低 IPC 与高流水线停顿比例" loading="lazy" /><figcaption>Slide 47：perf stat 默认输出实战——低 IPC 与高流水线停顿比例</figcaption></figure>
+<p><strong><code>perf stat</code>（默认套件）输出</strong></p>
+<p>运行目标：<code>./paraGraph -t 8 -r pagerank /afs/cs/academic/class/15418-s16/public/asst3_graphs/soc-pokec_30m.graph</code></p>
+<pre><code class="hljs language-text">    2366.633970      task-clock (msec)         #    1.758 CPUs utilized
+            109      context-switches          #    0.046 K/sec
+              9      cpu-migrations            #    0.004 K/sec
+          6,168      page-faults               #    0.003 M/sec
+  7,513,900,068      cycles                    #    3.175 GHz                    (83.23%)
+  6,327,732,886      stalled-cycles-frontend   #   84.21% frontend cycles idle   (83.42%)
+  4,019,403,839      stalled-cycles-backend    #   53.49% backend  cycles idle   (66.86%)
+  3,222,030,372      instructions              #    0.43  insns per cycle
+                                               #    1.96  stalled cycles per insn (83.43%)
+    457,170,532      branches                  #  193.173 M/sec                  (83.30%)
+     12,354,902      branch-misses             #    2.70% of all branches        (83.24%)
 </code></pre>
-<p>解读关键异常：8 线程配置下平均仅利用了 <code>1.758 CPUs</code>，IPC 低至 <code>0.43</code>（远低于超标量 CPU 3~4 的理论峰值），前端与后端分别有 84.21% 和 53.49% 的周期处于停顿，末尾的 <code>(83.23%)</code> 等百分比正表明硬件计数器处于多路复用采样状态。进一步检查缓存事件（Slide 48）：</p>
-<pre><code class="hljs language-text">       201,493,787  cache-references
-        49,347,882  cache-misses              #   24.491 % of all cache refs
+<ul>
+<li><strong>核心发问</strong>：<strong>那么，瓶颈究竟在哪里？</strong>（<em>So what is the bottleneck?</em>）</li>
+<li><strong>数据解读</strong>：虽然指定了 <code>-t 8</code>，但整段运行平均仅利用了 <code>1.758 CPUs</code>；IPC 低至 <code>0.43 insns per cycle</code>（每条指令伴随 <code>1.96</code> 个停顿周期），前端空闲率高达 <code>84.21%</code>，后端空闲率达 <code>53.49%</code>；括号内的 <code>83.23%</code>、<code>66.86%</code> 等百分比正体现了前一页提到的<strong>计数器时分复用</strong>有效采样时间占比。</li>
+</ul>
+<hr>
+<h3 id="slide-48-perf-stat-进一步排查缓存引用与缓存未命中分析">Slide 48 · perf stat 进一步排查：缓存引用与缓存未命中分析</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-48.jpg" alt="Slide 48：进一步使用 perf stat 测量缓存引用与 24.491% 的高缓存未命中率" loading="lazy" /><figcaption>Slide 48：进一步使用 perf stat 测量缓存引用与 24.491% 的高缓存未命中率</figcaption></figure>
+<p><strong>更多 <code>perf stat</code> 测量</strong>（<em>More perf stat</em>）</p>
+<ul>
+<li><strong>也许内存是瓶颈。</strong>（<em>Maybe memory is a bottleneck.</em>）</li>
+</ul>
+<pre><code class="hljs language-text">    201,493,787      cache-references
+     49,347,882      cache-misses              #   24.491 % of all cache refs
 </code></pre>
-<p>高达 <code>24.491%</code> 的缓存未命中率显然不乐观，但这究竟发生在程序的哪一部分？</p>
-<p><strong>关于 <code>perf record</code> 中断滑移（Skid）的微架构警示（Slide 49）</strong>：
-由于现代乱序处理器微架构中，<strong>从性能事件实际产生到计数器溢出并送达中断存在延迟</strong>，中断往往难以精准落在引发事件的指令上，而是滑移到其后一条或若干条指令上。因此解读 <code>perf report</code> 的指令级采样时，必须具备微架构直觉。</p>
-<p><strong><code>perf report</code> 函数级热点对比（Slides 50–51）</strong>：</p>
-<p>基于 <code>cache-misses</code> 采样（约 1.82 亿次未命中）：</p>
+<ul>
+<li><strong>24% 的缓存未命中率，这显然不太妙。</strong>（<em>24% misses, that's not good.</em>）</li>
+<li><strong>但是，接下来我们应该怎么做？</strong>（<em>But what should we do?</em>）——总量统计只能告诉我们“存在问题”，却无法指出是哪段代码引发了问题，因此需要进入采样定位阶段（<code>perf record</code>）。</li>
+</ul>
+<hr>
+<h3 id="slide-49-perf-record基于计数器溢出的采样与微架构中断延迟">Slide 49 · perf record：基于计数器溢出的采样与微架构中断延迟</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-49.jpg" alt="Slide 49：perf record 溢出中断采样原理及微架构延迟导致的采样偏移警示" loading="lazy" /><figcaption>Slide 49：perf record 溢出中断采样原理及微架构延迟导致的采样偏移警示</figcaption></figure>
+<p><strong>Perf record</strong></p>
+<ul>
+<li>选择一个硬件事件（或使用默认的时钟周期事件 <code>cycles</code>）。</li>
+<li><strong>当该事件的硬件计数器发生溢出（overflow）时</strong>：
+<ul>
+<li>处理器触发一次硬件中断；</li>
+<li>操作系统内核记录此时程序正在执行的位置（即<strong>程序计数器 PC 值</strong>）。</li>
+</ul>
+</li>
+<li><strong>注意</strong>：硬件计数器会以某些奇特的、与微架构紧密相关的方式更新，因此解读采样结果时可能需要结合体系结构直觉。</li>
+</ul>
+<blockquote>
+<p>“由于在微架构内部，从事件的产生到计数器溢出触发中断之间存在延迟，有时很难在紧邻引发该事件的指令位置精确生成中断。”
+（<em>&quot;Because of latency in the microarchitecture between the generation of events and the generation of interrupts on overflow, it is sometimes difficult to generate an interrupt close to an event that caused it.&quot;</em>）</p>
+</blockquote>
+<p>（这种现象在性能剖析中称为中断偏移 / interrupt skid，解读后续反汇编热点时需牢记这一点。）</p>
+<hr>
+<h3 id="slide-50-perf-缓存未命中热点剖析缓存未命中是症结吗">Slide 50 · perf 缓存未命中热点剖析：缓存未命中是症结吗？</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-50.jpg" alt="Slide 50：perf cache-misses 采样报告——edgeMapS 与 build_incoming_edges 各占近半" loading="lazy" /><figcaption>Slide 50：perf cache-misses 采样报告——edgeMapS 与 build_incoming_edges 各占近半</figcaption></figure>
+<p><strong><code>perf</code> 缓存未命中分析</strong>（<em>Perf cache misses</em>）</p>
+<ul>
+<li><strong>缓存未命中是症结所在吗？</strong>
+<ul>
+<li><strong>某种程度上是的（Sort of.）</strong></li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-text">Samples: 11K of event &#x27;cache-misses&#x27;, Event count (approx.): 181771931
-Overhead  Command    Shared Object  Symbol
-  47.18%  paraGraph  paraGraph      [.] edgeMapS&lt;State&lt;float&gt; &gt;
-  46.84%  paraGraph  paraGraph      [.] build_incoming_edges
-   2.70%  paraGraph  [unknown]      [k] 0xffffffff813b2537
-   1.37%  paraGraph  [unknown]      [k] 0xffffffff813b2915
+Overhead  Command    Shared Object      Symbol
+  47.18%  paraGraph  paraGraph          [.] edgeMapS&lt;State&lt;float&gt; &gt;
+  46.84%  paraGraph  paraGraph          [.] build_incoming_edges
+   2.70%  paraGraph  [unknown]          [k] 0xffffffff813b2537
+   1.37%  paraGraph  [unknown]          [k] 0xffffffff813b2915
 </code></pre>
-<p>基于 <code>cycles</code> 采样（约 111 亿周期）：</p>
+<ul>
+<li><strong>剖析发现</strong>：近一半的缓存未命中（<code>46.84%</code>）实际上发生在图初始化阶段的 <code>build_incoming_edges</code>，另一半（<code>47.18%</code>）发生在核心迭代算子 <code>edgeMapS&lt;State&lt;float&gt; &gt;</code> 中。</li>
+</ul>
+<hr>
+<h3 id="slide-51-perf-report-周期热点剖析建图耗时占比过高与统计偏移">Slide 51 · perf report 周期热点剖析：建图耗时占比过高与统计偏移</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-51.jpg" alt="Slide 51：perf report 按 cycles 采样报告——建图占超 25% 时间并扭曲整体统计" loading="lazy" /><figcaption>Slide 51：perf report 按 cycles 采样报告——建图占超 25% 时间并扭曲整体统计</figcaption></figure>
+<p><strong><code>perf report</code> 时钟周期报告</strong>（<em>Perf report cycles</em>）</p>
+<ul>
+<li><code>perf report</code> 用于展示 <code>perf record</code> 采集到的分析结果。
+<ul>
+<li>提供命令行交互式界面（Commandline interactive interface）。</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-text">Samples: 13K of event &#x27;cycles&#x27;, Event count (approx.): 11108635969
 Overhead  Command    Shared Object      Symbol
   65.93%  paraGraph  paraGraph          [.] edgeMapS&lt;State&lt;float&gt; &gt;
@@ -541,107 +1124,195 @@ Overhead  Command    Shared Object      Symbol
    0.88%  paraGraph  paraGraph          [.] addVertex
    0.60%  paraGraph  [kernel.kallsyms]  [k] copy_user_generic_string
 </code></pre>
-<p>由此可见，超过 25% 的程序总时钟周期和近一半的缓存未命中都消耗在建图函数 <code>build_incoming_edges</code> 中（并且建图阶段的串行/访存行为严重拉低并扭曲了整个程序的 <code>perf stat</code> 全局均值）；而真正的计算热点位于占 65.93% 周期的 <code>edgeMapS&lt;State&lt;float&gt;&gt;</code>。</p>
-<h3 id="75-汇编级深度解剖一pagerank-中的浮点原子-cas-自旋循环slides-5253">7.5 汇编级深度解剖一：PageRank 中的浮点原子 CAS 自旋循环（Slides 52–53）</h3>
-<p>在 <code>perf report</code> 中点选 <code>edgeMapS&lt;State&lt;float&gt;&gt;</code> 展开其带函数内采样占比标注的源码与汇编对照：</p>
-<pre><code class="hljs">       |       bool update(Vertex s, Vertex d)
-       |       {
-       |         float add = pcurr[s] / outgoing_size(graph, s);
-  2.97 |       divss  %xmm1,%xmm0
-  5.22 |       jmp    162
-       |       nop
-       |160:   mov    %eax,%edx
-       |         #pragma omp atomic
-       |         pnext[d] += add;
-  0.16 |162:   mov    %edx,0x18(%rsp)
-  1.28 |       mov    %edx,%eax
-  0.01 |       movss  0x18(%rsp),%xmm2
-  2.71 |       addss  %xmm0,%xmm2
-  4.63 |       movss  %xmm2,0x18(%rsp)
-  1.16 |       mov    0x18(%rsp),%r15d
-  3.99 |       lock   cmpxchg %r15d,(%rcx)
- 25.22 |       cmp    %eax,%edx
-       |       jne    160
-</code></pre>
-<p>剖析核心发现（Slide 53）：</p>
-<ol>
-<li><strong>OpenMP 浮点原子加被降级为 <code>lock cmpxchg</code> 循环</strong>：由于 x86 指令集不原生支持原子浮点加法指令，编译器将 <code>#pragma omp atomic; pnext[d] += add;</code> 编译为基于 <code>lock cmpxchg</code> 的比较并交换（CAS）重试循环，且中间还穿插了经栈槽 <code>0x18(%rsp)</code> 在通用寄存器与 XMM 浮点寄存器之间搬运位模式的指令。</li>
-<li><strong>单一原子指令吞噬全程序约 16% 的执行时间</strong>：受微架构中断滑移影响，原本由 <code>lock cmpxchg %r15d,(%rcx)</code> 造成的停顿周期大量记账在紧随其后的 <code>cmp %eax,%edx</code> 上（占该函数 25.22%）。乘以 <code>edgeMapS</code> 占总周期的 65.93%，仅这一条原子操作就占去了整个程序运行时间的 $25\% \times 65\% \approx 16.3\%$！</li>
-</ol>
-<h3 id="76-汇编级深度解剖二kbfs-中的二维指针数组间接寻址slides-5456">7.6 汇编级深度解剖二：kBFS 中的二维指针数组间接寻址（Slides 54–56）</h3>
-<p>在 <code>kbfs</code> 极其缓慢时，同样使用 <code>perf report</code> 定位 <code>cycles</code> 热点（Slide 54）：</p>
-<pre><code class="hljs language-text">Samples: 48K of event &#x27;cycles&#x27;, Event count (approx.): 39218498652
-Overhead  Command    Shared Object  Symbol
-  63.78%  paraGraph  paraGraph      [.] edgeMapS&lt;RadiiUpdate&gt;
-  19.33%  paraGraph  paraGraph      [.] edgeMap&lt;RadiiUpdate&gt;
-   8.21%  paraGraph  paraGraph      [.] build_incoming_edges
-   3.88%  paraGraph  paraGraph      [.] vertexMap&lt;VisitedCopy&gt;
-</code></pre>
-<p>83% 以上的时间都花在用户编写的 <code>edgeMapS&lt;RadiiUpdate&gt;</code> 与 <code>edgeMap&lt;RadiiUpdate&gt;</code> 中。进一步反汇编 <code>RadiiUpdate::update</code>（Slide 55）：</p>
-<pre><code class="hljs">       |       bool update(Vertex src, Vertex dst) {
-       |         bool changed = false;
-       |         for (int j = 0; j &lt; NUMWORDS; j++) {
-       |           if (visited[dst][j] != visited[src][j]) {
-  0.11 |       mov    0x0(%r13),%rax
-  0.21 |       mov    (%rax,%rdi,1),%rbp
-  0.20 |       mov    (%rax,%rcx,8),%rax
- 14.88 |       mov    0x0(%rbp),%ebp
-  1.15 |       mov    (%rax),%eax
- 68.27 |       cmp    %eax,%ebp
-  0.02 |       je     108
-       |             // word-wide or
-       |             __sync_fetch_and_or(&amp;(nextVisited[dst][j]), visited[dst][j] | visited[src][j]);
-  1.54 |       mov    0x8(%r13),%rcx
-  0.34 |       or     %eax,%ebp
-  0.02 |       mov    (%rcx,%rdi,1),%rcx
-  0.31 |       lock   or     %ebp,(%rcx)
-       |             int oldRadius = radii[dst];
-       |             if (radii[dst] != iter) {
-  6.45 |       mov    0x18(%r13),%ebp
-</code></pre>
-<p>剖析核心发现（Slide 56）：</p>
 <ul>
-<li>几乎全部周期（<code>14.88% + 68.27% = 83.15%</code>）都卡在 <code>visited[dst][j]</code> 与 <code>visited[src][j]</code> 的加载与比较上（同样由于中断滑移，两次访存的缓存未命中停顿集中归因到了紧随其后的 <code>cmp %eax,%ebp</code>）。</li>
-<li>根因在于数据结构布局：<code>visited</code> 被定义为二级指针 <code>int**</code>，其中外层索引 <code>dst</code> 为 $O(|V|)$ 级（千万级节点，随机访问必然未命中缓存），而内层索引 <code>j</code> 仅为 $O(1)$（通常 $\le 4$）。每次访问 <code>visited[dst][j]</code> 都必须经历<strong>两次串联的依赖访存（先读行指针数组，再解引用读行内元素）</strong>。</li>
-<li><strong>优化方案</strong>：将 <code>visited</code> 改为定长数组指针或二维连续数组（如 <code>int*[4]</code> 或按节点连续存储的 <code>int (*visited)[4]</code>），即可直接消除一层指针间接寻址与一次昂贵的随机内存加载操作！</li>
+<li><strong>关键洞察</strong>：
+<ul>
+<li><strong>超过 25% 的程序总执行时间花在了构建图结构（<code>build_incoming_edges</code>，占 <code>27.66%</code>）上</strong>；</li>
+<li><strong>这同样会扭曲整个程序的 <code>perf stat</code> 汇总统计数据</strong>（例如拉低平均 CPU 利用率、抬高缓存未命中占比）。</li>
+</ul>
+</li>
 </ul>
 <hr>
-<h2 id="八系统化性能诊断清单与工具链接slides-5760">八、系统化性能诊断清单与工具链接（Slides 57–60）</h2>
-<h3 id="81-性能排查标准工作流slides-5758">8.1 性能排查标准工作流（Slides 57–58）</h3>
-<p>当怀疑程序存在性能问题时，按以下层次自顶向下逐级排查：</p>
+<h3 id="slide-52-深入剖析一函数级反汇编与指令周期占比">Slide 52 · 深入剖析（一）：函数级反汇编与指令周期占比</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-52.jpg" alt="Slide 52：perf report 深入剖析——查看热点函数的源码与反汇编级周期占比" loading="lazy" /><figcaption>Slide 52：perf report 深入剖析——查看热点函数的源码与反汇编级周期占比</figcaption></figure>
+<p><strong>深入剖析</strong>（<em>Deep dive</em>）</p>
+<ul>
+<li>在 <code>perf report</code> 中选中一个热点函数，即可显示其对应的汇编代码以及各条指令在<strong>该函数内部的耗时百分比</strong>（function-local %）：</li>
+</ul>
+<pre><code class="hljs language-text">       |     bool update(Vertex s, Vertex d)
+       |     {
+       |       float add = pcurr[s] / outgoing_size(graph, s);
+  2.97 |     divss  %xmm1,%xmm0
+  5.22 |     jmp    162
+       |     nop
+       |160: mov    %eax,%edx
+       |       #pragma omp atomic
+       |       pnext[d] += add;
+  0.16 |162: mov    %edx,0x18(%rsp)
+  1.28 |     mov    %edx,%eax
+  0.01 |     movss  0x18(%rsp),%xmm2
+  2.71 |     addss  %xmm0,%xmm2
+  4.63 |     movss  %xmm2,0x18(%rsp)
+  1.16 |     mov    0x18(%rsp),%r15d
+  3.99 |     lock cmpxchg %r15d,(%rcx)
+ 25.22 |     cmp    %eax,%edx
+       |     jne    160
+</code></pre>
+<hr>
+<h3 id="slide-53-深入剖析一解读openmp-原子操作与-lock-cmpxchg-的代价">Slide 53 · 深入剖析（一）解读：OpenMP 原子操作与 lock cmpxchg 的代价</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-53.jpg" alt="Slide 53：深入剖析解读——OpenMP 浮点原子加编译为 CAS 循环且主导全局耗时" loading="lazy" /><figcaption>Slide 53：深入剖析解读——OpenMP 浮点原子加编译为 CAS 循环且主导全局耗时</figcaption></figure>
+<p><strong>深入剖析（重点标注）</strong>（<em>Deep dive</em>）</p>
+<p>本页高亮显示了 <code>#pragma omp atomic</code> / <code>pnext[d] += add;</code> 对应的 6 条核心汇编指令（其余指令置灰），并在右侧给出两条关键诊断结论：</p>
+<pre><code class="hljs language-text">       |       #pragma omp atomic
+       |       pnext[d] += add;
+  0.01 |     movss  0x18(%rsp),%xmm2
+  2.71 |     addss  %xmm0,%xmm2
+  4.63 |     movss  %xmm2,0x18(%rsp)
+  1.16 |     mov    0x18(%rsp),%r15d
+  3.99 |     lock cmpxchg %r15d,(%rcx)
+ 25.22 |     cmp    %eax,%edx
+</code></pre>
 <ol>
-<li><strong>基础环境与负载确认（工具：<code>time</code> / <code>top</code>）</strong>
-<ul>
-<li>问题是否稳定可复现（Reproducible）？是否具备代表性负载（Workload）？</li>
-<li>系统环境是否稳定？工作负载是否跑满 CPU？</li>
-<li>若未跑满 CPU：是否有其他用户或后台进程争抢资源？抑或负载严重受限于 I/O？</li>
-</ul>
-</li>
-<li><strong>热点定位与算法核查（工具：<code>gprof</code> / <code>perf</code>）</strong>
-<ul>
-<li>CPU 时间是否集中在少数几个函数上？</li>
-<li>最耗时的函数是哪些？它们的算法复杂度与理论代价是否合理？</li>
-</ul>
-</li>
-<li><strong>微架构与指令级深挖（工具：<code>perf</code> / Intel VTune）</strong>
-<ul>
-<li>在已确认负载可复现、机器空闲、CPU 跑满、算法恰当的前提下：</li>
-<li>时钟周期是否高度聚集于特定热点函数中的少数指令？</li>
-<li>是否真正理解了这些热点汇编指令的硬件代价（如原子 CAS 争用、双重指针解引用、缓存未命中与中断滑移）？</li>
-</ul>
-</li>
+<li><strong>OpenMP 原子浮点加法被编译为了 <code>lock cmpxchg</code> 循环</strong>（<code>OMP atomic -&gt; lock cmpxchg</code>，因为 x86-64 缺乏原生的单条浮点原子加法指令，编译器必须用 CAS 重试循环来模拟）。</li>
+<li><strong>这一条指令就占据了总执行时间的 $25\% \times 65\%$</strong>（即 <code>edgeMapS</code> 占全程序约 <code>65.93%</code>，而此处的 <code>cmp %eax,%edx</code> 占该函数内的 <code>25.22%</code>，两者相乘超过总运行时间的 <strong>16%</strong>——结合 Slide 49 提到的微架构中断延迟，这 <code>25.22%</code> 的停顿周期实际上主要源于紧邻其前的 <code>lock cmpxchg</code> 原子指令开销与缓存行争用）。</li>
 </ol>
-<h3 id="82-插桩剖析工具与延伸阅读链接slides-5960">8.2 插桩剖析工具与延伸阅读链接（Slides 59–60）</h3>
-<figure class="book-figure"><img src="../assets/images/09_p_analysis_s59.png" alt="Slide 59：课程推荐的并行程序插桩、性能剖析与调试工具官方链接汇总" loading="lazy" /><figcaption>Slide 59：课程推荐的并行程序插桩、性能剖析与调试工具官方链接汇总</figcaption></figure>
+<hr>
+<h3 id="slide-54-深入剖析二为什么-kbfs-如此缓慢">Slide 54 · 深入剖析（二）：为什么 kBFS 如此缓慢？</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-54.jpg" alt="Slide 54：深入剖析二——kBFS 的 perf report 周期热点几乎全部集中在用户代码 edgeMapS 与 edgeMap" loading="lazy" /><figcaption>Slide 54：深入剖析二——kBFS 的 perf report 周期热点几乎全部集中在用户代码 edgeMapS 与 edgeMap</figcaption></figure>
+<p><strong>深入剖析 2</strong>（<em>Deep dive 2</em>）</p>
 <ul>
-<li><strong>Gprof</strong>：<a href="https://sourceware.org/binutils/docs/gprof/">https://sourceware.org/binutils/docs/gprof/</a></li>
-<li><strong>Perf</strong>：<a href="https://perf.wiki.kernel.org/index.php/Main_Page">https://perf.wiki.kernel.org/index.php/Main_Page</a></li>
-<li><strong>Intel VTune</strong>：<a href="https://software.intel.com/en-us/qualify-for-free-software/student">https://software.intel.com/en-us/qualify-for-free-software/student</a></li>
-<li><strong>Valgrind</strong>：<a href="http://valgrind.org/">http://valgrind.org/</a></li>
-<li><strong>Google Sanitizers</strong>：<a href="https://github.com/google/sanitizers">https://github.com/google/sanitizers</a></li>
-<li><strong>Intel Pin（动态二进制插桩）</strong>：<a href="https://software.intel.com/en-us/articles/pin-a-dynamic-binary-instrumentation-tool">https://software.intel.com/en-us/articles/pin-a-dynamic-binary-instrumentation-tool</a></li>
-<li><strong>Contech</strong>：<a href="http://bprail.github.io/contech/">http://bprail.github.io/contech/</a></li>
-<li><strong>延伸阅读 — Performance Anti-patterns（ACM Queue）</strong>：<a href="http://queue.acm.org/detail.cfm?id=1117403">http://queue.acm.org/detail.cfm?id=1117403</a></li>
+<li><strong><code>kBFS</code> 运行得非常、非常慢。为什么？</strong></li>
+</ul>
+<pre><code class="hljs language-text">Samples: 48K of event &#x27;cycles&#x27;, Event count (approx.): 39218498652
+Overhead  Command    Shared Object      Symbol
+  63.78%  paraGraph  paraGraph          [.] edgeMapS&lt;RadiiUpdate&gt;
+  19.33%  paraGraph  paraGraph          [.] edgeMap&lt;RadiiUpdate&gt;
+   8.21%  paraGraph  paraGraph          [.] build_incoming_edges
+   3.88%  paraGraph  paraGraph          [.] vertexMap&lt;VisitedCopy&gt;
+</code></pre>
+<ul>
+<li><strong>这几乎全是我自己写的代码。:(</strong>
+<ul>
+<li><code>edgeMap(S)</code> 正是我编写的代码（合计占据超过 <strong>83%</strong> 的执行周期）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-55-反汇编-kbfs-热点函数定位-visiteddstj-访存停顿">Slide 55 · 反汇编 kBFS 热点函数：定位 visited[dst][j] 访存停顿</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-55.jpg" alt="Slide 55：反汇编 kBFS 的 update 函数——二次解引用与比较指令占去逾 83% 的函数周期" loading="lazy" /><figcaption>Slide 55：反汇编 kBFS 的 update 函数——二次解引用与比较指令占去逾 83% 的函数周期</figcaption></figure>
+<p><strong>把它反汇编出来！</strong>（<em>Disassemble it!</em>）</p>
+<ul>
+<li><strong>到底是什么消耗了 <code>kbfs</code> 的全部时间？</strong></li>
+</ul>
+<pre><code class="hljs language-text">bool update(Vertex src, Vertex dst) {
+       |        bool changed = false;
+       |        for (int j = 0; j &lt; NUMWORDS; j++) {
+       |          if (visited[dst][j] != visited[src][j]) {
+  0.11 |      mov    0x0(%r13),%rax
+  0.21 |      mov    (%rax,%rdi,1),%rbp
+  0.20 |      mov    (%rax,%rcx,8),%rax
+ 14.88 |      mov    0x0(%rbp),%ebp
+  1.15 |      mov    (%rax),%eax
+ 68.27 |      cmp    %eax,%ebp
+  0.02 |      je     108
+       |          // word-wide or
+       |          __sync_fetch_and_or(&amp;(nextVisited[dst][j]), visited[dst]...
+  1.54 |      mov    0x8(%r13),%rcx
+  0.34 |      or     %eax,%ebp
+  0.02 |      mov    (%rcx,%rdi,1),%rcx
+  0.31 |      lock or %ebp,(%rcx)
+       |            int oldRadius = radii[dst];
+       |            if (radii[dst] != iter) {
+  6.45 |      mov    0x18(%r13),%ebp
+</code></pre>
+<ul>
+<li><strong>指令级诊断</strong>：短短几行代码里，<code>mov 0x0(%rbp),%ebp</code> 占了 <code>14.88%</code>，而紧随其后的 <code>cmp %eax,%ebp</code> 竟然占据了 <strong><code>68.27%</code></strong>！这并不是因为整数比较指令本身慢，而是因为 <code>visited[dst][j]</code> 触发了<strong>两级指针解引用</strong>（先读指针数组，再读目标字数组），导致严重的缓存未命中停顿，最终在等待加载结果就绪的 <code>cmp</code> 指令处被 <code>perf</code> 捕获。</li>
+</ul>
+<hr>
+<h3 id="slide-56-根因与优化启示二维指针数组-int-指针数组-与-int4-的内存布局">Slide 56 · 根因与优化启示：二维指针数组 <code>int* 指针数组 与 </code>int*[4]` 的内存布局</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-56.jpg" alt="Slide 56：二维数组布局优化——将二重指针改为定长指针数组以消除一次冗余访存解引用" loading="lazy" /><figcaption>Slide 56：二维数组布局优化——将二重指针改为定长指针数组以消除一次冗余访存解引用</figcaption></figure>
+<p><strong>二维数组</strong>（<em>2D Arrays</em>）</p>
+<ul>
+<li><strong><code>visited[dst][j]</code> 的现状</strong>：
+<ul>
+<li><code>visited</code> 的类型是 <code>int**</code>（指向指针数组的指针，即按顶点存储指针再指向各自长度为 <code>NUMWORDS</code> 的堆块）；</li>
+<li><code>dst</code> 的规模为 $O(\text{Nodes})$（数百万至数千万）；</li>
+<li><code>j</code> 的规模仅为 $O(1)$（通常 $\le 4$）。</li>
+</ul>
+</li>
+<li><strong>如果把 <code>visited</code> 改成 <code>int*[4]</code>（或将维度转置 / 展平为一维连续数组）会怎样？</strong>
+<ul>
+<li><strong>可以直接消除一次多余的内存访问操作</strong>（Eliminate one memory operation），避免每次按随机顶点 <code>dst</code> 访问时都经历一次额外的指针追逐（pointer chasing）与缓存未命中。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="七系统化性能排查清单与工具参考资源slides-5760">七、系统化性能排查清单与工具参考资源（Slides 57–60）</h2>
+<h3 id="slide-57-总结排查问题清单上复现性cpu-利用率与函数热点">Slide 57 · 总结排查问题清单（上）：复现性、CPU 利用率与函数热点</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-57.jpg" alt="Slide 57：总结排查问题清单（上）——结合 time/top 与 gprof/perf 逐层定位性能问题" loading="lazy" /><figcaption>Slide 57：总结排查问题清单（上）——结合 time/top 与 gprof/perf 逐层定位性能问题</figcaption></figure>
+<p><strong>总结排查问题清单</strong>（<em>Summary Questions</em>）</p>
+<ul>
+<li><strong>如果你可能遇到了性能问题，请按顺序逐项自查</strong>：
+<ul>
+<li><strong>该问题是否可复现？</strong>（<em>Is the issue reproducible?</em>）
+<ul>
+<li>你是否有明确的工作负载（workload）？</li>
+<li>系统环境是否稳定？</li>
+</ul>
+</li>
+<li><strong>工作负载是否跑满了 CPU？</strong>（<em>Is the workload at full CPU?</em>）
+<ul>
+<li>如果没有，是否有其他用户或进程正在运行？（右侧双向箭头标注对应工具：<strong><code>time</code> / <code>top</code></strong>）</li>
+<li>或者该工作负载是否重度依赖 I/O？（右侧双向箭头标注对应工具：<strong><code>time</code> / <code>top</code></strong>）</li>
+</ul>
+</li>
+<li><strong>CPU 耗时是否集中在少数几个函数中？</strong>（<em>Is the CPU time confined to a small number of functions?</em>）
+<ul>
+<li>最耗时的一个或多个函数是什么？（右侧双向箭头标注对应工具：<strong><code>gprof</code> / <code>perf</code></strong>）</li>
+<li>它们的算法代价与复杂度是多少？（右侧双向箭头标注对应工具：<strong><code>gprof</code> / <code>perf</code></strong>）</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-58-总结排查问题清单下指令级代价理解与工具对应">Slide 58 · 总结排查问题清单（下）：指令级代价理解与工具对应</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-58.jpg" alt="Slide 58：总结排查问题清单（下）——结合 perf/VTune 深入理解热点函数与指令级开销" loading="lazy" /><figcaption>Slide 58：总结排查问题清单（下）——结合 perf/VTune 深入理解热点函数与指令级开销</figcaption></figure>
+<p><strong>总结（续）</strong>（<em>Summary Continued</em>）</p>
+<ul>
+<li><strong>前置条件已确认</strong>：你拥有一个可复现、稳定的工作负载：
+<ul>
+<li>机器在其他方面处于空闲状态；</li>
+<li>工作负载正在充分使用其分配的 CPU；</li>
+<li>所采用的算法本身是恰当的。</li>
+</ul>
+</li>
+<li><strong>进一步深入微架构与指令级</strong>：是否存在少量热点函数（hot functions）？
+<ul>
+<li>它们的时钟周期是否集中在特定函数内？（右侧双向箭头标注对应工具：<strong><code>perf</code> / <code>VTune</code></strong>）</li>
+<li>这些热点指令背后的微架构代价是否已被充分理解？（右侧双向箭头标注对应工具：<strong><code>perf</code> / <code>VTune</code></strong>）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-59-插桩与性能分析工具官方链接">Slide 59 · 插桩与性能分析工具官方链接</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-59.jpg" alt="Slide 59：七大插桩与性能分析工具官方参考链接汇总" loading="lazy" /><figcaption>Slide 59：七大插桩与性能分析工具官方参考链接汇总</figcaption></figure>
+<p><strong>插桩工具链接</strong>（<em>Instrumentation Tool Links</em>）</p>
+<ul>
+<li><strong>Gprof</strong> — <a href="https://sourceware.org/binutils/docs/gprof/">https://sourceware.org/binutils/docs/gprof/</a></li>
+<li><strong>Perf</strong> — <a href="https://perf.wiki.kernel.org/index.php/Main_Page">https://perf.wiki.kernel.org/index.php/Main_Page</a></li>
+<li><strong>VTune</strong> — <a href="https://software.intel.com/en-us/qualify-for-free-software/student">https://software.intel.com/en-us/qualify-for-free-software/student</a></li>
+<li><strong>Valgrind</strong> — <a href="http://valgrind.org/">http://valgrind.org/</a></li>
+<li><strong>Sanitizers</strong> — <a href="https://github.com/google/sanitizers">https://github.com/google/sanitizers</a></li>
+<li><strong>Pin</strong> — <a href="https://software.intel.com/en-us/articles/pin-a-dynamic-binary-instrumentation-tool">https://software.intel.com/en-us/articles/pin-a-dynamic-binary-instrumentation-tool</a></li>
+<li><strong>Contech</strong> — <a href="http://bprail.github.io/contech/">http://bprail.github.io/contech/</a></li>
+</ul>
+<hr>
+<h3 id="slide-60-其他延伸阅读链接性能反模式">Slide 60 · 其他延伸阅读链接：性能反模式</h3>
+<figure class="book-figure"><img src="../assets/slides/09_p_analysis/slide-60.jpg" alt="Slide 60：延伸阅读链接——ACM Queue 性能反模式经典文章" loading="lazy" /><figcaption>Slide 60：延伸阅读链接——ACM Queue 性能反模式经典文章</figcaption></figure>
+<p><strong>其他链接</strong>（<em>Other links</em>）</p>
+<ul>
+<li><strong>性能反模式</strong>（Performance Anti-patterns）：<a href="http://queue.acm.org/detail.cfm?id=1117403">http://queue.acm.org/detail.cfm?id=1117403</a></li>
 </ul>
 </article>
       
@@ -650,7 +1321,7 @@ Overhead  Command    Shared Object  Symbol
         <a class="pager-card next" href="../10_cachecoherence/"><span class="pager-dir">下一节 (Lec 10) →</span><span class="pager-title">L10 监听缓存一致性协议</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一性能度量体系与并行架构设计起点slides-14">一、性能度量体系与并行架构设计起点（Slides 1–4）</a></li><li class="toc-h2"><a href="#二固定问题规模分析的陷阱与超线性加速slides-59">二、固定问题规模分析的陷阱与超线性加速（Slides 5–9）</a></li><li class="toc-h3"><a href="#21-ocean-2d-网格模拟的加速比反常现象slides-56">2.1 Ocean 2D 网格模拟的加速比反常现象（Slides 5–6）</a></li><li class="toc-h3"><a href="#22-问题过小与问题过大的双向陷阱slides-79">2.2 问题过小与问题过大的双向陷阱（Slides 7–9）</a></li><li class="toc-h2"><a href="#三并行理论模型与扩展性法则work-spanbrentamdahl-与-gustafson">三、并行理论模型与扩展性法则（Work / Span、Brent、Amdahl 与 Gustafson）</a></li><li class="toc-h3"><a href="#31-work-spandag模型与-brent-定理">3.1 Work-Span（DAG）模型与 Brent 定理</a></li><li class="toc-h3"><a href="#32-amdahl-定律与-gustafson-定律">3.2 Amdahl 定律与 Gustafson 定律</a></li><li class="toc-h2"><a href="#四强扩展弱扩展与三种资源约束扩展模型slides-1021">四、强扩展、弱扩展与三种资源约束扩展模型（Slides 10–21）</a></li><li class="toc-h3"><a href="#41-常见扩展术语slide-10">4.1 常见扩展术语（Slide 10）</a></li><li class="toc-h3"><a href="#42-扩展问题规模时的两个核心追问slides-1112">4.2 扩展问题规模时的两个核心追问（Slides 11–12）</a></li><li class="toc-h3"><a href="#43-问题受限扩展pcslide-13">4.3 问题受限扩展（PC，Slide 13）</a></li><li class="toc-h3"><a href="#44-时间受限扩展tcslides-1415">4.4 时间受限扩展（TC，Slides 14–15）</a></li><li class="toc-h3"><a href="#45-内存受限扩展mcslides-1617">4.5 内存受限扩展（MC，Slides 16–17）</a></li><li class="toc-h3"><a href="#46-案例深度分析2d-网格求解器在-pc-tc-mc-下的扩展特性slides-1821">4.6 案例深度分析：2D 网格求解器在 PC / TC / MC 下的扩展特性（Slides 18–21）</a></li><li class="toc-h2"><a href="#五缩尺调试与调优的工程陷阱slides-2226">五、缩尺调试与调优的工程陷阱（Slides 22–26）</a></li><li class="toc-h3"><a href="#51-缩尺scaling-down的四大保持原则slide-23">5.1 缩尺（Scaling Down）的四大保持原则（Slide 23）</a></li><li class="toc-h3"><a href="#52-两个典型缩尺案例slides-2425">5.2 两个典型缩尺案例（Slides 24–25）</a></li><li class="toc-h3"><a href="#53-性能评估的核心警示slide-26">5.3 性能评估的核心警示（Slide 26）</a></li><li class="toc-h2"><a href="#六实用性能诊断策略高水位线high-watermarks与-roofline-模型slides-2729">六、实用性能诊断策略：高水位线（High Watermarks）与 Roofline 模型（Slides 27–29）</a></li><li class="toc-h3"><a href="#61-第一铁律与高水位线控制变量法slides-2729">6.1 第一铁律与高水位线控制变量法（Slides 27–29）</a></li><li class="toc-h3"><a href="#62-roofline-性能建模框架">6.2 Roofline 性能建模框架</a></li><li class="toc-h2"><a href="#七测量驱动的系统剖析实战paragraph-与-linux-性能工具链slides-3056">七、测量驱动的系统剖析实战：paraGraph 与 Linux 性能工具链（Slides 30–56）</a></li><li class="toc-h3"><a href="#71-示例系统paragraph-并行图计算框架slides-3235">7.1 示例系统：paraGraph 并行图计算框架（Slides 32–35）</a></li><li class="toc-h3"><a href="#72-系统级监控top-与-usrbintimeslides-3638">7.2 系统级监控：top 与 /usr/bin/time（Slides 36–38）</a></li><li class="toc-h3"><a href="#73-程序插桩与剖析工具谱系slides-3944">7.3 程序插桩与剖析工具谱系（Slides 39–44）</a></li><li class="toc-h3"><a href="#74-硬件性能计数器与-perf-剖析slides-4551">7.4 硬件性能计数器与 perf 剖析（Slides 45–51）</a></li><li class="toc-h3"><a href="#75-汇编级深度解剖一pagerank-中的浮点原子-cas-自旋循环slides-5253">7.5 汇编级深度解剖一：PageRank 中的浮点原子 CAS 自旋循环（Slides 52–53）</a></li><li class="toc-h3"><a href="#76-汇编级深度解剖二kbfs-中的二维指针数组间接寻址slides-5456">7.6 汇编级深度解剖二：kBFS 中的二维指针数组间接寻址（Slides 54–56）</a></li><li class="toc-h2"><a href="#八系统化性能诊断清单与工具链接slides-5760">八、系统化性能诊断清单与工具链接（Slides 57–60）</a></li><li class="toc-h3"><a href="#81-性能排查标准工作流slides-5758">8.1 性能排查标准工作流（Slides 57–58）</a></li><li class="toc-h3"><a href="#82-插桩剖析工具与延伸阅读链接slides-5960">8.2 插桩剖析工具与延伸阅读链接（Slides 59–60）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程导入与并行性能度量基础slides-0104">一、课程导入与并行性能度量基础（Slides 01–04）</a></li><li class="toc-h3"><a href="#slide-01-课程封面负载驱动的性能评估">Slide 01 · 课程封面：负载驱动的性能评估</a></li><li class="toc-h3"><a href="#slide-02-课程提醒作业-2-设计讨论">Slide 02 · 课程提醒：作业 2 设计讨论</a></li><li class="toc-h3"><a href="#slide-03-架构师情景导入主导下一代并行处理器设计">Slide 03 · 架构师情景导入：主导下一代并行处理器设计</a></li><li class="toc-h3"><a href="#slide-04-如何评估并行设计绝对性能加速比与效率">Slide 04 · 如何评估并行设计：绝对性能、加速比与效率</a></li><li class="toc-h2"><a href="#二固定问题规模分析的陷阱与超线性加速slides-0509">二、固定问题规模分析的陷阱与超线性加速（Slides 05–09）</a></li><li class="toc-h3"><a href="#slide-05-案例观察ocean-海洋模拟在-258-258-网格上的加速比">Slide 05 · 案例观察：Ocean 海洋模拟在 258 × 258 网格上的加速比</a></li><li class="toc-h3"><a href="#slide-06-回顾ocean-中的二维分块工作分配与算术强度">Slide 06 · 回顾：Ocean 中的二维分块工作分配与算术强度</a></li><li class="toc-h3"><a href="#slide-07-固定问题规模分析的陷阱一问题规模过小">Slide 07 · 固定问题规模分析的陷阱（一）：问题规模过小</a></li><li class="toc-h3"><a href="#slide-08-固定问题规模分析的陷阱二问题规模过大与超线性加速">Slide 08 · 固定问题规模分析的陷阱（二）：问题规模过大与超线性加速</a></li><li class="toc-h3"><a href="#slide-09-理解扩展性问题规模至关重要">Slide 09 · 理解扩展性：问题规模至关重要</a></li><li class="toc-h2"><a href="#三强扩展弱扩展与三种资源约束扩展模型slides-1021">三、强扩展、弱扩展与三种资源约束扩展模型（Slides 10–21）</a></li><li class="toc-h3"><a href="#slide-10-常见扩展性术语强扩展与弱扩展">Slide 10 · 常见扩展性术语：强扩展与弱扩展</a></li><li class="toc-h3"><a href="#slide-11-缩放问题规模时需要思考的问题">Slide 11 · 缩放问题规模时需要思考的问题</a></li><li class="toc-h3"><a href="#slide-12-扩展性约束分类面向应用与面向资源">Slide 12 · 扩展性约束分类：面向应用与面向资源</a></li><li class="toc-h3"><a href="#slide-13-问题受限扩展problem-constrained-scaling">Slide 13 · 问题受限扩展（Problem-Constrained Scaling）</a></li><li class="toc-h3"><a href="#slide-14-时间受限扩展time-constrained-scaling">Slide 14 · 时间受限扩展（Time-Constrained Scaling）</a></li><li class="toc-h3"><a href="#slide-15-时间受限扩展实例大型综合巡天望远镜lsst">Slide 15 · 时间受限扩展实例：大型综合巡天望远镜（LSST）</a></li><li class="toc-h3"><a href="#slide-16-内存受限扩展memory-constrained-scaling">Slide 16 · 内存受限扩展（Memory-Constrained Scaling）</a></li><li class="toc-h3"><a href="#slide-17-内存受限扩展实例大规模-n-体模拟机器学习与-memcached">Slide 17 · 内存受限扩展实例：大规模 N 体模拟、机器学习与 Memcached</a></li><li class="toc-h3"><a href="#slide-18-案例研究二维网格求解器的问题受限扩展">Slide 18 · 案例研究：二维网格求解器的问题受限扩展</a></li><li class="toc-h3"><a href="#slide-19-二维网格求解器在三种扩展模型下的量化对比">Slide 19 · 二维网格求解器在三种扩展模型下的量化对比</a></li><li class="toc-h3"><a href="#slide-20-问题规模缩放的注意事项多参数耦合关系">Slide 20 · 问题规模缩放的注意事项：多参数耦合关系</a></li><li class="toc-h3"><a href="#slide-21-扩展性分析小结">Slide 21 · 扩展性分析小结</a></li><li class="toc-h2"><a href="#四程序缩尺调试挑战与高水位线瓶颈诊断slides-2229">四、程序缩尺调试挑战与高水位线瓶颈诊断（Slides 22–29）</a></li><li class="toc-h3"><a href="#slide-22-缩放挑战同样适用于真实机器上的并行调试与调优">Slide 22 · 缩放挑战同样适用于真实机器上的并行调试与调优</a></li><li class="toc-h3"><a href="#slide-23-缩小或放大问题规模的四大核心挑战">Slide 23 · 缩小（或放大）问题规模的四大核心挑战</a></li><li class="toc-h3"><a href="#slide-24-缩尺案例一缩小-barnes-hut-n-体模拟问题规模">Slide 24 · 缩尺案例一：缩小 Barnes-Hut N 体模拟问题规模</a></li><li class="toc-h3"><a href="#slide-25-缩尺案例二缩小作业-2-圆形渲染器问题规模">Slide 25 · 缩尺案例二：缩小作业 2 圆形渲染器问题规模</a></li><li class="toc-h3"><a href="#slide-26-性能评估与调优的核心警示务必谨慎">Slide 26 · 性能评估与调优的核心警示：务必谨慎</a></li><li class="toc-h3"><a href="#slide-27-并行优化第一铁律先实现最简单方案再测量性能">Slide 27 · 并行优化第一铁律：先实现最简单方案，再测量性能</a></li><li class="toc-h3"><a href="#slide-28-实用的性能分析策略定位瓶颈与建立高水位线">Slide 28 · 实用的性能分析策略：定位瓶颈与建立高水位线</a></li><li class="toc-h3"><a href="#slide-29-建立高水位线的四项受控实验方法">Slide 29 · 建立「高水位线」的四项受控实验方法</a></li><li class="toc-h2"><a href="#五实战性能剖析paragraph-图计算案例与系统观测slides-3038">五、实战性能剖析：paraGraph 图计算案例与系统观测（Slides 30–38）</a></li><li class="toc-h3"><a href="#slide-30-典型答疑场景程序变慢或被-sigkill-终止该怎么办">Slide 30 · 典型答疑场景：程序变慢或被 SIGKILL 终止该怎么办？</a></li><li class="toc-h3"><a href="#slide-31-我的程序在做什么测量胜于臆测">Slide 31 · 我的程序在做什么？测量胜于臆测</a></li><li class="toc-h3"><a href="#slide-32-实战案例说明2016-春季作业-3-paragraph">Slide 32 · 实战案例说明：2016 春季作业 3 paraGraph</a></li><li class="toc-h3"><a href="#slide-33-paragraph-的三大图计算核心算子">Slide 33 · paraGraph 的三大图计算核心算子</a></li><li class="toc-h3"><a href="#slide-34-图上的高阶函数映射vertexmap-与-edgemap">Slide 34 · 图上的高阶函数映射：vertexMap 与 edgeMap</a></li><li class="toc-h3"><a href="#slide-35-使用-edgemap-实现并行广度优先搜索bfs">Slide 35 · 使用 edgeMap 实现并行广度优先搜索（BFS）</a></li><li class="toc-h3"><a href="#slide-36-系统级排查用-top-检查机器上还在运行什么">Slide 36 · 系统级排查：用 top 检查机器上还在运行什么</a></li><li class="toc-h3"><a href="#slide-37-top-进阶观测查看程序的-cpu-与内存占用">Slide 37 · top 进阶观测：查看程序的 CPU 与内存占用</a></li><li class="toc-h3"><a href="#slide-38-必须用-top-吗使用-time-与-usrbintime-测量资源开销">Slide 38 · 必须用 top 吗？使用 time 与 /usr/bin/time 测量资源开销</a></li><li class="toc-h2"><a href="#六程序插桩gprof-与-perf-硬件计数器深度剖析slides-3956">六、程序插桩、gprof 与 perf 硬件计数器深度剖析（Slides 39–56）</a></li><li class="toc-h3"><a href="#slide-39-但它为何这么慢定位时间消耗位置">Slide 39 · 但它为何这么慢？定位时间消耗位置</a></li><li class="toc-h3"><a href="#slide-40-程序插桩program-instrumentation何时注入测量代码">Slide 40 · 程序插桩（Program Instrumentation）：何时注入测量代码？</a></li><li class="toc-h3"><a href="#slide-41-插桩与性能分析工具家族">Slide 41 · 插桩与性能分析工具家族</a></li><li class="toc-h3"><a href="#slide-42-重温-amdahl-定律聚焦热点代码与常见路径">Slide 42 · 重温 Amdahl 定律：聚焦热点代码与常见路径</a></li><li class="toc-h3"><a href="#slide-43-gprof-简介编译期插桩与调用图分析">Slide 43 · gprof 简介：编译期插桩与调用图分析</a></li><li class="toc-h3"><a href="#slide-44-gprof-实战输出paragraph-pagerank-耗时分布">Slide 44 · gprof 实战输出：paraGraph PageRank 耗时分布</a></li><li class="toc-h3"><a href="#slide-45-perf-简介借助现代处理器的硬件性能计数器">Slide 45 · perf 简介：借助现代处理器的硬件性能计数器</a></li><li class="toc-h3"><a href="#slide-46-perf-stat统计指定事件或默认性能事件套件">Slide 46 · perf stat：统计指定事件或默认性能事件套件</a></li><li class="toc-h3"><a href="#slide-47-perf-stat-默认输出实战解读pagerank">Slide 47 · perf stat 默认输出实战解读（PageRank）</a></li><li class="toc-h3"><a href="#slide-48-perf-stat-进一步排查缓存引用与缓存未命中分析">Slide 48 · perf stat 进一步排查：缓存引用与缓存未命中分析</a></li><li class="toc-h3"><a href="#slide-49-perf-record基于计数器溢出的采样与微架构中断延迟">Slide 49 · perf record：基于计数器溢出的采样与微架构中断延迟</a></li><li class="toc-h3"><a href="#slide-50-perf-缓存未命中热点剖析缓存未命中是症结吗">Slide 50 · perf 缓存未命中热点剖析：缓存未命中是症结吗？</a></li><li class="toc-h3"><a href="#slide-51-perf-report-周期热点剖析建图耗时占比过高与统计偏移">Slide 51 · perf report 周期热点剖析：建图耗时占比过高与统计偏移</a></li><li class="toc-h3"><a href="#slide-52-深入剖析一函数级反汇编与指令周期占比">Slide 52 · 深入剖析（一）：函数级反汇编与指令周期占比</a></li><li class="toc-h3"><a href="#slide-53-深入剖析一解读openmp-原子操作与-lock-cmpxchg-的代价">Slide 53 · 深入剖析（一）解读：OpenMP 原子操作与 lock cmpxchg 的代价</a></li><li class="toc-h3"><a href="#slide-54-深入剖析二为什么-kbfs-如此缓慢">Slide 54 · 深入剖析（二）：为什么 kBFS 如此缓慢？</a></li><li class="toc-h3"><a href="#slide-55-反汇编-kbfs-热点函数定位-visiteddstj-访存停顿">Slide 55 · 反汇编 kBFS 热点函数：定位 visited[dst][j] 访存停顿</a></li><li class="toc-h3"><a href="#slide-56-根因与优化启示二维指针数组-int-指针数组-与-int4-的内存布局">Slide 56 · 根因与优化启示：二维指针数组 int* 指针数组 与 int*[4]` 的内存布局</a></li><li class="toc-h2"><a href="#七系统化性能排查清单与工具参考资源slides-5760">七、系统化性能排查清单与工具参考资源（Slides 57–60）</a></li><li class="toc-h3"><a href="#slide-57-总结排查问题清单上复现性cpu-利用率与函数热点">Slide 57 · 总结排查问题清单（上）：复现性、CPU 利用率与函数热点</a></li><li class="toc-h3"><a href="#slide-58-总结排查问题清单下指令级代价理解与工具对应">Slide 58 · 总结排查问题清单（下）：指令级代价理解与工具对应</a></li><li class="toc-h3"><a href="#slide-59-插桩与性能分析工具官方链接">Slide 59 · 插桩与性能分析工具官方链接</a></li><li class="toc-h3"><a href="#slide-60-其他延伸阅读链接性能反模式">Slide 60 · 其他延伸阅读链接：性能反模式</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

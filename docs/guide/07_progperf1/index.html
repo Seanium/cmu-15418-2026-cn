@@ -75,290 +75,389 @@
           <a href="../../07_progperf1/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>如果说 Lecture 06 建立了“分解 → 分配 → 编排 → 映射”的并行工程骨架，那么本讲（Lecture 07）则直击多核并行系统最核心的运行时矛盾：<strong>如何以尽可能低的同步与通信成本，将动态、不规则的计算工作填满全部处理器核心</strong>。本精学版将从系统光谱定位出发，完整推导最优任务粒度解析解、拆解 Chase-Lev 无锁双端队列的缓存与内存序机制，并给出随机工作窃取（Randomized Work-Stealing）期望执行时间上界 $\mathbb{E}[T_P] = T_1 / P + O(T_\infty)$ 的严格证明。</p>
-<h2 id="系统栈定位与调度策略全景谱系">系统栈定位与调度策略全景谱系</h2>
-<p>在现代多核 CPU 与共享内存多处理器系统中，任务调度器（Task Scheduler）处于应用程序并行抽象（OpenMP / Cilk / TBB / Tokio / Ray）与硬件执行上下文（物理核 / SMT 超线程、L1/L2 私有缓存、核间互连总线）的交界处。性能瓶颈集中在三个相互拉扯的物理量：</p>
+      <article class="prose"><p>如果说 <a href="../06_progbasics/">Lecture 06 并行分解思维四步法</a> 确立了「分解 $\to$ 分配 $\to$ 编排 $\to$ 映射」的并行软件设计骨架，那么本讲（<code>07_progperf1</code>，对应 CMU 15-418/618 Fall 2026 官方课件 <em>Performance Optimization Part 1: Work Distribution and Scheduling</em>）便直击多核共享内存系统最棘手的运行时核心矛盾：<strong>当任务数量未知、单任务耗时剧烈波动甚至计算图在运行期动态生长时，如何在极低的同步与通信成本下，让全部处理器核心持续满载运行？</strong></p>
+<p>本精学导读从第一性原理出发，沿着「静态到动态的先验知识光谱 $\to$ 集中式队列的最优粒度解析解与饱和阈值 $\to$ 分布式队列与 Fork-Join 延续窃取的空间界 $\to$ Chase-Lev 无锁双端队列的微架构内存序 $\to$ 随机工作窃取期望时间上界证明」的主线，完整构建现代多核调度器（Cilk、TBB、OpenMP Tasks、Go/Tokio/Rayon）的底层工程心智模型。</p>
+<hr>
+<h2 id="核心脉络与直觉建立">核心脉络与直觉建立</h2>
+<h3 id="1-并行性能优化的不可能三角与工程第一铁律">1. 并行性能优化的「不可能三角」与工程第一铁律</h3>
+<p>Slide 2 开宗明义指出，并行程序调优不是一次性静态决策，而是不断迭代精炼<strong>分解</strong>（Decomposition）、<strong>分配</strong>（Assignment）与<strong>编排</strong>（Orchestration）的闭环过程。所有调度设计都受制于三个彼此拮抗的物理目标：</p>
 <ol>
-<li><strong>核心空转时间（Load Imbalance）</strong>：任意核提前空闲都会拉低有效并行度，受 Amdahl 定律惩罚。</li>
-<li><strong>同步争用开销（Synchronization Overhead）</strong>：共享调度元数据（锁、原子计数器、队列头尾指针）引发的核间缓存行失效（Cache Line Ping-Pong）与串行临界区排队。</li>
-<li><strong>跨核通信与局部性损失（Communication &amp; Locality Loss）</strong>：任务在创建核与执行核之间迁移时，冷缓存未命中（Cold Miss）与数据跨核拉取造成的内存停顿。</li>
+<li><strong>负载均衡（Balance Workload）</strong>：尽量让所有处理单元同时开始、同时结束，杜绝核心在屏障前空转。</li>
+<li><strong>减少通信（Reduce Communication）</strong>：避免任务和工作集在核间频繁迁移，消除因远端缓存拉取（Cache Miss / Coherence Traffic）引发的流水线停顿（详见 <a href="../08_progperf2/">L08 局部性与通信优化</a> 与 <a href="../10_cachecoherence/">L10 缓存一致性</a>）。</li>
+<li><strong>压缩额外开销（Reduce Extra Work）</strong>：降低为暴露并行度、维护任务队列、执行加锁/原子操作以及动态划分所引入的纯调度成本——这些开销在单线程串行程序中根本不存在。</li>
 </ol>
-<p>静态与动态分配并非二选一，而是依据<strong>对工作负载先验知识的多寡</strong>与<strong>硬件同步代价</strong>构成的连续设计光谱：</p>
+<p>这三者构成典型的工程「不可能三角」：为了把负载切匀，直觉上会把任务切得极细并集中动态分发；但过细的粒度立刻引爆锁竞争与额外调度指令，同时任务随机落入任意核心会彻底摧毁 L1/L2 私有缓存局部性。</p>
+<div class="callout"><p><strong>工程第一铁律（Slide 3 · TIP #1）：先写最简方案，实测后再决定是否升级</strong></p>
+<p>在动手实现无锁双端队列或复杂任务图之前，必须牢记课程给出的头号实战准则：</p>
+<ul>
+<li><strong>先实现最简单的静态或粗粒度方案，再用真实硬件测量剖析瓶颈</strong>；如果最简方案已经吃满目标机器算力，就到此为止。</li>
+<li><strong>什么是「可扩展」</strong>？课程给出了极其务实的工程定义：<strong>「My solution scales」等价于「你的代码扩展到了你实际需要运行的核数」</strong>。如果目标部署环境只是 4 核或 8 核桌面 CPU，强行引入拆分出上万个微任务的动态调度框架，往往只会带来无谓的代码复杂度与同步开销负优化。</li>
+</ul>
+</div>
+<h3 id="2-负载不均的-amdahl-放大效应">2. 负载不均的 Amdahl 放大效应</h3>
+<p>为什么哪怕看似微小的负载不均，也会迅速腰斩多核系统的扩展效率？Slide 4 给出了极具震撼力的直观刻画：在 4 核系统（<code>P1</code>–<code>P4</code>）上，如果最慢的核心 <code>P4</code> 比其余三核多承担了 <strong>20%</strong> 的计算量，当 <code>P1</code>–<code>P3</code> 全部完工并在同步点空转时，<code>P4</code> 仍在独自运行。</p>
+<p>这段孤立的尾部拖尾时间看似只占整个程序总计算量的 <strong>约 5%</strong>（即 Amdahl 定律中的等效串行占比 $s \approx 0.05$），却已经占据了整个并行执行墙钟时间的近 <strong>17%–20%</strong>。一旦核心数扩展到 32 核或 64 核，只要有任意一颗核掉队 20%，其余 63 颗核就会被强行按在屏障前陪跑，整机并行效率立刻跌破 84%，相当于白白浪费了超过 10 颗完整物理核的硅片与供电预算。</p>
+<h3 id="3-核心直觉静态与动态不是二选一而是先验知识的连续光谱">3. 核心直觉：静态与动态不是二选一，而是「先验知识」的连续光谱</h3>
+<p>Slide 20 点破了一个常见认知误区：<strong>静态分配与动态分配绝非非黑即白的二元对立，而是依据「程序员对工作负载的先验知识有多充分」展开的一条连续设计光谱</strong>。底层第一性原理极为朴素：<strong>尽可能把已知的负载信息静态编码进分配规则，只在真正不可预测的维度上支付动态同步成本</strong>。</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">调度策略</th>
-<th style="text-align:left">先验知识需求</th>
-<th style="text-align:left">同步与通信频次</th>
-<th style="text-align:left">缓存局部性</th>
-<th style="text-align:left">典型负载与工业实现</th>
+<th style="text-align:left">调度范式</th>
+<th style="text-align:left">对负载的先验知识要求</th>
+<th style="text-align:left">运行时同步开销</th>
+<th style="text-align:left">缓存与数据局部性</th>
+<th style="text-align:left">典型负载与工业代表</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>静态分配（Static）</strong></td>
-<td style="text-align:left">任务数量与耗时完全可预测（或统计期望一致）</td>
-<td style="text-align:left">几乎为零（仅初始化索引计算）</td>
-<td style="text-align:left">极高（数据与核固定绑定）</td>
-<td style="text-align:left">稠密矩阵乘法（GEMM）、规则 2D Stencil 网格、<code>#pragma omp parallel for schedule(static)</code></td>
+<td style="text-align:left"><strong>静态分配</strong>（Static）</td>
+<td style="text-align:left">任务数与耗时完全已知（或统计均值一致）</td>
+<td style="text-align:left">几乎为零（仅初始化索引运算）</td>
+<td style="text-align:left">极高（核与数据区域固定绑定）</td>
+<td style="text-align:left">规则 2D 网格求解器（Blocked / Interleaved）、稠密矩阵乘、<code>#pragma omp parallel for schedule(static)</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>半静态分配（Semi-Static）</strong></td>
-<td style="text-align:left">负载随时间缓慢漂移，近期历史可预测近期未来</td>
-<td style="text-align:left">低（周期性 Profiling + 重划分）</td>
-<td style="text-align:left">高（重划分间隔内稳定）</td>
-<td style="text-align:left">自适应网格（AMR）、N-body / 分子动力学粒子模拟、图计算定期重分区</td>
+<td style="text-align:left"><strong>半静态分配</strong>（Semi-Static）</td>
+<td style="text-align:left">近期历史可预测近期未来，负载随时间缓慢演进</td>
+<td style="text-align:left">低（周期性 Profiling 与重分区）</td>
+<td style="text-align:left">高（相邻重分区窗口内稳定）</td>
+<td style="text-align:left">自适应网格加密（AMR）、N-body / 分子动力学粒子模拟、图计算定期重划分</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>集中式动态队列（Centralized Dynamic）</strong></td>
-<td style="text-align:left">任务耗时不可预测，但单任务耗时远大于队列锁延迟</td>
-<td style="text-align:left">每次取任务均全局竞争同一临界区</td>
-<td style="text-align:left">较差（任务随机落入任意核）</td>
-<td style="text-align:left">粗粒度异构任务池、<code>schedule(dynamic, chunk)</code>、少量核心的简单作业分发</td>
+<td style="text-align:left"><strong>集中式动态队列</strong>（Centralized Dynamic）</td>
+<td style="text-align:left">任务耗时或总量未知，但单任务耗时远大于入队/出队锁延迟</td>
+<td style="text-align:left">每次领任务均争用同一全局临界区</td>
+<td style="text-align:left">较差（任务落核随机）</td>
+<td style="text-align:left">素数判定、光线追踪粗粒度切片、<code>schedule(dynamic, chunk)</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>长任务优先 / 递减分块（LPT / GSS）</strong></td>
-<td style="text-align:left">已知任务相对耗时排序或总迭代数 $N$</td>
-<td style="text-align:left">随块数减少而显著低于细粒度动态队列</td>
+<td style="text-align:left"><strong>智能顺序 / 递减分块</strong>（LPT / GSS）</td>
+<td style="text-align:left">已知任务相对耗时排序，或已知剩余总迭代数 $R$</td>
+<td style="text-align:left">显著低于细粒度集中队列</td>
 <td style="text-align:left">中等</td>
-<td style="text-align:left">渲染帧切片排序、<code>schedule(guided)</code></td>
+<td style="text-align:left">渲染帧耗时排序分发、OpenMP <code>schedule(guided)</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>分布式工作窃取（Distributed Work-Stealing）</strong></td>
-<td style="text-align:left">无需先验耗时，支持递归动态生成新任务</td>
+<td style="text-align:left"><strong>分布式工作窃取</strong>（Work-Stealing）</td>
+<td style="text-align:left">无需先验耗时，且原生支持运行期递归生成子任务</td>
 <td style="text-align:left">仅在空闲窃取时跨核同步；常规本地操作近零争用</td>
-<td style="text-align:left">极高（Owner LIFO 复用 L1D 热缓存）</td>
-<td style="text-align:left">Cilk Plus、Intel TBB、OpenMP Tasks、Go Goroutine 调度器、Rust Rayon / Tokio</td>
+<td style="text-align:left">极高（本地 LIFO 深度优先复用 L1D 热缓存）</td>
+<td style="text-align:left">Cilk Plus、Intel TBB、OpenMP Tasks、Go Goroutine、Rust Rayon / Tokio</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>显式依赖任务图</strong>（Task Graph DAG）</td>
+<td style="text-align:left">任务间存在显式前驱/后继偏序依赖</td>
+<td style="text-align:left">维护任务依赖入度计数与就绪队列</td>
+<td style="text-align:left">依赖局部性感知调度策略</td>
+<td style="text-align:left"><code>enqueue_task(bar, foo_handle)</code>、CUDA Graphs、Taskflow / Legion</td>
 </tr>
 </tbody>
 </table></div>
-<figure class="book-figure"><img src="../../assets/images/07_progperf1_s07.png" alt="图 1（Slide 7）：任务代价不等但预先可知时的静态分配——四个处理器 P1 至 P4 各自静态分配了长度不等的 4 个任务（深蓝色竖条），通过合理组合使各处理器总执行时间（浅蓝色背景块）基本齐平" loading="lazy" /><figcaption>图 1（Slide 7）：任务代价不等但预先可知时的静态分配——四个处理器 P1 至 P4 各自静态分配了长度不等的 4 个任务（深蓝色竖条），通过合理组合使各处理器总执行时间（浅蓝色背景块）基本齐平</figcaption></figure>
-<h2 id="负载不均量化与最优任务粒度chunk-size数学推导">负载不均量化与最优任务粒度（Chunk Size）数学推导</h2>
-<h3 id="负载不均的-amdahl-放大效应">负载不均的 Amdahl 放大效应</h3>
-<p>设有 $P$ 个同构处理器，理想负载均衡下每个处理器承担的工作量为 $W/P$（理想并行时间 $T_{\text{ideal}} = W/P$）。若其中某一个处理器（例如 Slide 4 中的 <code>P4</code>）比其他 $P-1$ 个处理器多承担了相对比例 $\delta$ 的工作，而其余 $P-1$ 个处理器各自承担 $w$，则：</p>
+<p>尤其需要注意的是，<strong>静态分配并不要求所有任务耗时相等</strong>（Slides 5–7）：只要任务耗时在运行前（未必是编译期，也可以是读取输入参数后的运行初始化期）可预测，程序员完全可以通过预先配平组合，用零运行时开销把不等长的任务拼出近乎完全齐平的执行时间线：</p>
+<figure class="book-figure"><img src="../../assets/images/07_progperf1_s07.png" alt="图 1（Slide 7）：任务代价不等但预先可知时的静态分配——4 个处理器 P1 至 P4 各自静态分配了长度不等的 4 个任务（深蓝色竖条），通过合理组合使各处理器总执行时间（浅蓝色背景块）基本齐平" loading="lazy" /><figcaption>图 1（Slide 7）：任务代价不等但预先可知时的静态分配——4 个处理器 P1 至 P4 各自静态分配了长度不等的 4 个任务（深蓝色竖条），通过合理组合使各处理器总执行时间（浅蓝色背景块）基本齐平</figcaption></figure>
+<h3 id="4-全讲系统栈知识图谱">4. 全讲系统栈知识图谱</h3>
+<p>从编程抽象到底层微架构硬件，本讲全部知识点构成如下四层贯通体系：</p>
+<pre><code class="hljs language-text">[应用并行范式层]  数据并行 (OpenMP/CUDA/ISPC) │ 显式线程 (Pthreads) │ 递归分治 Fork-Join (Cilk Plus)
+                                                    │
+                                                    ▼
+[任务分配策略层]  Static ──► Semi-Static ──► Centralized Dynamic (B*) ──► LPT / Guided ──► Task DAG
+                                                    │
+                                                    ▼
+[运行时调度引擎]  固定规模工作线程池 (1 Worker/HW Context)
+                  ├── 策略选择：延续窃取 (Continuation Stealing, DFS, S_P &lt;= P·S_1)
+                  ├── 队列结构：每核双端队列 (Owner 底部 LIFO / Thief 顶部 FIFO)
+                  └── 受害者策略：纯随机挑选 (Randomized Work-Stealing, E[T_P] = T_1/P + O(T_∞))
+                                                    │
+                                                    ▼
+[微架构硬件约束]  L1/L2 私有缓存局部性 │ 64B 缓存行对齐 (防伪共享) │ MESI 总线争用 │ x86 TSO Store Buffer
+</code></pre>
+<p>本讲与后续章节紧密咬合：跨核数据迁移的量化分析将在 <a href="../08_progperf2/">L08 性能优化 II：局部性</a> 展开；Work/Span 扩展性框架将在 <a href="../09_p_analysis/">L09 并行性能量化分析</a> 系统化；无锁队列的并发原子原语与内存屏障微架构机理则直接呼应 <a href="../16_synchronization/">L16 同步原语与锁实现</a>、<a href="../17_lockfree/">L17 无锁数据结构设计</a> 与 <a href="../20_consistency/">L20 内存一致性模型</a>。</p>
+<hr>
+<h2 id="关键机制数学推导与代码剖析">关键机制、数学推导与代码剖析</h2>
+<h3 id="1-负载不均量化最优任务粒度推导与吞吐饱和临界点">1. 负载不均量化、最优任务粒度推导与吞吐饱和临界点</h3>
+<h4>（1）负载不均的精确效率损失公式</h4>
+<p>设有 $P$ 个同构处理器。设其余 $P - 1$ 个处理器各承担工作量 $w$，而最慢的 1 个处理器（如 Slide 4 的 <code>P4</code>）多承担了相对比例 $\delta > 0$ 的工作，即 $(1 + \delta)w$。则：</p>
 <ul>
-<li>总工作量 $W = (P - 1) w + (1 + \delta) w = (P + \delta) w$；</li>
-<li>并行完成时间由最慢处理器决定：$T_P = (1 + \delta) w$；</li>
+<li>程序总工作量 $W = (P - 1)w + (1 + \delta)w = (P + \delta)w$；</li>
+<li>墙钟并行完成时间被最慢核锁死为 $T_P = (1 + \delta)w$；</li>
 <li>实际加速比与并行效率为：</li>
 </ul>
 <p>\[S(P) = \frac{W}{T_P} = \frac{P + \delta}{1 + \delta}, \qquad E(P) = \frac{S(P)}{P} = \frac{1 + \delta/P}{1 + \delta}\]</p>
-<p>代入 Slide 4 的数值（$P = 4, \delta = 0.20$）：</p>
+<p>代入 Slide 4 的数据（$P = 4, \delta = 0.20$）：</p>
 <ul>
-<li>拖尾串行部分占整个程序总工作量的比例为 $\frac{\delta w}{(P+\delta)w} = \frac{0.2}{4.2} \approx 4.76\% \approx 5\%$；</li>
-<li>拖尾时间占并行运行时间的比例为 $\frac{\delta w}{(1+\delta)w} = \frac{0.2}{1.2} \approx 16.7\%$（相对其余核耗时多出 $20\%$）；</li>
-<li>并行效率已从 $100\%$ 骤降至 $E(4) = \frac{1.05}{1.20} = 87.5\%$！当 $P$ 增大到 $64$ 时，若存在单个核心多出 $20\%$ 负载，效率将直逼 $\frac{1}{1.2} = 83.3\%$，损失超过 $10$ 个完整物理核的算力。</li>
+<li>尾部孤立串行工作量占总工作量比例：$\frac{\delta}{P + \delta} = \frac{0.2}{4.2} \approx 4.76\% \approx 5\%$；</li>
+<li>拖尾时间占总并行墙钟时间比例：$\frac{\delta}{1 + \delta} = \frac{0.2}{1.2} \approx 16.7\%$（相对其余核耗时多出 $20\%$）；</li>
+<li>并行效率已从 $100\%$ 滑落至 $E(4) = \frac{1.05}{1.20} = 87.5\%$。当 $P \to \infty$ 时，单核多出 $\delta$ 的工作会将效率上界永久锁死在 $\frac{1}{1+\delta}$。</li>
 </ul>
-<h3 id="最优任务块大小-b-推导最小化-ttextimbalance-ttextsync">最优任务块大小 $B^*$ 推导：最小化 $T_{\text{imbalance}} + T_{\text{sync}}$</h3>
-<p>考虑 Slide 11–12 的集中式动态任务分发模型（如共享原子计数器或互斥锁保护的任务队列）：</p>
-<ul>
-<li>总元素（微任务）数为 $N$，单个元素的平均计算耗时为 $t_w$，因此总串行计算量 $W = N t_w$；</li>
-<li>系统有 $P$ 个处理器核心；</li>
-<li>每次领取的任务块大小（Chunk Size / <code>GRANULARITY</code>）为 $B$（$1 \le B \le N/P$），因此总任务块数为 $M = \frac{N}{B}$；</li>
-<li>单次通过集中式队列（临界区加锁/解锁或硬件 <code>LOCK XADD</code> 跨核缓存行传输）所产生的全局串行同步延迟记为 $t_s$。</li>
-</ul>
-<p>现在分别量化两项相互冲突的额外开销：</p>
-<p><strong>1. 同步开销项 $T_{\text{sync}}(B)$</strong></p>
-<p>由于所有 $M = N/B$ 次任务领取必须<strong>严格串行</strong>通过同一个共享计数器或共享队列锁，这 $M$ 次临界区访问在时间轴上不可重叠，构成了全局串行化时间下界：</p>
-<p>\[T_{\text{sync}}(B) = M \cdot t_s = \frac{N}{B} t_s\]</p>
-<p><strong>2. 尾部负载不均衡开销项 $T_{\text{imbalance}}(B)$</strong></p>
-<p>在动态调度的最后阶段，当所有任务块已被领完、但最后一个大小为 $B$ 的任务块仍在某处理器上执行时，其余 $P-1$ 个处理器可能已经空闲。</p>
-<ul>
-<li>在<strong>最坏情形</strong>下，一个处理器刚刚领走最后一块，其余 $P-1$ 个处理器恰好同时完成先前任务，此时尾部最大空转时间为：
-\[T_{\text{imbalance}}^{\text{worst}}(B) = \frac{P-1}{P} B t_w \approx B t_w\]</li>
-<li>在<strong>均匀随机到达的期望情形</strong>下，最后一块落入时间窗口的均值偏移约为半个块长：
-\[T_{\text{imbalance}}^{\text{avg}}(B) \approx \frac{1}{2} B t_w\]</li>
-</ul>
-<p>统一引入尾延迟系数 $\alpha \in \left[\frac{1}{2}, 1\right]$（最坏情况分析取 $\alpha = 1$，平均情况取 $\alpha = \frac{1}{2}$），并行程序超出理想值 $W/P$ 的<strong>总额外时间开销</strong>可写为：</p>
-<p>\[T_{\text{overhead}}(B) = T_{\text{imbalance}}(B) + T_{\text{sync}}(B) = \alpha B t_w + \frac{N}{B} t_s\]</p>
-<p>对块大小 $B$ 求一阶导数并令其为零（二阶导数 $\frac{d^2 T_{\text{overhead}}}{dB^2} = \frac{2N t_s}{B^3} > 0$，保证全局唯一极小值）：</p>
-<p>\[\frac{d T_{\text{overhead}}}{d B} = \alpha t_w - \frac{N t_s}{B^2} = 0 \implies B^* = \sqrt{\frac{N t_s}{\alpha t_w}}\]</p>
-<p>将 $B^*$ 代回总开销表达式（亦可直接由均值不等式 $a + b \ge 2\sqrt{ab}$ 验证），得到<strong>最小可能额外开销</strong>：</p>
-<p>\[T_{\text{overhead}}(B^*) = 2\sqrt{\alpha N t_w t_s}\]</p>
-<p>将其与理想并行时间 $T_{\text{ideal}} = \frac{N t_w}{P}$ 作比，得到<strong>最优块大小下的相对开销比（Overhead Fraction）</strong>：</p>
-<p>\[\rho^* = \frac{T_{\text{overhead}}(B^*)}{T_{\text{ideal}}} = \frac{2\sqrt{\alpha N t_w t_s}}{N t_w / P} = 2 P \sqrt{\frac{\alpha t_s}{N t_w}}\]</p>
-<p>这一公式深刻揭示了两个硬件级工程结论：</p>
-<ol>
-<li><strong>最优粒度与 $\sqrt{t_s / t_w}$ 成正比</strong>：当核心间原子操作延迟 $t_s$ 增大（如跨 NUMA Socket 访存导致 MESI 缓存行迁移延迟飙升）或单任务计算量 $t_w$ 缩小时，必须按平方根规律放大任务块 $B^*$。</li>
-<li><strong>集中式队列的可扩展性天花板</strong>：即便已经精确调优至最优块大小 $B^*$，相对开销 $\rho^*$ 依然<strong>随核心数 $P$ 线性恶化</strong>！当核心数持续扩张时，固定块大小的集中式队列必然失效。</li>
-</ol>
-<div class="callout"><p><strong>工程判据：集中式队列的吞吐饱和临界点（Saturation Threshold）</strong></p>
-<p>除了上述全局串行延迟分析，集中式队列还存在一个极易触发的<strong>吞吐崩溃阈值</strong>：每个处理器完成一个大小为 $B$ 的任务块耗时 $B t_w$，因此 $P$ 个处理器向队列发起请求的聚合到达率为 $\lambda = \frac{P}{B t_w}$；而共享队列（或原子变量所在缓存行）的最大服务速率为 $\mu = \frac{1}{t_s}$。</p>
-<p>一旦满足：
-\[P \cdot t_s > B \cdot t_w \iff B < \frac{P \cdot t_s}{t_w}\]
-请求到达率超过队列服务率（$\lambda > \mu$），队列立刻发生<strong>排队雪崩</strong>——处理器花费在自旋等锁上的时间超过实际计算时间，增加核心数反而会导致总性能不升反降（Negative Scaling）！这正是为何在大核数机器上必须引入<strong>递减分块（Guided Self-Scheduling）</strong>或<strong>分布式工作窃取</strong>。</p>
-</div>
-<h3 id="长任务优先lpt与-graham-列表调度界">长任务优先（LPT）与 Graham 列表调度界</h3>
-<p>当任务耗时高度不均（如 Slide 14 中第 16 个任务为超长“长杆”）时，仅仅调优均匀块大小仍不足以消除尾部空转。</p>
-<figure class="book-figure"><img src="../../assets/images/07_progperf1_s14.png" alt="图 2（Slide 14）：16 个待调度任务的执行时间分布——前 15 个任务耗时较短，第 16 个任务（最右侧）耗时极长；若共享工作队列按从左到右顺序分发将引发严重尾部不均" loading="lazy" /><figcaption>图 2（Slide 14）：16 个待调度任务的执行时间分布——前 15 个任务耗时较短，第 16 个任务（最右侧）耗时极长；若共享工作队列按从左到右顺序分发将引发严重尾部不均</figcaption></figure>
-<p>由 Ronald Graham 在调度理论中的经典定理：</p>
-<ul>
-<li><strong>任意顺序的贪心列表调度（List Scheduling，即普通 FIFO 共享动态队列）</strong>：设最优静态调度耗时为 $T_{\text{opt}}$，则最坏完工时间满足：
-\[T_{\text{LS}} \le \left(2 - \frac{1}{P}\right) T_{\text{opt}}\]
-Slide 14–15 正是逼近该最坏上界的构造——把最长任务放在队列最末尾。</li>
-<li><strong>长任务优先调度（LPT, Longest Processing Time First，即 Slide 16 策略）</strong>：若预先按任务耗时从大到小排序后再动态分发，则最坏近似比严格收紧至：
-\[T_{\text{LPT}} \le \left(\frac{4}{3} - \frac{1}{3P}\right) T_{\text{opt}}\]</li>
-<li><strong>递减块调度（Guided Self-Scheduling, OpenMP <code>schedule(guided)</code>）</strong>：在未知单次迭代耗时但知晓剩余总迭代数 $R$ 时，每次分发的块大小按 $B_k = \max\left(B_{\min}, \lceil R / (c P) \rceil\right)$（通常 $c=2$）指数递减——前期用大块大幅削减同步次数，后期用小块填平尾部锯齿。</li>
-</ul>
-<h2 id="fork-join-dag-模型与延续窃取的内存界">Fork-Join DAG 模型与延续窃取的内存界</h2>
-<p>针对快速排序等递归分治算法（Slides 24–29），任务是在运行期间动态生成的，构成一个<strong>串并联有向无环图（Fork-Join DAG）</strong>。</p>
-<figure class="book-figure"><img src="../../assets/images/07_progperf1_s24.png" alt="图 3（Slide 24）：分治算法快速排序代码与递归任务依赖树——partition 完成后左右两个子区间的递归排序彼此独立，构成二叉树状的任务依赖图" loading="lazy" /><figcaption>图 3（Slide 24）：分治算法快速排序代码与递归任务依赖树——partition 完成后左右两个子区间的递归排序彼此独立，构成二叉树状的任务依赖图</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/07_progperf1_s28.png" alt="图 4（Slide 28）：Cilk Plus 并行快速排序实现及其 Fork-Join 有向无环图（DAG）——当子区间规模小于 PARALLEL_CUTOFF 时直接退化为串行 std::sort 以避免 spawn 开销大于并行收益" loading="lazy" /><figcaption>图 4（Slide 28）：Cilk Plus 并行快速排序实现及其 Fork-Join 有向无环图（DAG）——当子区间规模小于 PARALLEL_CUTOFF 时直接退化为串行 std::sort 以避免 spawn 开销大于并行收益</figcaption></figure>
-<h3 id="work-t1span-tinfty-与并行松弛度">Work ($T_1$)、Span ($T_\infty$) 与并行松弛度</h3>
-<p>对任意 Fork-Join 计算 DAG，定义三个根本性能不变量：</p>
-<ol>
-<li><strong>总工作量（Work, $T_1$）</strong>：DAG 中所有节点计算耗时之和，即单处理器串行执行时间。由此给出<strong>工作量下界</strong>：$T_P \ge T_1 / P$。</li>
-<li><strong>关键路径长度（Span / Depth, $T_\infty$）</strong>：从起点到终点的最长有向依赖路径耗时，即拥有无限多处理器时的最短执行时间。由此给出<strong>关键路径下界</strong>：$T_P \ge T_\infty$。</li>
-<li><strong>平均并行度（Parallelism）与并行松弛度（Parallel Slack）</strong>：
-\[\text{Parallelism} = \frac{T_1}{T_\infty}, \qquad \text{Parallel Slack} = \frac{T_1 / T_\infty}{P}\]
-Slide 29 强调工程中通常希望 Parallel Slack $\approx 8$（即 $T_1 / T_\infty \ge 8P$），因为稍后证明的 Work-Stealing 时间界表明，只有当 $T_1 / P \gg T_\infty$ 时，调度开销项 $O(T_\infty)$ 才会相对计算项 $T_1 / P$ 退居次要地位，系统才能逼近线性加速比。</li>
-</ol>
-<h3 id="延续窃取continuation-stealingvs-子任务窃取child-stealing">延续窃取（Continuation Stealing）vs 子任务窃取（Child Stealing）</h3>
-<p>面对 <code>cilk_spawn foo(); bar(); cilk_sync;</code>，运行时在执行序上有两种截然不同的实现哲学：</p>
-<pre><code class="hljs language-text">代码：for (int i = 0; i &lt; N; i++) cilk_spawn foo(i); cilk_sync;
+<h4>（2）集中式动态队列：粒度折衷与最优块大小 $B^*$ 推导</h4>
+<p>当单任务耗时不可预测时（如 Slide 9 的素数检测 <code>is_prime[i] = test_primality(x[i])</code>），需要动态分配。将 Slide 11 的细粒度实现与 Slide 12 的粗粒度分块实现并置对比，能清晰看到同步开销的演进：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Slide 11 vs. Slide 12：共享计数器动态分发（SPMD 共享地址空间模型）</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> GRANULARITY = <span class="hljs-number">10</span>;   <span class="hljs-comment">// 细粒度取 1；粗粒度取 B（如 10）</span>
+LOCK counter_lock;            <span class="hljs-comment">// 生产环境通常用 std::atomic&lt;int&gt;::fetch_add(B) 替代互斥锁</span>
+<span class="hljs-type">int</span> counter = <span class="hljs-number">0</span>;
 
-[策略 A：子任务窃取 (Child Stealing / Help-First) — 广度优先 BFS]
-Thread 0 执行循环本身，一口气派生全部 N 个子任务塞入队列：
-  Thread 0 Deque: [ foo(0) | foo(1) | foo(2) | ... | foo(N-1) ]  &lt;-- 空间爆炸 O(N)！
-  若 N = 10^7，仅任务描述符队列就瞬间耗尽数百 MB 内存并彻底击穿 L3 缓存。
+<span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+    <span class="hljs-type">int</span> i;
+    <span class="hljs-built_in">lock</span>(counter_lock);       <span class="hljs-comment">// &lt;-- 严格串行临界区！属于单线程版不存在的额外开销</span>
+    i = counter;
+    counter += GRANULARITY;
+    <span class="hljs-built_in">unlock</span>(counter_lock);
 
-[策略 B：延续窃取 (Continuation Stealing / Work-First) — 深度优先 DFS]
-Thread 0 立即执行 foo(0)，仅向队列压入 1 个“剩余循环延续”：
-  Thread 0 正在执行: foo(0)
-  Thread 0 Deque:   [ cont(i=1..N-1) ]                           &lt;-- 队列深度恒为 O(1)！
-
-  若此时 Thread 1 空闲并窃取 cont(i=1..N-1)：
-  Thread 0 正在执行: foo(0)      | Thread 1 正在执行: foo(1)
-  Thread 0 Deque:   [ 空 ]       | Thread 1 Deque:   [ cont(i=2..N-1) ]
+    <span class="hljs-keyword">if</span> (i &gt;= N) <span class="hljs-keyword">break</span>;
+    <span class="hljs-type">int</span> end = std::<span class="hljs-built_in">min</span>(i + GRANULARITY, N);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = i; j &lt; end; j++) {
+        is_prime[j] = <span class="hljs-built_in">test_primality</span>(x[j]);
+    }
+}
 </code></pre>
-<p><strong>核心定理（Busy-Leaves 空间上界定理）</strong>：
-设程序在单线程串行深度优先执行时所需的最大调用栈空间为 $S_1$。在拥有 $P$ 个工作线程的<strong>延续窃取（Continuation Stealing）</strong>运行时中，任意时刻整个系统占用的总栈空间 $S_P$ 严格满足：</p>
+<p>临界区耗时不仅增加了总工作量，更致命的是它在所有核心间<strong>完全串行化</strong>（受 Amdahl 定律硬约束）。下面对块大小（Chunk Size）$B$ 进行严格优化建模：</p>
+<ul>
+<li>设总微任务数为 $N$，单元素平均计算耗时为 $t_w$，总串行计算量 $W = N t_w$，处理器核数为 $P$；</li>
+<li>每次领取的任务块大小为 $B$（$1 \le B \le N/P$），总块数 $M = N / B$；</li>
+<li>单次通过全局临界区（加解锁或硬件 <code>LOCK XADD</code> 跨核缓存行迁移）产生的串行服务时间为 $t_s$。</li>
+</ul>
+<p>两项互相拉扯的额外时间开销分别为：</p>
+<ol>
+<li><strong>全局同步串行开销</strong>：所有 $M$ 次任务领取必须在同一共享锁/原子缓存行上严格排队，不可重叠：
+\[T_{\text{sync}}(B) = M \cdot t_s = \frac{N}{B} t_s\]</li>
+<li><strong>尾部负载不均衡开销</strong>：任务领空后，最后一块大小为 $B$ 的任务仍在某核执行而其余 $P - 1$ 核已空转。最坏情形尾部空转为 $\frac{P-1}{P} B t_w \approx B t_w$，均匀到达期望情形约为 $\frac{1}{2} B t_w$。引入尾延迟系数 $\alpha \in [\frac{1}{2}, 1]$：
+\[T_{\text{imbalance}}(B) = \alpha B t_w\]</li>
+</ol>
+<p>超出理想并行时间 $T_{\text{ideal}} = \frac{N t_w}{P}$ 的总额外时间开销为：</p>
+<p>\[T_{\text{overhead}}(B) = \alpha B t_w + \frac{N}{B} t_s\]</p>
+<p>对 $B$ 求导并令其为零（二阶导 $\frac{2N t_s}{B^3} > 0$，保证全局唯一极小值）：</p>
+<p>\[\frac{\mathrm{d} T_{\text{overhead}}}{\mathrm{d} B} = \alpha t_w - \frac{N t_s}{B^2} = 0 \implies B^* = \sqrt{\frac{N t_s}{\alpha t_w}}\]</p>
+<p>代回原式得到<strong>理论最小额外开销</strong>及<strong>相对开销占比</strong> $\rho^*$：</p>
+<p>\[T_{\text{overhead}}(B^*) = 2\sqrt{\alpha N t_w t_s}, \qquad \rho^* = \frac{T_{\text{overhead}}(B^*)}{T_{\text{ideal}}} = 2 P \sqrt{\frac{\alpha t_s}{N t_w}}\]</p>
+<p>这一解析解直接给出了两条指导多核系统设计的硬结论：</p>
+<ul>
+<li><strong>平方根缩放律</strong>：最优粒度 $B^* \propto \sqrt{t_s / t_w}$。当跨 NUMA Socket 同步延迟 $t_s$ 飙升或单元素计算量 $t_w$ 很微小时，必须按平方根规律放大任务块。</li>
+<li><strong>集中式队列的可扩展性天花板</strong>：即便已经精准调优至 $B^*$，相对开销 $\rho^*$ 仍然<strong>随核心数 $P$ 线性恶化</strong>！核数足够大时，集中式固定分块必然触及物理极限。</li>
+</ul>
+<div class="callout"><p><strong>硬件排队论判据：集中式队列的吞吐饱和临界点（Saturation Threshold）</strong></p>
+<p>除上述总开销极值外，集中式队列还存在一个极易触发的<strong>负扩展崩溃悬崖</strong>。每个核心执行完一块耗时 $B t_w$，因此 $P$ 个核心向共享计数器发起请求的聚合到达率为 $\lambda = \frac{P}{B t_w}$；而单一共享缓存行的串行服务速率上限为 $\mu = \frac{1}{t_s}$。一旦满足：</p>
+<p>\[P \cdot t_s > B \cdot t_w \iff B < B_{\text{sat}} = \frac{P \cdot t_s}{t_w}\]</p>
+<p>请求到达率超过服务率（$\lambda > \mu$），队列立刻发生排队雪崩：核心耗费在自旋等待和 MESI 缓存行争抢上的时间压倒实际计算时间，继续增加核心数反而令总耗时不降反升（Negative Scaling）。</p>
+</div>
+<h4>（3）「长杆」任务、LPT 调度与 Graham 列表调度界</h4>
+<p>如果任务耗时呈现重尾分布（例如 Slide 14 中前 15 个任务短小、第 16 个任务极其漫长），仅仅调小固定块大小可能无济于事——尤其当那个长任务本身具有串行依赖而不可再分时。</p>
+<figure class="book-figure"><img src="../../assets/images/07_progperf1_s14.png" alt="图 2（Slide 14）：16 个待调度任务的执行耗时分布——前 15 个任务短小，最右侧第 16 个任务为超长「长杆」；若共享工作队列按从左到右顺序分发，将在末尾引发严重的尾部负载不均" loading="lazy" /><figcaption>图 2（Slide 14）：16 个待调度任务的执行耗时分布——前 15 个任务短小，最右侧第 16 个任务为超长「长杆」；若共享工作队列按从左到右顺序分发，将在末尾引发严重的尾部负载不均</figcaption></figure>
+<p>面对「长杆（Long Pole）」任务，Slides 15–16 给出两种解法：</p>
+<ol>
+<li><strong>继续细分任务</strong>：试图把长杆切碎，但可能抬高同步开销，且若长任务本质串行则根本无法切分。</li>
+<li><strong>智能调度——长任务优先（LPT, Longest Processing Time First）</strong>：只要对任务耗时存在一定先验排序信息，优先派发最长任务，让执行长任务的线程少领几个小任务，其余线程用大量短任务自然填满并行时间窗，彻底消除末尾空转「毛刺（Slop）」。</li>
+</ol>
+<p>Ronald Graham 的经典调度理论为这两种行为给出了精确的最坏近似比界（设最优静态调度耗时为 $T_{\text{opt}}$）：</p>
+<ul>
+<li><strong>任意顺序贪心列表调度（List Scheduling，普通 FIFO 队列）</strong>：
+\[T_{\text{LS}} \le \left(2 - \frac{1}{P}\right) T_{\text{opt}}\]
+Slide 14–15 把最长任务放在队尾正是逼近 $2\times$ 劣化上界的对抗构造。</li>
+<li><strong>长任务优先调度（LPT，Slide 16）</strong>：预先按耗时降序排列后再动态分发，最坏上界严格收紧至：
+\[T_{\text{LPT}} \le \left(\frac{4}{3} - \frac{1}{3P}\right) T_{\text{opt}}\]</li>
+<li><strong>递减块自调度（Guided Self-Scheduling, OpenMP <code>schedule(guided)</code>）</strong>：若未知各迭代耗时但已知剩余迭代数 $R$，每次分发的块大小为 $B_k = \max\big(B_{\min}, \lceil R / (c P) \rceil\big)$（常取 $c = 2$）——前期派发大块狠降同步次数，后期自动缩小块尺寸填平尾部锯齿。</li>
+</ul>
+<hr>
+<h3 id="2-从集中式队列到分布式任务图与工作窃取">2. 从集中式队列到分布式任务图与工作窃取</h3>
+<p>要彻底击碎集中式队列 $\rho^* \propto P$ 的扩展性天花板，必须把单点争用的全局队列打散为<strong>每工作线程一个本地队列（Distributed Work Queues，Slides 17–18）</strong>：</p>
+<ul>
+<li><strong>常规快路径</strong>：线程只从<strong>自己的队列</strong>压入新任务、弹出待执行任务，完全不与其他核通信。</li>
+<li><strong>空闲慢路径</strong>：仅当自身队列变空时，才主动向其他忙碌线程的队列发起<strong>工作窃取（Work Stealing）</strong>。</li>
+</ul>
+<p>这种架构带来双重红利：其一，昂贵的跨核同步只在「即将空闲、必须挽救负载不均」时按需触发，而非每次取任务都买单；其二，线程默认优先消化自己刚创建的子任务，天然契合<strong>生产者-消费者缓存局部性（Producer-Consumer Locality）</strong>。</p>
+<p>Slide 18 同时点明了分布式工作窃取的四大核心工程挑战：</p>
+<ol>
+<li><strong>向谁窃取（Victim Selection）</strong>？如何避免维护全局负载表带来的新中心瓶颈？（答案见下文：纯随机挑选受害者即可获得理论上界！）</li>
+<li><strong>窃取多少（Steal Granularity）</strong>？每次偷 1 个顶层大任务还是偷走对方队列的一半？</li>
+<li><strong>全局终止检测（Termination Detection）</strong>？在没有全局队列的情况下，如何精确判定所有线程都已空闲且再无在途窃取或新派生任务？</li>
+<li><strong>本地快路径与跨核互斥的兼顾</strong>：如何让本地线程几乎零同步开销地读写自己队列，同时保证远程窃贼并发访问的线程安全？（答案见下文 Chase-Lev 无锁双端队列。）</li>
+</ol>
+<p>此外，Slide 19 提醒我们：<strong>任务队列中的工作未必彼此独立</strong>。现代任务运行时（如 OpenMP <code>depend</code>、Taskflow、StarPU）允许程序员提交带显式前驱依赖的任务：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Slide 19：带显式依赖关系的任务图提交接口</span>
+foo_handle = <span class="hljs-built_in">enqueue_task</span>(foo);             <span class="hljs-comment">// foo 无前置依赖，直接进入就绪态</span>
+bar_handle = <span class="hljs-built_in">enqueue_task</span>(bar, foo_handle); <span class="hljs-comment">// bar 依赖 foo_handle，仅当 foo 完成后才可调度</span>
+</code></pre>
+<p>底层调度器通常为每个任务维护一个原子<strong>未满足依赖计数</strong>（In-Degree Counter）及后继列表；当 <code>foo</code> 执行完毕时，原子递减所有后继的依赖计数，计数归零者立刻被推入当前工作线程的本地就绪队列，从而将任意有向无环图（DAG）无缝嫁接到工作窃取引擎上。</p>
+<hr>
+<h3 id="3-fork-join-并行抽象线程池与延续窃取的空间上界">3. Fork-Join 并行抽象、线程池与延续窃取的空间上界</h3>
+<h4>（1）三大并行编程模式与分治算法</h4>
+<p>Slides 22–24 梳理了并行程序中最常见的三种表达范式：</p>
+<ul>
+<li><strong>数据并行（Data Parallelism）</strong>：对大批数据执行相同操作，如 OpenMP <code>#pragma omp parallel for</code>、CUDA <code>foo&lt;&lt;&lt;numBlocks, threadsPerBlock&gt;&gt;&gt;</code>、ISPC <code>foreach</code> / <code>launch</code> 或高阶函数 <code>map</code>。</li>
+<li><strong>显式线程管理（Explicit Threads）</strong>：按硬件核数手动调用 <code>pthread_create</code> 与 <code>pthread_join</code>，显式绑定并发度。</li>
+<li><strong>分治与 Fork-Join 并行</strong>：面对快速排序（Quicksort）、树遍历、自适应积分或矩阵 Strassen 乘法等动态递归算法，每次 <code>partition</code> 都会在运行期裂变出两个完全独立的子问题，且左右区间大小并不对称，数据并行与静态线程绑定均难以自然表达：</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/07_progperf1_s24.png" alt="图 3（Slide 24）：分治算法快速排序代码与递归任务依赖树——partition 完成后左右两个子区间的递归排序彼此独立，形成动态展开的二叉树状依赖关系" loading="lazy" /><figcaption>图 3（Slide 24）：分治算法快速排序代码与递归任务依赖树——partition 完成后左右两个子区间的递归排序彼此独立，形成动态展开的二叉树状依赖关系</figcaption></figure>
+<h4>（2）Cilk Plus 语义：抽象与实现的严格解耦</h4>
+<p>课程采用源自 MIT、已被 GCC/ICC 纳入标准的 <strong>Cilk Plus</strong> 剖析 Fork-Join 机制（Slides 25–28），其核心仅有两个原语：</p>
+<ul>
+<li><strong><code>cilk_spawn foo(args);</code></strong>（Fork）：派生新逻辑控制流执行 <code>foo</code>，调用者<strong>可以</strong>（而非必须）与 <code>foo</code> 异步并发执行后续代码。</li>
+<li><strong><code>cilk_sync;</code></strong>（Join）：阻塞等待当前函数内所有已派生的子调用全部完成。每个包含 <code>cilk_spawn</code> 的函数末尾都有一条<strong>隐式 <code>cilk_sync</code></strong>——保证函数返回时其子树工作已全部结清。</li>
+</ul>
+<p>Slide 27 强调了极其重要的系统抽象原则：<strong><code>cilk_spawn</code> 只向运行时暴露「潜在并行度（Potential Parallelism）」，绝不规定任务何时执行或绑定到哪颗核心；而 <code>cilk_sync</code> 则构成了不可逾越的调度偏序约束</strong>。</p>
+<p>同时注意 Slide 26 揭示的编码细节：当需要并发执行 <code>foo()</code> 和 <code>bar()</code> 时，应当写：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 推荐写法（Slide 26 左）：仅 1 次 spawn，当前线程直接执行 bar()</span>
+<span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">()</span></span>;
+<span class="hljs-built_in">bar</span>();
+cilk_sync;
+
+<span class="hljs-comment">// 次优写法（Slide 26 中）：并行度完全相同，但多付出 1 次 spawn 栈帧与调度开销</span>
+<span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">()</span></span>;
+<span class="hljs-function">cilk_spawn <span class="hljs-title">bar</span><span class="hljs-params">()</span></span>;
+cilk_sync;
+</code></pre>
+<p>将此模式与粗粒度截断（<code>PARALLEL_CUTOFF</code>）结合，便得到 Slide 28 的工业级并行快速排序（注：原幻灯片代码第 7 行 <code>last</code> 为笔误，应与形参 <code>end</code> 保持一致）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Slide 28：带粒度截断的 Cilk Plus 并行快速排序（已修正形参名 end）</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">quick_sort</span><span class="hljs-params">(<span class="hljs-type">int</span>* begin, <span class="hljs-type">int</span>* end)</span> </span>{
+    <span class="hljs-keyword">if</span> (begin &gt;= end - PARALLEL_CUTOFF) {
+        std::<span class="hljs-built_in">sort</span>(begin, end); <span class="hljs-comment">// 子问题足够小时退化为串行排序，避免 spawn 开销反噬收益</span>
+    } <span class="hljs-keyword">else</span> {
+        <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
+        <span class="hljs-function">cilk_spawn <span class="hljs-title">quick_sort</span><span class="hljs-params">(begin, middle)</span></span>; <span class="hljs-comment">// 派生左半区间</span>
+        <span class="hljs-built_in">quick_sort</span>(middle + <span class="hljs-number">1</span>, end);          <span class="hljs-comment">// 当前线程直接执行右半区间（省去一次 spawn）</span>
+        <span class="hljs-comment">// 函数末尾存在隐式 cilk_sync</span>
+    }
+}
+</code></pre>
+<figure class="book-figure"><img src="../../assets/images/07_progperf1_s28.png" alt="图 4（Slide 28）：Cilk Plus 并行快速排序实现与 Fork-Join DAG——当子区间规模小于 PARALLEL_CUTOFF 时直接切换串行 std::sort，避免细粒度派生开销超过并行收益" loading="lazy" /><figcaption>图 4（Slide 28）：Cilk Plus 并行快速排序实现与 Fork-Join DAG——当子区间规模小于 PARALLEL_CUTOFF 时直接切换串行 std::sort，避免细粒度派生开销超过并行收益</figcaption></figure>
+<h4>（3）Work ($T_1$)、Span ($T_\infty$) 与并行松弛度</h4>
+<p>对任意 Fork-Join 计算 DAG，存在三个底层性能不变量（详见 <a href="../09_p_analysis/">L09 并行性能量化分析</a>）：</p>
+<ul>
+<li><strong>总工作量（Work, $T_1$）</strong>：单核串行执行所有 DAG 节点的总耗时，给出<strong>工作量下界</strong> $T_P \ge T_1 / P$。</li>
+<li><strong>关键路径长度（Span / Depth, $T_\infty$）</strong>：DAG 中最长有向依赖路径的耗时，即拥有无限处理器时的最短耗时，给出<strong>关键路径下界</strong> $T_P \ge T_\infty$。</li>
+<li><strong>平均并行度（Parallelism）与并行松弛度（Parallel Slack，Slide 29）</strong>：</li>
+</ul>
+<p>\[\text{Parallelism} = \frac{T_1}{T_\infty}, \qquad \text{Parallel Slack} = \frac{T_1 / T_\infty}{P}\]</p>
+<p>Slide 29 给出了黄金经验准则：工程中通常希望 <strong>Parallel Slack $\approx 8$</strong>（即暴露的独立并行度约为硬件核心数的 8 倍）。松弛度过小会导致动态调度缺乏腾挪余地、尾部不均凸显；松弛度过大则意味着任务切分过碎，调度管理开销反噬收益。</p>
+<h4>（4）为何不能用 <code>pthread_create</code> 实现 <code>cilk_spawn</code>？工作线程池架构</h4>
+<p>Slide 30–31 否决了最朴素的翻译方案——每次 <code>cilk_spawn</code> 调用 <code>pthread_create</code>、每次 <code>cilk_sync</code> 调用 <code>pthread_join</code>。这种做法会立刻引发四重灾难：</p>
+<ol>
+<li><strong>重量级派生</strong>：内核态线程创建与栈分配耗费数微秒至数十微秒，比轻量级函数调用慢 3–4 个数量级；</li>
+<li><strong>线程超额订阅（Oversubscription）</strong>：活跃 OS 线程数远超物理核数，引发操作系统频繁抢占与上下文切换；</li>
+<li><strong>缓存抖动与工作集膨胀</strong>：成千上万并发线程同时展开不同子树，各自维护 MB 级调用栈，瞬间冲垮 L1/L2/L3 缓存与 TLB。</li>
+</ol>
+<p>因此，Cilk Plus、ISPC、TBB 等现代运行时无一例外采用<strong>固定规模工作线程池（Worker Thread Pool，Slide 31）</strong>：通常惰性初始化（在首次 spawn 时创建），线程总数严格等于机器的<strong>硬件执行上下文数</strong>（例如四核开启超线程的笔记本上创建恰好 8 个工作线程），每个工作线程运行简单的事件循环 <code>while (work_exists()) { work = get_new_work(); work.run(); }</code>。</p>
+<h4>（5）延续窃取（Continuation Stealing）vs. 子任务窃取（Child Stealing）</h4>
+<p>遇到 <code>cilk_spawn foo(); bar(); cilk_sync;</code> 时，当前线程面临一个决定整个运行时成败的岔路口（Slides 32–41）：应当先执行子任务 <code>foo()</code> 并把<strong>延续</strong>（Continuation，即调用函数的剩余部分 <code>bar()</code>）放入队列等待被偷，还是先继续执行 <code>bar()</code> 并把子任务 <code>foo()</code> 放入队列？</p>
+<p>以 <code>for (int i = 0; i &lt; N; i++) cilk_spawn foo(i); cilk_sync;</code> 为试金石，二者的内存与缓存行为天壤之别：</p>
+<pre><code class="hljs language-text">代码：for (int i = 0; i &lt; N; i++) { cilk_spawn foo(i); } cilk_sync;
+
+[策略 A：子任务窃取 (Child Stealing / Help-First) —— 广度优先 BFS]
+  Thread 0 持续留在循环体中，把全部 N 个子任务一股脑塞进队列后才开始干活：
+  Thread 0 Deque: [ foo(0) | foo(1) | foo(2) | ... | foo(N-1) ]   &lt;-- 队列空间 O(N) 爆炸！
+  • 若 N = 10^7，瞬间消耗数百 MB 内存并彻底击穿 L3 缓存
+  • 即使无任何窃取发生，执行顺序也与去掉 cilk_spawn 的串行程序完全不同
+
+[策略 B：延续窃取 (Continuation Stealing / Work-First) —— 深度优先 DFS]
+  Thread 0 立即执行 foo(0)，仅向队列压入 1 个代表「剩余迭代 i=1..N-1」的延续：
+  Thread 0 正在执行: foo(0)      │ Thread 0 Deque: [ cont(i=1..N-1) ]  &lt;-- 队列深度恒为 O(1)！
+
+  若此时空闲的 Thread 1 窃取走 cont(i=1..N-1)：
+  Thread 0 正在执行: foo(0)      │ Thread 1 正在执行: foo(1)
+  Thread 0 Deque:   [ 空 ]       │ Thread 1 Deque:   [ cont(i=2..N-1) ]
+  • 若无窃取发生，执行顺序与去掉 cilk_spawn 的单线程串行程序严格一致！
+</code></pre>
+<p><strong>核心定理（Busy-Leaves 空间上界定理，Slide 41）</strong>：设程序在单线程串行深度优先执行时所需的最大调用栈空间为 $S_1$。在拥有 $P$ 个工作线程的<strong>延续窃取</strong>调度器下，任意时刻整个系统占用的总栈与队列存储空间 $S_P$ 严格满足：</p>
 <p>\[S_P \le P \cdot S_1\]</p>
-<p><strong>直观证明</strong>：
-在延续窃取下，每个空闲线程在窃取一个延续（父栈帧）时，本质上是沿着串行 DFS 执行树开启了一根正在向叶子节点推进的活跃分支；而在该线程尚未遇到 <code>cilk_sync</code> 或返回前，它在本地始终按与串行完全一致的深度优先顺序执行子调用，因此<strong>任意单个活跃执行分支的调用链深度绝不会超过串行执行的最大树深 $S_1$</strong>。系统中有且仅有 $P$ 个工作线程，故任意时刻处于活跃挂起/执行状态的调用链（包括挂在各线程 Deque 上尚未被窃取的父帧）至多由 $P$ 条深度不超过 $S_1$ 的根到叶路径覆盖，总活跃栈帧空间严格受限于 $P \cdot S_1$！相反，子任务窃取在广度优先展开时可以同时产生活跃度达 $\Theta(N)$ 的悬空任务，完全无法给出与 $S_1$ 挂钩的空间界。</p>
-<h3 id="为何线性-for-循环在延续窃取下会严重拖垮并行度">为何线性 <code>for</code> 循环在延续窃取下会严重拖垮并行度？</h3>
-<p>对照 Slide 46 的两段等价代码：</p>
-<ul>
-<li><strong>线性派生</strong>：<code>for (int i=0; i&lt;N; i++) cilk_spawn foo(i);</code>
-<ul>
-<li>每次循环必须先由某个线程执行迭代头、递增 <code>i</code>、再暴露下一次迭代的延续，这在 DAG 上形成了一条长度为 $N$ 的<strong>串行派生链</strong>！</li>
-<li>因此其关键路径长度退化为 $T_\infty = \Theta(N \cdot t_{\text{spawn}})$，并行度上限仅为 $\Theta(1)$（取决于单次 <code>foo</code> 与 <code>spawn</code> 的比值）。在 64 核机器上，大量核心将长时间饿死在等待单个延续被逐次剥离的串行链上。</li>
-</ul>
-</li>
-<li><strong>二分分治派生（<code>recursive_for</code>）</strong>：
-<ul>
-<li>每次将区间 <code>[start, end)</code> 一分为二并派生左半区，当前线程继续迭代右半区（注：Slide 46 原文 <code>int mid = (end - start) / 2;</code> 存在未加基址 <code>start</code> 的笔误，正确实现应为 <code>int mid = start + (end - start) / 2;</code>）。</li>
-<li>任务生成 DAG 变为一棵高度为 $\lceil \log_2(N / G) \rceil$ 的满二叉树（$G$ 为 <code>GRANULARITY</code>），关键路径被指数级压缩至 $T_\infty = \Theta(\log N + G \cdot t_{\text{foo}})$，仅需 $\log_2 P$ 轮窃取即可瞬间填满全部 $P$ 个核心！</li>
-</ul>
-</li>
-</ul>
-<h2 id="work-stealing-双端队列机制与-chase-lev-无锁实现">Work-Stealing 双端队列机制与 Chase-Lev 无锁实现</h2>
-<p>分布式工作窃取的精髓不仅在于“每核一队列”，更在于<strong>双端队列（Deque）两端不对称操作带来的缓存局部性、通信摊销与无锁硬件隔离的三重红利</strong>：</p>
+<p><strong>核心直觉证明</strong>：每当一个空闲线程窃取某个父栈帧的延续，它本质上是在串行 DFS 调用树上启动了一条新的活跃根到叶路径；而在本地推进时，该线程始终与串行程序一样按深度优先顺序向下调用，因此单条活跃分支的栈深绝不会超过串行最大栈深 $S_1$。系统中最多只有 $P$ 个工作线程并发推进，故任意时刻所有活跃及挂在队列上的未完成调用链均可被至多 $P$ 条深度不超过 $S_1$ 的路径覆盖，总内存开销严格锁死在 $P \cdot S_1$ 以内。相比之下，子任务窃取的广度优先展开可同时堆积 $\Theta(N)$ 个悬空任务，完全不存在与 $S_1$ 挂钩的空间保证。</p>
+<hr>
+<h3 id="4-双端队列不对称架构与-chase-lev-无锁并发剖析">4. 双端队列不对称架构与 Chase-Lev 无锁并发剖析</h3>
+<p>以 Slide 42–45 的 200 元素快速排序为例：当 Thread 0 沿左侧深度优先递归到 <code>0-25</code> 时，它的工作队列自顶向下依次沉淀了不同递归深度的延续：<code>[Top] cont: 101-200 | cont: 51-100 | cont: 26-50 [Bottom]</code>。此时空闲的 Thread 1 和 Thread 2 应该偷哪一端？</p>
+<p>答案是把每核工作队列实现为<strong>双端队列（Deque）</strong>：<strong>本地拥有者（Owner）从尾部（Bottom）按 LIFO 压栈弹栈，远程窃贼（Thief）随机挑选受害者并从头部（Top）按 FIFO 窃取</strong>。这种不对称设计一举斩获三重体系结构红利（Slide 45）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">维度</th>
-<th style="text-align:left">Owner 端（Bottom / Tail，LIFO 压栈弹栈）</th>
-<th style="text-align:left">Thief 端（Top / Head，FIFO 队头窃取）</th>
+<th style="text-align:left">设计维度</th>
+<th style="text-align:left">Owner 端（Bottom / Tail，LIFO）</th>
+<th style="text-align:left">Thief 端（Top / Head，FIFO）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>操作语义</strong></td>
-<td style="text-align:left"><code>push_bottom()</code> / <code>pop_bottom()</code></td>
-<td style="text-align:left"><code>steal_top()</code></td>
+<td style="text-align:left"><strong>任务粒度与摊销</strong></td>
+<td style="text-align:left">优先消化调用树最深层的<strong>最小子区间</strong>（如 <code>26-50</code>），无跨核开销</td>
+<td style="text-align:left">永远偷走调用树最浅层的<strong>最大子区间</strong>（如 <code>101-200</code>），将一次昂贵的跨核窃取均摊到随后庞大的本地递归子树中</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>数据与指令局部性</strong></td>
-<td style="text-align:left"><strong>最大化 L1D 缓存命中</strong>：刚刚压入的 continuation 栈帧与相邻子数组刚被当前核心写过，处于 L1/L2 Cache 的 Modified/Exclusive 热态</td>
-<td style="text-align:left">窃取较早压入的顶层延续，该部分数据大概率尚未被 Owner 深入访问，减少跨核缓存行乒乓</td>
+<td style="text-align:left"><strong>L1/L2 缓存局部性</strong></td>
+<td style="text-align:left">与 Run-Child-First 完美耦合：刚切分完的相邻数据仍在当前核 L1D 缓存的 Modified/Exclusive 热态</td>
+<td style="text-align:left">偷走的顶层大区间尚未被 Owner 深入触碰，极大降低核间缓存行乒乓（Cache Line Ping-Pong）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>子问题粒度</strong></td>
-<td style="text-align:left">总是处理调用树最深层的<strong>最小子树</strong>，本地执行几乎无额外调度开销</td>
-<td style="text-align:left">总是窃取调用树最浅层的<strong>最大子树</strong>，单次昂贵的跨核窃取（总线/目录一致性事务）被后续大量本地递归计算充分摊销</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>同步竞争隔离</strong></td>
-<td style="text-align:left">当队列元素数 $> 1$ 时，仅读写本地 <code>bottom</code>，<strong>完全不需要 <code>LOCK CMPXCHG</code> 原子指令</strong></td>
-<td style="text-align:left">仅多个 Thief 之间竞争 <code>top</code>（通过一次 CAS 决出胜负），与 Owner 所在的 <code>bottom</code> 处于不同缓存行</td>
+<td style="text-align:left"><strong>硬件同步争用隔离</strong></td>
+<td style="text-align:left">只要队列长度 $> 1$，Owner 仅操作 <code>bottom</code>，与远端 Thief 互不踩踏，<strong>常规路径零 CAS</strong></td>
+<td style="text-align:left">仅多个 Thief 之间竞争 <code>top</code>（通过一次原子 CAS 决胜），且 <code>top</code> 与 <code>bottom</code> 物理隔离在不同 64B 缓存行</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="chase-lev-无锁双端队列lock-free-work-stealing-deque架构图解">Chase-Lev 无锁双端队列（Lock-Free Work-Stealing Deque）架构图解</h3>
-<p>工业界（Cilk、TBB、Rayon、Go runtime）广泛采用 <strong>Chase &amp; Lev (SPAA 2005)</strong> 提出的环形数组无锁双端队列，其硬件内存布局与并发通路如下：</p>
+<h4>Chase-Lev 无锁双端队列的微架构内存布局与 C++11 实现</h4>
+<p>工业级运行时（Cilk、TBB、Rayon、Go）普遍采用 <strong>Chase &amp; Lev (SPAA 2005)</strong> 环形数组无锁双端队列及 <strong>Le 等人 (PPoPP 2013)</strong> 针对弱内存模型修正的 C++11 内存序版本。其硬件缓存行布局如下：</p>
 <pre><code class="hljs language-text">================================================================================
               Chase-Lev 无锁双端队列 (Lock-Free Deque) 硬件内存布局
 ================================================================================
 
-  [Cache Line 0: 64 Bytes, 独立对齐避免 False Sharing]
+  [Cache Line 0: 64 Bytes，独立对齐避免 False Sharing]
   +--------------------------------------------------------------------------+
-  |  alignas(64) std::atomic&lt;int64_t&gt; top;   // 仅单调递增，由 Thief CAS 更新  |
+  |  alignas(64) std::atomic&lt;int64_t&gt; top;   // 单调递增，仅由 CAS 更新        |
   +--------------------------------------------------------------------------+
-                                      |
-                                      | (仅当 top == bottom-1 剩 1 元素时
-                                      |  Owner 与 Thief 在此发生唯一 CAS 竞争)
-                                      v
-  [环形任务数组 buffer (容量 C = 2^k，下标按 idx &amp; (C - 1) 取模)]
+                                      │ (仅当队列剩最后 1 项 top == bottom-1 时
+                                      │  Owner 与 Thief 在此发生唯一 CAS 决胜)
+                                      ▼
+  [环形任务数组 buffer（容量 C = 2^k，下标按 idx &amp; (C - 1) 位掩码取模）]
   +-------+-------+-----------------+-----------------+-----------------+------+
   |  ...  |  空   |  cont: 101-200  |  cont: 51-100   |  cont: 26-50    |  空  |
   +-------+-------+-----------------+-----------------+-----------------+------+
-                     ^                                                   ^
-                     |                                                   |
+                     ▲                                                   ▲
+                     │                                                   │
                 top (Head)                                         bottom (Tail)
           [Thief FIFO 窃取端]                                  [Owner LIFO 操作端]
-          1. 原子读 top (acquire)                              1. 写 buffer[b % C]
-          2. 内存屏障 / 读 bottom (acquire)                     2. release 递增 bottom
-          3. 若 t &lt; b: 读 task = buffer[t % C]                 --- pop_bottom ---
-          4. CAS(top, t -&gt; t+1) 抢占所有权                      1. b = bottom - 1; 写 bottom
-                                                               2. &gt;&gt;&gt; seq_cst 全屏障 (MFENCE) &lt;&lt;&lt;
-                                                               3. 读 top; 若 t &lt; b 直接成功(零CAS!)
-                                                               4. 若 t == b 用 CAS(top, t-&gt;t+1) 决胜
-                                                                         |
-  [Cache Line 1: 64 Bytes, 独立对齐避免 False Sharing]                    |
+          1. acquire 读 top                                    push: 写 buffer[b%C], release 增 bottom
+          2. seq_cst 全屏障                                    pop : 减 bottom -&gt; seq_cst 全屏障 (MFENCE)
+          3. acquire 读 bottom                                       读 top; 若 t &lt; b 直接成功(零 CAS!)
+          4. 若 t &lt; b: 读任务并 CAS(top, t-&gt;t+1)                     若 t == b 则 CAS(top, t-&gt;t+1) 决胜
+                                                                         │
+  [Cache Line 1: 64 Bytes，独立对齐避免 False Sharing]                    │
   +--------------------------------------------------------------------------+
-  |  alignas(64) std::atomic&lt;int64_t&gt; bottom; // 仅由 Owner 线程写入          |
+  |  alignas(64) std::atomic&lt;int64_t&gt; bottom; // 仅由 Owner 单线程写入         |
   +--------------------------------------------------------------------------+
 </code></pre>
-<h3 id="核心无锁操作伪代码c11-内存序标注">核心无锁操作伪代码（C++11 内存序标注）</h3>
-<p>下面给出精炼且符合 C++11 内存模型（Le et al., PPoPP 2013 修正版）的 Chase-Lev 核心代码，直观展示为何<strong>常规路径零 CAS、临界路径仅单次 CAS</strong>：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">ChaseLevDeque</span> {
-    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">int64_t</span>&gt; top{<span class="hljs-number">0</span>};     <span class="hljs-comment">// Thief 竞争端，独占缓存行</span>
-    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">int64_t</span>&gt; bottom{<span class="hljs-number">0</span>};  <span class="hljs-comment">// Owner 独占写端，独占缓存行</span>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Chase-Lev 无锁双端队列核心通路（C++11 内存序精确标注，省略动态扩容逻辑）</span>
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">ChaseLevDeque</span> {
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">int64_t</span>&gt; top{<span class="hljs-number">0</span>};     <span class="hljs-comment">// Thief 竞争端，独占 64B 缓存行</span>
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">int64_t</span>&gt; bottom{<span class="hljs-number">0</span>};  <span class="hljs-comment">// Owner 独占写端，独占 64B 缓存行</span>
     Task* buffer[CAPACITY];                      <span class="hljs-comment">// CAPACITY 为 2 的幂</span>
 
-    <span class="hljs-comment">// 仅由 Owner 调用：完全无锁、无 CAS、无全屏障！</span>
+    <span class="hljs-comment">// 仅由 Owner 调用：无锁、无 CAS、无 StoreLoad 全屏障！</span>
     <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">push_bottom</span><span class="hljs-params">(Task* task)</span> </span>{
         <span class="hljs-type">int64_t</span> b = bottom.<span class="hljs-built_in">load</span>(std::memory_order_relaxed);
-        <span class="hljs-type">int64_t</span> t = top.<span class="hljs-built_in">load</span>(std::memory_order_acquire);
-        <span class="hljs-comment">// (完整实现中若 b - t &gt;= CAPACITY 则触发倍增扩容)</span>
         buffer[b &amp; (CAPACITY - <span class="hljs-number">1</span>)] = task;
-        <span class="hljs-comment">// release 保证 task 数据写入对后续看到新 bottom 的 Thief 可见</span>
+        <span class="hljs-comment">// release 保证任务指针写入在更新 bottom 前对远程 Thief 可见</span>
         bottom.<span class="hljs-built_in">store</span>(b + <span class="hljs-number">1</span>, std::memory_order_release);
     }
 
-    <span class="hljs-comment">// 仅由 Owner 调用：绝大多数情况零 CAS！</span>
+    <span class="hljs-comment">// 仅由 Owner 调用：绝大多数弹出走零 CAS 快路径！</span>
     <span class="hljs-function">Task* <span class="hljs-title">pop_bottom</span><span class="hljs-params">()</span> </span>{
         <span class="hljs-type">int64_t</span> b = bottom.<span class="hljs-built_in">load</span>(std::memory_order_relaxed) - <span class="hljs-number">1</span>;
         bottom.<span class="hljs-built_in">store</span>(b, std::memory_order_relaxed);
-        <span class="hljs-comment">// 关键 StoreLoad 全屏障 (x86 上为 MFENCE / LOCK 操作)：</span>
-        <span class="hljs-comment">// 禁止将下方的 top.load 重排到上方 bottom.store 之前！</span>
+        <span class="hljs-comment">// 关键 StoreLoad 全屏障（x86 上对应 MFENCE / LOCK 操作）：</span>
+        <span class="hljs-comment">// 严禁下方 top.load 越过私有 Store Buffer 重排到上方 bottom.store 之前！</span>
         std::<span class="hljs-built_in">atomic_thread_fence</span>(std::memory_order_seq_cst);
         <span class="hljs-type">int64_t</span> t = top.<span class="hljs-built_in">load</span>(std::memory_order_relaxed);
 
         <span class="hljs-keyword">if</span> (t &lt;= b) {
             Task* task = buffer[b &amp; (CAPACITY - <span class="hljs-number">1</span>)];
             <span class="hljs-keyword">if</span> (t == b) {
-                <span class="hljs-comment">// 队列仅剩最后 1 个元素：与可能并发的 Thief 竞争 top 的 CAS</span>
+                <span class="hljs-comment">// 仅剩最后 1 项：与可能并发的 Thief 通过单次 CAS 决出唯一归属</span>
                 <span class="hljs-keyword">if</span> (!top.<span class="hljs-built_in">compare_exchange_strong</span>(
                         t, t + <span class="hljs-number">1</span>, std::memory_order_seq_cst, std::memory_order_relaxed)) {
                     task = <span class="hljs-literal">nullptr</span>; <span class="hljs-comment">// 被 Thief 抢先偷走</span>
                 }
-                bottom.<span class="hljs-built_in">store</span>(b + <span class="hljs-number">1</span>, std::memory_order_relaxed); <span class="hljs-comment">// 恢复为空队列 (top == bottom)</span>
+                bottom.<span class="hljs-built_in">store</span>(b + <span class="hljs-number">1</span>, std::memory_order_relaxed); <span class="hljs-comment">// 恢复空队列 top == bottom</span>
             }
             <span class="hljs-keyword">return</span> task;
         } <span class="hljs-keyword">else</span> {
-            <span class="hljs-comment">// 队列原本已空 (t &gt; b)，恢复 bottom</span>
-            bottom.<span class="hljs-built_in">store</span>(b + <span class="hljs-number">1</span>, std::memory_order_relaxed);
+            bottom.<span class="hljs-built_in">store</span>(b + <span class="hljs-number">1</span>, std::memory_order_relaxed); <span class="hljs-comment">// 队列已空 (t &gt; b)，回滚 bottom</span>
             <span class="hljs-keyword">return</span> <span class="hljs-literal">nullptr</span>;
         }
     }
@@ -366,7 +465,7 @@ Thread 0 立即执行 foo(0)，仅向队列压入 1 个“剩余循环延续”�
     <span class="hljs-comment">// 由任意空闲 Thief 并发调用</span>
     <span class="hljs-function">Task* <span class="hljs-title">steal_top</span><span class="hljs-params">()</span> </span>{
         <span class="hljs-type">int64_t</span> t = top.<span class="hljs-built_in">load</span>(std::memory_order_acquire);
-        <span class="hljs-comment">// 保证先读 top 再读 bottom，防止读到旧 top 配新 bottom 的虚假非空</span>
+        <span class="hljs-comment">// 保证先观察 top 再观察 bottom，防止旧 top 配新 bottom 引发虚假非空</span>
         std::<span class="hljs-built_in">atomic_thread_fence</span>(std::memory_order_seq_cst);
         <span class="hljs-type">int64_t</span> b = bottom.<span class="hljs-built_in">load</span>(std::memory_order_acquire);
 
@@ -374,137 +473,184 @@ Thread 0 立即执行 foo(0)，仅向队列压入 1 个“剩余循环延续”�
             Task* task = buffer[t &amp; (CAPACITY - <span class="hljs-number">1</span>)];
             <span class="hljs-keyword">if</span> (!top.<span class="hljs-built_in">compare_exchange_strong</span>(
                     t, t + <span class="hljs-number">1</span>, std::memory_order_seq_cst, std::memory_order_relaxed)) {
-                <span class="hljs-keyword">return</span> ABORT_RETRY; <span class="hljs-comment">// CAS 失败（与其他 Thief 或 Owner 冲突）</span>
+                <span class="hljs-keyword">return</span> ABORT_RETRY; <span class="hljs-comment">// CAS 冲突，需重试或切换受害者</span>
             }
             <span class="hljs-keyword">return</span> task;
         }
-        <span class="hljs-keyword">return</span> <span class="hljs-literal">nullptr</span>; <span class="hljs-comment">// 队列为空</span>
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">nullptr</span>;
     }
 };
 </code></pre>
-<div class="callout"><p><strong>硬件微架构警示：<code>pop_bottom()</code> 中的 <code>seq_cst</code> 全屏障与缓存行隔离</strong></p>
+<div class="callout"><p><strong>微架构硬核警示：缓存行隔离与 StoreLoad 屏障的生死线</strong></p>
 <ol>
-<li><strong>为何必须把 <code>top</code> 和 <code>bottom</code> 放进不同的 64B 缓存行（<code>alignas(64)</code>）？</strong>如果二者同处一个 64 字节缓存行，任何空闲 Thief 对 <code>top</code> 的读取或 CAS 都会使 Owner 本地缓存行从 <code>Modified</code> 降级为 <code>Shared/Invalid</code>，导致 Owner 每次本地 <code>push_bottom</code> 都遭遇 False Sharing 写缺失，摧毁工作窃取的本地化优势！</li>
-<li><strong>为何 <code>pop_bottom()</code> 中非得有一道昂贵的 <code>seq_cst</code>（StoreLoad）屏障？</strong>在 x86 TSO 架构上，写操作先进入私有 Store Buffer，后续对不同地址的读操作允许越过 Store Buffer 提前执行。若省略该屏障，当队列仅剩 1 个元素时，Owner 可能先读到旧 <code>top</code>（以为队列不止 1 项而不做 CAS），同时 Thief 读到旧 <code>bottom</code> 并成功 CAS 偷走该任务，造成灾难性的<strong>双重执行（Double Execution）</strong>！（详见文末自测题 3 的逐周期重排证明。）</li>
+<li><strong>为什么 <code>top</code> 和 <code>bottom</code> 必须强制 <code>alignas(64)</code> 分离</strong>？如果两者落在同一条 64 字节缓存行内，每当空闲 Thief 读取或 CAS 更新 <code>top</code>，MESI 协议就会把 Owner 核中该缓存行从 <code>Modified</code> 降级为 <code>Shared</code> 或直接 <code>Invalid</code>，导致 Owner 每一次本地 <code>push_bottom()</code> 都爆发伪共享写缺失（False Sharing，详见 <a href="../08_progperf2/">L08</a> 与 <a href="../10_cachecoherence/">L10</a>），彻底毁掉分布式队列的局部性收益。</li>
+<li><strong>为什么即使在强序 x86-64 TSO 上也不能删掉 <code>pop_bottom()</code> 的 <code>seq_cst</code> 屏障</strong>？x86 TSO 允许后续对不同地址的读操作越过本核私有 Store Buffer 中尚未刷入 L1 缓存的写操作（Store-Load Reordering，见 <a href="../20_consistency/">L20</a>）。删去该屏障后，Owner 可能读到旧 <code>top</code> 从而绕过 CAS 直接领走任务，同时 Thief 读到旧 <code>bottom</code> 并成功 CAS 偷走同一任务，酿成致命的<strong>双重执行</strong>（Double Execution）事故（详见文末思考题 3 的逐周期构造）。</li>
 </ol>
 </div>
-<h2 id="随机工作窃取期望时间界证明tp-t1-p-otinfty">随机工作窃取期望时间界证明：$T_P = T_1 / P + O(T_\infty)$</h2>
-<p>为什么空闲线程<strong>完全随机地挑选受害者</strong>（不维护任何全局负载表），竟然就能达到接近理论最优的加速比？下面基于 <strong>Blumofe &amp; Leiserson (JACM 1999)</strong> 与 <strong>Arora, Blumofe &amp; Plaxton (SPAA 1998)</strong> 的经典势能分析法，分步证明随机工作窃取的期望执行时间上界：</p>
-<p>\[\mathbb{E}[T_P] = \frac{T_1}{P} + O(T_\infty)\]</p>
-<h3 id="第一步将全局处理器周期分解为工作步与窃取步">第一步：将全局处理器周期分解为“工作步”与“窃取步”</h3>
-<p>假设所有 $P$ 个处理器在离散时钟周期内同步演进，且每个 DAG 节点执行耗时为 1 个单位步（任意耗时节点可等价拆分为单位步链）。在每一个时间步中，每个处理器要么：</p>
-<ul>
-<li>正在执行 DAG 中的一个就绪计算节点（称为一次<strong>工作步，Work Step</strong>）；</li>
-<li>正在本地队列为空时随机挑选另一个处理器执行一次窃取尝试（无论成功或失败，均计为一次<strong>窃取尝试步，Steal Attempt</strong>）。</li>
-</ul>
-<p>记整个程序执行完毕耗时为 $T_P$，所有处理器累计发生的窃取尝试总次数为 $S$。由于 DAG 中全部计算节点恰好被执行一次，所有处理器累计的工作步数精确等于 $T_1$。按“总处理器周期 = 工作步总数 + 窃取尝试总数”计账：</p>
+<hr>
+<h3 id="5-随机工作窃取期望时间界严格证明mathbbetp-t1-p-otinfty">5. 随机工作窃取期望时间界严格证明：$\mathbb{E}[T_P] = T_1 / P + O(T_\infty)$</h3>
+<p>为什么空闲核心既不查询全局负载表、也不与其他核心协商，仅仅<strong>纯随机挑选一个受害者尝试窃取</strong>（Slide 45），就能在数学上逼近最优加速比？下面基于 <strong>Blumofe &amp; Leiserson (JACM 1999)</strong> 与 <strong>Arora, Blumofe &amp; Plaxton (SPAA 1998)</strong> 的经典势能分析，分五步给出清晰完整的证明。</p>
+<h4>第一步：全局处理器周期的精确计账</h4>
+<p>将任意 Fork-Join DAG 拆分为单位执行步的节点（每个节点耗时 1 拍）。在每一个离散时间步中，$P$ 个处理器各自要么执行一个就绪节点（计为 1 次<strong>工作步</strong>），要么因本地队列为空而随机挑选另一处理器发起一次窃取（无论成功或失败，计为 1 次<strong>窃取尝试步</strong>）。</p>
+<p>记总执行步数为 $T_P$，全过程累计发生的窃取尝试总数为 $S$。由于每个 DAG 节点恰好执行一次，全部工作步总数严格等于 $T_1$。按总处理器时钟周期守恒：</p>
 <p>\[P \cdot T_P = T_1 + S \implies T_P = \frac{T_1}{P} + \frac{S}{P}\]</p>
-<p>因此，证明 $\mathbb{E}[T_P] = \frac{T_1}{P} + O(T_\infty)$ 的核心完全等价于证明：<strong>整个执行过程中，所有核心累计发生的期望窃取尝试总数满足 $\mathbb{E}[S] = O(P \cdot T_\infty)$</strong>！</p>
-<h3 id="第二步结构不变量双端队列顶部的关键路径单调性">第二步：结构不变量——双端队列顶部的关键路径单调性</h3>
-<p>为每个 DAG 节点 $u$ 定义其<strong>深度（Depth）</strong> $d(u)$：起点深度 $d(r) = 0$，每经过一条有向边 $(u, v)$，令 $d(v) = \max_{(u,v)\in E} (d(u) + 1)$。显然所有节点满足 $0 \le d(u) \le T_\infty$。</p>
-<p>在“延续窃取 + Owner 底部 LIFO + Thief 顶部 FIFO”的执行不变量下，可以归纳验证每个线程 $q$ 的双端队列具有严格的<strong>深度单调性（Enabling-Tree Structural Property）</strong>：</p>
-<ul>
-<li>若线程 $q$ 当前正在执行的节点为 $u_{\text{exec}}$，其双端队列中从顶部（Top）到底部（Bottom）依次存放的就绪节点为 $v_1, v_2, \dots, v_k$，则它们的深度满足严格递增关系：
-\[d(v_1) < d(v_2) < \dots < d(v_k) \le d(u_{\text{exec}})\]</li>
-<li>换言之，<strong>队列中最浅（剩余关键路径潜力最大）的节点 $v_1$ 永远暴露在双端队列的最顶端（Top）</strong>，一被窃取即刻推进！</li>
-</ul>
-<h3 id="第三步构造指数势能函数-phi-与轮次衰减引理">第三步：构造指数势能函数 $\Phi$ 与轮次衰减引理</h3>
-<p>定义每个节点 $u$ 的权重（Potential Weight）为：</p>
+<p>由此可见，证明 $\mathbb{E}[T_P] = \frac{T_1}{P} + O(T_\infty)$ 完全等价于证明：<strong>全过程期望总窃取尝试次数满足 $\mathbb{E}[S] = O(P \cdot T_\infty)$</strong>。</p>
+<h4>第二步：双端队列深度的严格单调不变量</h4>
+<p>为 DAG 中每个节点 $u$ 定义<strong>深度（Depth）</strong> $d(u)$：根节点 $d(r) = 0$，任意有向边 $(u, v)$ 满足 $d(v) = \max_{(u,v)\in E}(d(u) + 1)$，因此所有节点均满足 $0 \le d(u) \le T_\infty$。</p>
+<p>在「延续窃取 + Owner 底部 LIFO + Thief 顶部 FIFO」规则下，数学归纳法保证了每条非空队列 $q$ 均满足<strong>深度严格单调性</strong>：设线程 $q$ 正在执行的节点为 $u_{\text{exec}}$，队列从顶部（Top）到底部（Bottom）依次存放就绪节点 $v_1, v_2, \dots, v_k$，则恒有：</p>
+<p>\[d(v_1) < d(v_2) < \dots < d(v_k) \le d(u_{\text{exec}})\]</p>
+<p>换言之，<strong>每条队列中深度最浅（距离终点潜在关键路径最长）的节点 $v_1$ 永远暴露在最顶端（Top）</strong>，只要发生窃取就会第一时间被推上处理器。</p>
+<h4>第三步：构造指数势能函数 $\Phi$ 与单步衰减</h4>
+<p>赋予每个节点 $u$ 一个随剩余深度指数放大的权重：</p>
 <p>\[w(u) = 3^{2(T_\infty - d(u))}\]</p>
-<p>直觉上，节点越浅（$d(u)$ 越小），它距离终点剩余的潜在关键路径越长，赋予它的指数权重就越大。</p>
-<p>在任意时刻，将系统中所有尚未完成且已处于<strong>就绪或正在执行状态</strong>的节点集合记为 $R$（包括各处理器正在执行的节点 $A$，以及停留在各双端队列中的节点 $D$），定义全局势能函数：</p>
+<p>设任意时刻正在各核执行的节点集合为 $A$，驻留在各双端队列中的就绪节点集合为 $D$，定义全局系统势能：</p>
 <p>\[\Phi = \sum_{u \in A} w(u) + \sum_{v \in D} w(v) = \Phi_A + \Phi_D\]</p>
 <ul>
-<li><strong>初始时刻</strong>：仅有根节点 $r$（$d(r) = 0$）处于执行状态，故初始势能为：
-\[\Phi_{\text{init}} = w(r) = 3^{2 T_\infty}\]</li>
-<li><strong>终止时刻</strong>：所有节点执行完毕，$R = \emptyset$，故 $\Phi_{\text{final}} = 0$。</li>
-<li><strong>势能单调不增性</strong>：当任意一个正在执行的节点 $u \in A$ 完成一步计算时，它最多激活 2 个后继子节点（Fork 节点产生 child 与 continuation，深度均为 $d(u)+1$），其势能变化为：
+<li><strong>边界值</strong>：初始仅根节点在运行，$\Phi_0 = w(r) = 3^{2 T_\infty}$；全部完工时 $\Phi_{\text{final}} = 0$；只要尚未完工，最小非零节点势能至少为 $3^0 = 1$。</li>
+<li><strong>单步严格单调下降</strong>：任意正在执行的节点 $u \in A$ 完成一步后，至多激活 2 个深度为 $d(u) + 1$ 的后继节点（Fork 产生 child 与 continuation），其势能净变化为：
 \[\Delta \Phi = 2 \cdot 3^{2(T_\infty - d(u) - 1)} - 3^{2(T_\infty - d(u))} = \left(\frac{2}{9} - 1\right) w(u) = -\frac{7}{9} w(u) < 0\]
-因此每执行一步计算，系统势能<strong>严格按常数比例缩减</strong>，绝不会上升！</li>
+每推进一次计算，势能严格缩减，绝不反弹。</li>
 </ul>
-<h3 id="第四步证明每经过-p-次窃取尝试全局势能期望按常数因子衰减">第四步：证明每经过 $P$ 次窃取尝试，全局势能期望按常数因子衰减</h3>
-<p>现在将所有窃取尝试按时间先后划分为连续的<strong>轮次（Rounds）</strong>，每一轮包含恰好 $P$ 次窃取尝试（实际严谨证明取 $c \cdot P$ 次，如 $3P$ 次，下面以 $P$ 次说明核心概率机制）：</p>
+<h4>第四步：每轮 $P$ 次随机窃取的常数因子衰减引理</h4>
+<p>将全过程的窃取尝试按时间先后划分为连续<strong>轮次（Rounds）</strong>，每轮恰好包含 $P$ 次独立随机窃取尝试（严格论文中可取 $3P$ 次以简化冲突处理）：</p>
 <ul>
-<li><strong>情形 1：$\Phi_A \ge \frac{1}{4}\Phi$（主要势能集中在正在执行的节点上）</strong>
+<li><strong>情形 1（$\Phi_A \ge \frac{1}{4}\Phi$，主要势能已在核心上执行）</strong>：只需推进 1 步，全部 $u \in A$ 完成执行，势能立刻至少削减 $\frac{7}{9}\Phi_A \ge \frac{7}{36}\Phi$。</li>
+<li><strong>情形 2（$\Phi_D > \frac{3}{4}\Phi$，主要势能滞留在各队列中）</strong>：
 <ul>
-<li>仅需推进 1 个时钟步，所有正在执行的节点 $u \in A$ 都会完成当前步，根据上一步的不等式，势能立刻至少减少 $\frac{7}{9}\Phi_A \ge \frac{7}{36}\Phi$。</li>
-</ul>
-</li>
-<li><strong>情形 2：$\Phi_D > \frac{3}{4}\Phi$（主要势能滞留在各个双端队列中）</strong>
-<ul>
-<li>由第二步的深度严格单调性（$d(v_1) < d(v_2) < \dots < d(v_k)$），对于任意非空队列 $q$，队列内部所有非顶部节点的权重之和相对于顶部节点 $v_1$ 是一个公比不超过 $\frac{1}{9}$ 的等比级数：
-\[\sum_{j=2}^{k} w(v_j) \le w(v_1) \sum_{j=1}^{\infty} \frac{1}{9^j} = \frac{1}{8} w(v_1)\]</li>
-<li>这意味着，<strong>仅所有队列的顶部节点（Top Elements）就占据了全部队列势能 $\Phi_D$ 的至少 $\frac{8}{9}$</strong>！</li>
-<li>在一轮共 $P$ 次独立的随机窃取尝试中，对于任意一个非空队列 $q$，它的顶部节点 $v_1$ <strong>至少被某次随机尝试选中</strong>的概率为：
-\[\Pr[\text{队列 } q \text{ 被选中}] = 1 - \left(1 - \frac{1}{P}\right)^P \ge 1 - \frac{1}{e} \approx 63.2\%\]</li>
-<li>一旦队列 $q$ 的顶部节点 $v_1$ 被窃取，它立刻移出队列并在下一拍被执行消耗（损失 $\frac{7}{9} w(v_1)$ 势能）。对所有非空队列求和取期望，在每一轮 $O(P)$ 次窃取尝试后，势能的期望缩减量至少为当前势能的一个常数比例 $\beta \in (0, 1)$：
-\[\mathbb{E}[\Phi_{k+1} \mid \Phi_k] \le (1 - \beta) \Phi_k\]</li>
+<li>由第二步的深度严格递增性 $d(v_1) < d(v_2) < \dots < d(v_k)$，每经过一层深度，节点权重至少衰减为原来的 $\frac{1}{3^2} = \frac{1}{9}$。因此任意非空队列 $q$ 中，<strong>所有非顶部节点的权重总和</strong>严格受限于顶部节点 $v_1$ 的 $\frac{1}{8}$：
+\[\sum_{j=2}^{k} w(v_j) \le w(v_1) \sum_{j=1}^{\infty} \frac{1}{9^j} = \frac{1}{8} w(v_1)\]
+这意味着：<strong>仅靠每条队列最顶端的 1 个元素，就独占了全部队列势能 $\Phi_D$ 的至少 $\frac{8}{9}$！</strong></li>
+<li>在一轮共 $P$ 次独立随机挑选受害者的尝试中，任意指定非空队列 $q$ <strong>至少被抽中一次</strong>的概率满足：
+\[\Pr[\text{队列 } q \text{ 被抽中}] = 1 - \left(1 - \frac{1}{P}\right)^P \ge 1 - \frac{1}{e} \approx 63.2\%\]</li>
+<li>一旦被抽中，其顶部节点 $v_1$ 立刻移出队列并在下一拍执行，释放 $\frac{7}{9} w(v_1)$ 的势能。对所有非空队列求和取期望，无论处于情形 1 还是情形 2，每经过一轮 $O(P)$ 次窃取尝试，全局势能均按固定常数因子 $\beta \in (0, 1)$ 几何衰减：</li>
 </ul>
 </li>
 </ul>
-<h3 id="第五步汇总轮数得出最终定理">第五步：汇总轮数，得出最终定理</h3>
-<p>由于初始势能 $\Phi_0 = 3^{2 T_\infty}$，且只要尚未完工，最小非零节点势能至少为 $3^0 = 1$。经过 $R$ 个轮次（每轮 $O(P)$ 次窃取尝试）后，由迭代期望与 Markov 不等式：</p>
+<p>\[\mathbb{E}[\Phi_{k+1} \mid \Phi_k] \le (1 - \beta) \Phi_k\]</p>
+<h4>第五步：汇总轮数，同时锁定时间界与通信界</h4>
+<p>由迭代期望，经过 $R$ 轮后：</p>
 <p>\[\mathbb{E}[\Phi_R] \le (1 - \beta)^R \cdot 3^{2 T_\infty}\]</p>
-<p>只要轮数 $R = \Theta(T_\infty)$（取足够大常数使 $(1-\beta)^R \cdot 3^{2 T_\infty} < 1/2$），系统即以高概率（乃至指数衰减的尾概率）将势能降为 $0$ 而完成全部计算！因此总期望轮数 $\mathbb{E}[R] = O(T_\infty)$，对应总期望窃取尝试次数为：</p>
+<p>因为尚未完工时必有 $\Phi \ge 1$，由 Markov 不等式 $\Pr[\Phi_R \ge 1] \le \mathbb{E}[\Phi_R]$，只要轮数达到 $R = \Theta(T_\infty)$（取足够大常数使 $(1-\beta)^R \cdot 3^{2 T_\infty} < 1/2$），系统即以高概率（乃至指数级尾概率）归零完工。因此总期望轮数 $\mathbb{E}[R] = O(T_\infty)$，对应总期望窃取次数：</p>
 <p>\[\mathbb{E}[S] = O(P \cdot T_\infty)\]</p>
-<p>代回第一步的全局计账等式 $T_P = \frac{T_1}{P} + \frac{S}{P}$，最终证毕：</p>
+<p>代回第一步计账等式 $T_P = \frac{T_1}{P} + \frac{S}{P}$，最终证毕：</p>
 <p>\[\mathbb{E}[T_P] = \frac{T_1}{P} + O(T_\infty)\]</p>
-<div class="callout"><p><strong>证明背后的系统级洞察</strong></p>
+<div class="callout"><p><strong>定理背后的三大系统级洞察</strong></p>
 <ol>
-<li><strong>通信量同时获得理论上界</strong>：只有当发生窃取尝试时才涉及跨核缓存行读取或互连网络消息。上述证明直接附带了一个同样惊人的推论——随机工作窃取的总跨核通信次数期望不超过 $O(P \cdot T_\infty)$，完全独立于总计算量 $T_1$！</li>
-<li><strong>为何顶部窃取（FIFO）不可或缺</strong>？注意第四步的关键几何级数不等式 $\sum_{j \ge 2} w(v_j) \le \frac{1}{8} w(v_1)$——它完全依赖“队列顶部恰好存放深度最浅节点 $v_1$”这一性质。若改为随机窃取队列中间或底部元素，最浅的关键路径节点将被埋在队底无人问津，指数势能衰减引理瞬间瓦解，$O(T_\infty)$ 上界不复存在。</li>
-<li><strong>并行松弛度的数学解释</strong>：由 $\mathbb{E}[T_P] = \frac{T_1}{P} + c \cdot T_\infty = \frac{T_1}{P}\left(1 + \frac{c}{\text{Slack}}\right)$，只要 $\text{Slack} = \frac{T_1 / T_\infty}{P}$ 足够大（如工程经验值 $\ge 8$），线性加速比几乎成为数学必然。</li>
+<li><strong>跨核通信量同步封顶</strong>：由于只有窃取尝试才触发跨核总线/目录通信，证明免费附带了一个强推论——随机工作窃取的总跨核通信次数期望仅为 $O(P \cdot T_\infty)$，<strong>与程序总计算量 $T_1$ 完全无关</strong>！</li>
+<li><strong>并行松弛度的数学实质</strong>：将上界改写为 $\mathbb{E}[T_P] = \frac{T_1}{P}\left(1 + \frac{c}{\text{Slack}}\right)$，立刻明白为何 Slide 29 强调 $\text{Slack} = \frac{T_1 / T_\infty}{P} \ge 8$——只要松弛度足够大，调度与窃取项便相对计算项消失，线性加速比成为数学必然。</li>
+<li><strong>顶部 FIFO 窃取不可替代</strong>：第四步的 $\frac{8}{9}$ 势能集中度完全依赖于「顶部永远放最浅节点 $v_1$」。若改成从底部或随机下标窃取，关键路径节点被压在队列深处，指数衰减引理彻底坍塌。</li>
 </ol>
 </div>
-<h2 id="深度推导与实战自测">深度推导与实战自测</h2>
-<details class="problem-details"><summary>自测题 1：集中式动态队列最优块大小 $B^*$ 与吞吐饱和临界点计算</summary><div class="details-body"><p><strong>题目</strong>：某并行程序需要对 $N = 10^6$ 个独立元素执行计算，运行在 $P = 32$ 核共享内存服务器上。实测单元素平均计算耗时 $t_w = 200\,\text{ns}$，使用单个共享原子计数器（<code>fetch_add(B)</code>）领取任务块时，由于 32 核高争用引发缓存行跨核迁移，单次串行同步服务时间 $t_s = 120\,\text{ns}$。</p>
+<hr>
+<h3 id="6-边界条件与典型工程误区pitfalls">6. 边界条件与典型工程误区（Pitfalls）</h3>
+<p>真实工程实践中，以下五类边界错误最容易让精心设计的调度器性能崩盘——其中前两类直接对应课件源码中的经典陷阱与笔误：</p>
 <ol>
-<li>取最坏尾部不均衡系数 $\alpha = 1$，求最小化 $T_{\text{imbalance}} + T_{\text{sync}}$ 的理论最优块大小 $B^*$，并计算此时的最小额外开销占理想并行时间 $T_{\text{ideal}}$ 的百分比。</li>
-<li>计算该共享原子计数器发生<strong>吞吐饱和崩溃</strong>的临界块大小 $B_{\text{sat}}$：如果程序员保持 Slide 12 的 <code>GRANULARITY = 10</code>，系统处于什么状态？加速比上限会被锁死在多少？</li>
-<li>若将固定分块改为分布式 Work-Stealing（并采用二分分治派生），阐述瓶颈如何被消除。</li>
+<li>
+<p><strong>在延续窃取调度器下编写线性 <code>for</code> 派生循环（Slide 46 核心陷阱）</strong></p>
+<ul>
+<li>写法 <code>for (int i = 0; i &lt; N; i++) cilk_spawn foo(i);</code> 在延续窃取下会形成一条长度为 $N$ 的<strong>串行派生链</strong>：迭代 $i$ 的延续必须等迭代 $i - 1$ 执行完循环头才能暴露。关键路径长度退化为 $T_\infty = \Theta(N \cdot t_{\text{spawn}})$，在大核数机器上导致绝大多数核心长期饿死。</li>
+<li><strong>正道</strong>：改写为二分分治 <code>recursive_for</code>（亦即 <code>cilk_for</code> 编译器底层展开方式），使任务生成树高度从 $N$ 指数级坍缩至 $\lceil \log_2(N / G) \rceil$，只需 $\log_2 P$ 轮窃取即可瞬间填满全部核心。</li>
+</ul>
+</li>
+<li>
+<p><strong>课件源码勘误：<code>recursive_for</code> 死循环 Bug（Slide 46）与快排变量名笔误（Slides 24/28）</strong></p>
+<ul>
+<li>Slide 46 右侧代码第 3 行原文写作 <code>int mid = (end - start) / 2;</code>——<strong>漏加了左端点基址 <code>start</code></strong>！当 <code>start &gt; 0</code>（如进入右半区间 <code>[512, 1024)</code>）时，算出 <code>mid = 256 &lt; start</code>，随即把 <code>start</code> 倒退回 <code>256</code>，直接酿成<strong>无限死循环与重复计算</strong>。正确写法必须为 <code>int mid = start + (end - start) / 2;</code>（同时防止 <code>(start + end) / 2</code> 的整型溢出）。</li>
+<li>此外，Slides 24 与 28 的快排示例函数签名为 <code>(int* begin, int* end)</code>，但递归调用右半区误写为 <code>quick_sort(middle+1, last);</code>，实测编写时应修正为 <code>end</code>。</li>
+</ul>
+</li>
+<li>
+<p><strong>忽视 <code>PARALLEL_CUTOFF</code> 导致任务粒度坍塌</strong></p>
+<ul>
+<li>分治递归如果一直 <code>cilk_spawn</code> 到叶节点（例如快排对 2 个元素做 spawn），单次任务帧封装与入队开销将远超实际比较交换耗时，不仅拉高总工作量 $T_1$，还可能令并行版比单线程 <code>std::sort</code> 更慢。工程上应保证叶节点耗时远高于单次 spawn 开销（通常控制在微秒级以上）。</li>
+</ul>
+</li>
+<li>
+<p><strong>对所有分支无脑 <code>cilk_spawn</code>（Slide 26 隐性开销）</strong></p>
+<ul>
+<li>对 $k$ 个并发子调用只需执行 $k - 1$ 次 <code>cilk_spawn</code>，最后一个直接由当前线程常规调用即可。多余的一次 spawn 不会增加任何并行度，却平白多付一次延续入队与同步检查代价。</li>
+</ul>
+</li>
+<li>
+<p><strong>混淆「无锁」与「免屏障 / 免缓存对齐」</strong></p>
+<ul>
+<li>见 Chase-Lev 剖析：不加 <code>alignas(64)</code> 会触发 <code>top</code>/<code>bottom</code> 伪共享；误信 x86 TSO 强内存模型而省略 <code>pop_bottom()</code> 的 StoreLoad 屏障会导致任务双重执行与运行时崩溃。</li>
+</ul>
+</li>
 </ol>
 <hr>
-<p><strong>完整解答</strong>：</p>
-<p><strong>1. 最优块大小 $B^*$ 与相对开销计算</strong></p>
-<p>根据推导公式 $B^* = \sqrt{\frac{N t_s}{\alpha t_w}}$，代入 $N = 10^6, t_s = 120\,\text{ns}, t_w = 200\,\text{ns}, \alpha = 1$：</p>
-<p>\[B^* = \sqrt{\frac{10^6 \times 120}{1 \times 200}} = \sqrt{6 \times 10^5} \approx 774.6 \approx 775\text{ 个元素}\]</p>
-<p>此时最小额外开销为：</p>
-<p>\[T_{\text{overhead}}(B^*) = 2\sqrt{\alpha N t_w t_s} = 2\sqrt{10^6 \times 200 \times 120}\,\text{ns} = 2\sqrt{2.4 \times 10^{10}}\,\text{ns} \approx 309{,}839\,\text{ns} \approx 0.31\,\text{ms}\]</p>
-<p>而理想 32 核并行执行时间为：</p>
-<p>\[T_{\text{ideal}} = \frac{N t_w}{P} = \frac{10^6 \times 200\,\text{ns}}{32} = 6.25 \times 10^6\,\text{ns} = 6.25\,\text{ms}\]</p>
-<p>因此最小相对开销占比为：</p>
-<p>\[\rho^* = \frac{0.31\,\text{ms}}{6.25\,\text{ms}} \approx 4.96\%\]</p>
-<p>（注：可验证 $B^*=775$ 时同步开销 $1290 \times 120\,\text{ns} \approx 0.155\,\text{ms}$，尾部最坏不均开销 $775 \times 200\,\text{ns} = 0.155\,\text{ms}$，二者严格相等！）</p>
-<p><strong>2. 吞吐饱和临界点与 <code>GRANULARITY = 10</code> 诊断</strong></p>
-<p>由饱和判据 $P \cdot t_s > B \cdot t_w$，得临界块大小：</p>
-<p>\[B_{\text{sat}} = \frac{P \cdot t_s}{t_w} = \frac{32 \times 120}{200} = 19.2\]</p>
-<p>当取 <code>GRANULARITY = 10</code>（$< 19.2$）时，共享原子计数器<strong>彻底饱和</strong>！</p>
+<h2 id="互动实验与自测思考题">互动实验与自测思考题</h2>
+<h3 id="动手微基准实验实测粒度拐点-b-与分治加速比">动手微基准实验：实测粒度拐点 $B^*$ 与分治加速比</h3>
+<p>建议在本地多核 Linux/macOS 机器上用 30 行 C++ + OpenMP 代码亲手验证本讲的两条核心定量曲线（使用非均匀负载如素数检测或曼德博集合 <code>mandelbrot</code>）：</p>
+<ol>
+<li><strong>扫描集中式队列的 U 型耗时曲线</strong>：保持 $N = 10^6$ 与核数 $P$ 不变，用 <code>schedule(dynamic, B)</code> 依次扫描 $B \in \{1, 2, 4, 8, 16, 64, 256, 1024, 4096, 16384\}$，记录总墙钟时间并对照 <code>perf stat -e cache-misses,cycles,instructions</code>。你将亲眼看到：
+<ul>
+<li>当 $B < B_{\text{sat}}$ 时，耗时急剧飙升且 IPC 暴跌（共享计数器进入吞吐饱和雪崩区）；</li>
+<li>在 $B \approx B^*$ 附近出现清晰谷底；</li>
+<li>当 $B \gg B^*$ 时，尾部负载不均重新抬头，耗时再次攀升。</li>
+</ul>
+</li>
+<li><strong>对比调度策略光谱</strong>：在相同负载下对比 <code>schedule(static)</code>、<code>schedule(dynamic, B*)</code>、<code>schedule(guided)</code> 与分治 <code>#pragma omp task</code>（OpenMP 工作窃取实现），验证静态分块在非均匀负载下的拖尾损失，以及分治任务树如何以极低同步次数同时赢得均衡与局部性。</li>
+</ol>
+<hr>
+<h3 id="深度自测思考题">深度自测思考题</h3>
+<details class="problem-details">
+<summary>思考题 1：集中式动态队列最优块大小 $B^*$ 与吞吐饱和临界点 $B_{\text{sat}}$ 的完整量化诊断</summary>
+<div class="details-body"><p><strong>题目背景</strong>：
+某并行程序需要对 $N = 10^6$ 个独立元素执行计算，运行在 $P = 32$ 核共享内存服务器上。实测单元素平均计算耗时 $t_w = 200\,\text{ns}$；采用单一共享原子计数器（<code>fetch_add(B)</code>）分发任务块时，由于 32 核高争用引发 MESI 缓存行跨核迁移，单次串行同步服务延迟 $t_s = 120\,\text{ns}$。</p>
+<p><strong>问题</strong>：</p>
+<ol>
+<li>取最坏尾部不均系数 $\alpha = 1$，求最小化 $T_{\text{imbalance}} + T_{\text{sync}}$ 的理论最优块大小 $B^*$，并计算此时的最小额外开销占理想并行时间 $T_{\text{ideal}}$ 的百分比。</li>
+<li>计算该共享原子计数器发生<strong>吞吐饱和崩溃</strong>的临界块大小 $B_{\text{sat}}$。若程序员沿用 Slide 12 的 <code>GRANULARITY = 10</code>，系统处于什么状态？加速比天花板会被锁死在多少？</li>
+<li>若改为分布式工作窃取（配合二分分治派生，叶粒度 $G = 64$），从同步次数复杂度角度解释瓶颈如何被彻底消除。</li>
+</ol>
+<p><strong>参考解答与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>最优块大小 $B^*$ 与相对开销占比</strong>：
+代入解析解 $B^* = \sqrt{\frac{N t_s}{\alpha t_w}}$（$N = 10^6, t_s = 120\,\text{ns}, t_w = 200\,\text{ns}, \alpha = 1$）：
+\[B^* = \sqrt{\frac{10^6 \times 120}{1 \times 200}} = \sqrt{6 \times 10^5} \approx 774.6 \approx 775\text{ 个元素}\]
+此时最小总额外开销为：
+\[T_{\text{overhead}}(B^*) = 2\sqrt{\alpha N t_w t_s} = 2\sqrt{10^6 \times 200 \times 120}\,\text{ns} \approx 309{,}839\,\text{ns} \approx 0.31\,\text{ms}\]
+（可交叉验算：同步开销 $\frac{10^6}{775} \times 120\,\text{ns} \approx 0.155\,\text{ms}$，尾部最坏不均开销 $775 \times 200\,\text{ns} = 0.155\,\text{ms}$，两项在极值点严格相等！）
+理想 32 核并行时间为：
+\[T_{\text{ideal}} = \frac{N t_w}{P} = \frac{10^6 \times 200\,\text{ns}}{32} = 6.25\,\text{ms}\]
+故最优相对开销比为：
+\[\rho^* = \frac{0.31\,\text{ms}}{6.25\,\text{ms}} \approx 4.96\%\]</p>
+</li>
+<li>
+<p><strong>吞吐饱和临界点与 <code>GRANULARITY = 10</code> 诊断</strong>：
+由排队饱和判据 $P \cdot t_s > B \cdot t_w$，得临界块大小：
+\[B_{\text{sat}} = \frac{P \cdot t_s}{t_w} = \frac{32 \times 120}{200} = 19.2\]
+当取 <code>GRANULARITY = 10</code>（$< 19.2$）时，共享原子计数器<strong>彻底陷入吞吐饱和雪崩</strong>：</p>
 <ul>
 <li>总块数 $M = 10^6 / 10 = 10^5$；</li>
-<li>仅仅让 $10^5$ 次 <code>fetch_add</code> 串行通过该缓存行就需要 $T_{\text{sync}} = 10^5 \times 120\,\text{ns} = 12\,\text{ms}$；</li>
-<li>此时单核串行总时间 $T_1 = 200\,\text{ms}$，而 32 核时间下界已被锁死在 $12\,\text{ms}$，<strong>最大可能加速比不超过 $200 / 12 \approx 16.7\times$</strong>（不到 32 核理论值的一半），其余超过 15 个核心全程浪费在缓存行争用与自旋停顿中！</li>
+<li>仅让 $10^5$ 次 <code>fetch_add</code> 串行通过该单一缓存行就至少耗时 $T_{\text{sync}} = 10^5 \times 120\,\text{ns} = 12\,\text{ms}$；</li>
+<li>单核串行总时间 $T_1 = 200\,\text{ms}$，而 32 核墙钟时间下界已被同步瓶颈硬锁死在 $12\,\text{ms}$，<strong>最大可能加速比不超过 $200 / 12 \approx 16.7\times$</strong>（不到 32 核理论值的一半），超过 15 颗物理核全程空转在缓存行争抢上。</li>
 </ul>
-<p><strong>3. 改用分布式 Work-Stealing 的收益</strong></p>
-<p>改用二分分治的 Work-Stealing（如 <code>recursive_for</code> 设定叶节点粒度 $G = 64$）：</p>
-<ul>
-<li>仅需约 $O(P \log(N/G))$ 次窃取即可在初始几微秒内将大区间分配给 32 个核心；</li>
-<li>绝大多数时间每个核心都在本地处理连续子区间，完全不触碰任何全局共享变量，跨核同步开销从 $\Theta(N/B)$ 降至 $O(P \log N)$，彻底消除随 $N$ 线性增长的全局瓶颈。</li>
-</ul>
-</div></details>
-<details class="problem-details"><summary>自测题 2：线性 <code>for</code> 派生 vs 分治 <code>recursive_for</code> 的 DAG 关键路径剖析与 Slide 46 Bug 修复</summary><div class="details-body"><p><strong>题目</strong>：考察 Slide 46 给出的两段 Cilk Plus 代码（设 $N = 2^{20}$，单次 <code>foo(i)</code> 耗时 $1\,\mu\text{s}$，单次 <code>cilk_spawn</code> 局部开销 $50\,\text{ns}$，<code>GRANULARITY = 64</code>）：</p>
-<ol>
-<li>指出 Slide 46 右侧 <code>recursive_for</code> 代码中隐藏的一个严重逻辑 Bug，并给出修复后的正确代码。</li>
-<li>分别计算左侧线性循环与修复后的右侧分治版本在 Cilk 延续窃取调度器下的总工作量 $T_1$、关键路径长度 $T_\infty$ 以及平均并行度 $T_1 / T_\infty$。</li>
-<li>在一台 64 核服务器上，为什么左侧线性版本在延续窃取下极难跑满 64 核？</li>
+</li>
+<li>
+<p><strong>分布式工作窃取的降维打击</strong>：
+改用二分分治的工作窃取后，任务树高度仅 $\log_2(10^6 / 64) \approx 14$ 层，全过程跨核同步（窃取）次数从集中式队列随问题规模线性膨胀的 $\Theta(N / B)$ 骤降至 $O(P \log(N/G))$（仅数百次级别）。绝大多数执行时间里 32 核各自独立扫描本地连续子区间，完全不触碰全局共享缓存行。</p>
+</li>
 </ol>
-<hr>
-<p><strong>完整解答</strong>：</p>
-<p><strong>1. Slide 46 代码 Bug 诊断与修复</strong></p>
-<p>原幻灯片代码第 3 行写为：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> mid = (end - start) / <span class="hljs-number">2</span>; <span class="hljs-comment">// BUG! 当 start &gt; 0 时，mid 可能小于或等于 start！</span>
-</code></pre>
-<p>例如初始调用 <code>recursive_for(0, 1024)</code>：第一轮 <code>mid = 512</code>，派生 <code>(0, 512)</code> 后更新 <code>start = 512</code>；进入第二轮循环 <code>start = 512, end = 1024</code>，计算 <code>mid = (1024 - 512) / 2 = 256</code>！随后派生 <code>(512, 256)</code> 并将 <code>start</code> 回退为 <code>256</code>，导致<strong>死循环与重复计算</strong>！</p>
-<p>正确写法必须加上左端点偏移 <code>start</code>（同时避免 <code>(start + end) / 2</code> 的整型溢出）：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>思考题 2：线性 `for` 派生 vs. 二分分治 `recursive_for` 的 DAG 关键路径剖析与 Slide 46 Bug 修复</summary>
+<div class="details-body"><p><strong>题目背景</strong>：
+考察 Slide 46 给出的两段 Cilk Plus 等价循环并行化代码，设 $N = 2^{20}$，单次 <code>foo(i)</code> 耗时 $1\,\mu\text{s}$，单次本地 <code>cilk_spawn</code> 开销 $50\,\text{ns}$，分治截断阈值 <code>GRANULARITY = 64</code>。</p>
+<p><strong>问题</strong>：</p>
+<ol>
+<li>指出 Slide 46 右侧 <code>recursive_for</code> 原始代码中的严重逻辑 Bug，并写出修复后的正确代码。</li>
+<li>在 Cilk 延续窃取调度器下，分别计算左侧线性循环与修复后右侧分治版本的总工作量 $T_1$、关键路径长度 $T_\infty$ 以及平均并行度 $T_1 / T_\infty$。</li>
+<li>在一台 64 核服务器上，为什么左侧线性版本几乎不可能跑满 64 核？</li>
+</ol>
+<p><strong>参考解答与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>Slide 46 代码 Bug 诊断与修复</strong>：
+原幻灯片代码写作 <code>int mid = (end - start) / 2;</code>。当第一次迭代把 <code>start</code> 推进至 <code>512</code>（区间 <code>[512, 1024)</code>）时，第二轮算出的 <code>mid = (1024 - 512) / 2 = 256 &lt; start</code>，随后的 <code>cilk_spawn recursive_for(512, 256)</code> 逻辑错乱且 <code>start = 256</code> 令区间倒退，直接造成<strong>死循环与重复执行</strong>。正确实现必须加上基址 <code>start</code>（同时避免 <code>(start + end) / 2</code> 溢出）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">recursive_for</span><span class="hljs-params">(<span class="hljs-type">int</span> start, <span class="hljs-type">int</span> end)</span> </span>{
     <span class="hljs-keyword">while</span> (end - start &gt; GRANULARITY) {
         <span class="hljs-type">int</span> mid = start + (end - start) / <span class="hljs-number">2</span>;
@@ -516,45 +662,56 @@ Thread 0 立即执行 foo(0)，仅向队列压入 1 个“剩余循环延续”�
     }
 }
 </code></pre>
-<p><strong>2. $T_1$、$T_\infty$ 与平均并行度定量对比</strong></p>
-<ul>
-<li>
-<p><strong>总工作量 $T_1$</strong>：</p>
-<ul>
-<li>两者执行 <code>foo(i)</code> 的总时间均为 $2^{20} \times 1\,\mu\text{s} \approx 1.049\,\text{s}$。</li>
-<li>左侧线性版本执行 $2^{20}$ 次 <code>cilk_spawn</code>，额外开销 $2^{20} \times 50\,\text{ns} \approx 52.4\,\text{ms}$（约 $5\%$）；</li>
-<li>右侧分治版本仅在叶节点规模为 $64$ 以上的内部节点执行 <code>cilk_spawn</code>，总派生次数仅为 $2^{20}/64 - 1 = 16{,}383$ 次，总派生开销仅 $0.82\,\text{ms}$（$< 0.08\%$）。</li>
-</ul>
 </li>
 <li>
-<p><strong>关键路径长度 $T_\infty$</strong>：</p>
+<p><strong>$T_1$、$T_\infty$ 与平均并行度定量对照</strong>：</p>
 <ul>
-<li><strong>左侧线性版本</strong>：每个迭代 $i$ 的派生都严格依赖迭代 $i-1$ 推进循环变量，因此单条依赖链串行经过全部 $N$ 次 spawn 和最后 1 次 <code>foo</code>：
+<li><strong>总工作量 $T_1$</strong>：
+<ul>
+<li>两版本执行 <code>foo(i)</code> 的纯计算总耗时均为 $2^{20} \times 1\,\mu\text{s} \approx 1.049\,\text{s}$。</li>
+<li>左侧线性版执行 $2^{20}$ 次 <code>cilk_spawn</code>，引入额外派生开销 $2^{20} \times 50\,\text{ns} \approx 52.4\,\text{ms}$（占总计算约 $5\%$），总 $T_1^{\text{linear}} \approx 1.101\,\text{s}$。</li>
+<li>右侧分治版仅在叶节点以上内部节点派生，总派生次数仅 $2^{20}/64 - 1 = 16{,}383$ 次，总派生开销仅 $0.82\,\text{ms}$（$< 0.08\%$），总 $T_1^{\text{div}} \approx 1.050\,\text{s}$。</li>
+</ul>
+</li>
+<li><strong>关键路径长度 $T_\infty$</strong>：
+<ul>
+<li><strong>左侧线性版</strong>：每次循环迭代 $i$ 的派生都严格依赖迭代 $i - 1$ 推进循环变量并释放新延续，形成长度 $N$ 的串行派生链：
 \[T_\infty^{\text{linear}} \approx N \cdot t_{\text{spawn}} + t_{\text{foo}} = 2^{20} \times 50\,\text{ns} + 1\,\mu\text{s} \approx 52.4\,\text{ms}\]
-平均并行度上限被硬生生压缩至：
-\[\frac{T_1}{T_\infty^{\text{linear}}} \approx \frac{1049\,\text{ms}}{52.4\,\text{ms}} \approx 20\]</li>
-<li><strong>右侧分治版本</strong>：递归树高度为 $\log_2(2^{20}/64) = 14$ 层，最底层串行执行 $64$ 次 <code>foo</code>：
+平均并行度上限被腰斩至：
+\[\frac{T_1^{\text{linear}}}{T_\infty^{\text{linear}}} \approx \frac{1101\,\text{ms}}{52.4\,\text{ms}} \approx 21\]</li>
+<li><strong>右侧分治版</strong>：递归二叉树深度仅为 $\log_2(2^{20}/64) = 14$ 层，叶节点串行执行 64 次 <code>foo</code>：
 \[T_\infty^{\text{div}} \approx 14 \cdot t_{\text{spawn}} + 64 \cdot t_{\text{foo}} = 0.7\,\mu\text{s} + 64\,\mu\text{s} = 64.7\,\mu\text{s}\]
 平均并行度高达：
-\[\frac{T_1}{T_\infty^{\text{div}}} \approx \frac{1.049\,\text{s}}{64.7\,\mu\text{s}} \approx 16{,}213\]</li>
+\[\frac{T_1^{\text{div}}}{T_\infty^{\text{div}}} \approx \frac{1.050\,\text{s}}{64.7\,\mu\text{s}} \approx 16{,}229\]</li>
 </ul>
 </li>
 </ul>
-<p><strong>3. 64 核扩展性结论</strong></p>
-<p>左侧线性版本的理论最大并行度只有 $20$，远小于机器核心数 $64$（且每次窃取还需要数百纳秒的跨核延迟，实际 $t_{\text{steal}}$ 会把有效并行度压到个位数！），因此 64 核中绝大多数将处于长期空转。而右侧分治版本的并行松弛度高达 $16{,}213 / 64 \approx 253 \gg 8$，能在几十微秒内瞬间填满全部 64 核并实现接近 $64\times$ 的线性加速比。</p>
-</div></details>
-<details class="problem-details"><summary>自测题 3：Chase-Lev 双端队列省略 StoreLoad 屏障导致的 x86 TSO 并发灾难</summary><div class="details-body"><p><strong>题目</strong>：在 Chase-Lev 无锁双端队列中，设初始状态队列中存有 2 个任务：<code>top = 5</code>，<code>bottom = 7</code>，<code>buffer[5] = Y</code>，<code>buffer[6] = X</code>。此时 Owner（Core 0）调用 <code>pop_bottom()</code> 弹出 <code>X</code>，而 Thief（Core 1）并发连续执行两次 <code>steal_top()</code>。
-假设程序员误以为“x86 TSO 强内存模型已足够安全”，删掉了 <code>pop_bottom()</code> 中 <code>bottom.store(b)</code> 与 <code>top.load()</code> 之间的 <code>std::atomic_thread_fence(std::memory_order_seq_cst)</code>（对应 x86 <code>MFENCE</code>）。请逐步追踪 Core 0 与 Core 1 的硬件 Store Buffer 行为，构造一个合法的 x86 TSO 执行交错，证明任务 <code>X</code> 会被<strong>同时执行两次</strong>，并说明 <code>MFENCE</code> 如何彻底阻断该竞态。</p>
-<hr>
-<p><strong>完整解答</strong>：</p>
-<p><strong>1. x86-64 TSO 的重排根源</strong></p>
-<p>x86-64 TSO（Total Store Order）允许同一物理核心上<strong>对不同地址的后续 Load 越过私有 Store Buffer 中尚未刷入 L1 缓存的 Store 提前执行（Store-Load Reordering）</strong>。删去 <code>pop_bottom()</code> 中的 <code>MFENCE</code> 后，Core 0 写入 <code>bottom = 6</code> 与读取 <code>top</code> 之间失去全局顺序约束。</p>
-<p><strong>2. 构造合法的 x86 TSO 双重执行时序</strong></p>
-<p>初始全局内存状态：<code>top = 5, bottom = 7, buffer[5] = Y, buffer[6] = X</code>。</p>
+</li>
+<li>
+<p><strong>64 核扩展性诊断</strong>：
+左侧线性版的理论最大并行度仅约 21，远低于 64 核（且真实跨核窃取延迟 $t_{\text{steal}}$ 高达数百纳秒，还会把串行派生链的每一步继续拉长，使有效并行度跌至个位数），大量核心全程处于饥饿空转。相反，右侧分治版的并行松弛度高达 $16{,}229 / 64 \approx 254 \gg 8$，仅需 $\log_2 64 = 6$ 轮窃取便在几十微秒内瞬间打满全部 64 核。</p>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>思考题 3：Chase-Lev 双端队列省略 StoreLoad 屏障导致的 x86-64 TSO 任务双重执行证明</summary>
+<div class="details-body"><p><strong>题目背景</strong>：
+在 Chase-Lev 无锁双端队列中，设初始状态队列含 2 个任务：<code>top = 5</code>，<code>bottom = 7</code>，<code>buffer[5] = Y</code>，<code>buffer[6] = X</code>。此时 Owner（Core 0）调用 <code>pop_bottom()</code> 弹出 <code>X</code>，而 Thief（Core 1）并发连续执行两次 <code>steal_top()</code>。假设程序员误以为「x86 TSO 内存模型足够强」，删掉了 <code>pop_bottom()</code> 中 <code>bottom.store(b)</code> 与 <code>top.load()</code> 之间的 <code>std::atomic_thread_fence(std::memory_order_seq_cst)</code>（对应 x86 <code>MFENCE</code>）。</p>
+<p><strong>问题</strong>：</p>
+<ol>
+<li>逐步追踪 Core 0 与 Core 1 的私有 Store Buffer 行为，构造一个合法的 x86-64 TSO 执行交错，证明任务 <code>X</code> 会被同时执行两次。</li>
+<li>严密说明插入 <code>MFENCE</code> 后如何通过全序关系彻底阻断这一竞态。</li>
+</ol>
+<p><strong>参考解答与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>合法的 x86-64 TSO 双重执行时序构造</strong>：
+x86-64 TSO 允许同一核心上<strong>后续对不同地址的 Load 越过本核私有 Store Buffer 中尚未刷入 L1 缓存的 Store 提前执行</strong>（Store-Load Reordering）。初始全局缓存一致状态：<code>top = 5, bottom = 7, buffer[5] = Y, buffer[6] = X</code>。</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">阶段</th>
+<th style="text-align:left">周期阶段</th>
 <th style="text-align:left">Core 0（Owner：<code>pop_bottom()</code>）</th>
 <th style="text-align:left">Core 1（Thief：连续两次 <code>steal_top()</code>）</th>
 <th style="text-align:left">全局可见内存与 Store Buffer 状态</th>
@@ -563,39 +720,80 @@ Thread 0 立即执行 foo(0)，仅向队列压入 1 个“剩余循环延续”�
 <tbody>
 <tr>
 <td style="text-align:left"><strong>T1</strong></td>
-<td style="text-align:left">计算 <code>b = 7 - 1 = 6</code>，执行 <code>bottom.store(6)</code></td>
-<td style="text-align:left">空闲准备窃取</td>
-<td style="text-align:left"><code>bottom = 6</code> <strong>滞留在 Core 0 私有 Store Buffer</strong>；全局缓存仍为 <code>bottom = 7, top = 5</code></td>
+<td style="text-align:left">计算 <code>b = 6</code>，执行 <code>bottom.store(6)</code></td>
+<td style="text-align:left">准备发起窃取</td>
+<td style="text-align:left"><code>bottom = 6</code> <strong>滞留在 Core 0 私有 Store Buffer</strong>；全局缓存仍可见 <code>bottom = 7, top = 5</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>T2</strong></td>
-<td style="text-align:left"><strong>Store-Load 重排</strong>：<code>top.load()</code> 越过 Store Buffer 直接读缓存，获得 <code>t = 5</code></td>
+<td style="text-align:left"><strong>Store-Load 重排</strong>：<code>top.load()</code> 越过 Store Buffer 直接读缓存得 <code>t = 5</code></td>
 <td style="text-align:left">—</td>
-<td style="text-align:left">Core 0 判定 <code>t &lt; b</code>（<code>5 &lt; 6</code>），<strong>跳过 CAS 走零开销快路径</strong>，读取并直接返回 <code>buffer[6] = X</code>！</td>
+<td style="text-align:left">Core 0 判定 <code>t &lt; b</code>（<code>5 &lt; 6</code>），<strong>跳过 CAS 走零开销快路径</strong>，直接取出 <code>buffer[6] = X</code>！</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>T3</strong></td>
-<td style="text-align:left">Core 0 已开始并发执行任务 <code>X</code>（Store Buffer 尚未刷出）</td>
-<td style="text-align:left"><strong>第 1 次 <code>steal_top()</code></strong>：读 <code>top = 5</code>、读 <code>bottom = 7</code>（因 Core 0 写操作未刷出）；<code>5 &lt; 7</code> 成立，执行 <code>CAS(top, 5 -&gt; 6)</code> 成功</td>
-<td style="text-align:left">全局变为 <code>top = 6, bottom = 7</code>；Core 1 合法取走 <code>Y</code></td>
+<td style="text-align:left">Core 0 已开始执行任务 <code>X</code>（Store Buffer 尚未刷出）</td>
+<td style="text-align:left"><strong>第 1 次 <code>steal_top()</code></strong>：读 <code>top = 5</code>、读 <code>bottom = 7</code>；<code>5 &lt; 7</code> 成立，<code>CAS(top, 5 -&gt; 6)</code> 成功</td>
+<td style="text-align:left">全局更新为 <code>top = 6, bottom = 7</code>；Core 1 合法偷走 <code>Y</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>T4</strong></td>
 <td style="text-align:left">Core 0 仍在执行任务 <code>X</code></td>
-<td style="text-align:left"><strong>第 2 次 <code>steal_top()</code></strong>：读 <code>top = 6</code>、读 <code>bottom = 7</code>（Core 0 Store Buffer 仍未刷出）；<code>6 &lt; 7</code> 成立，读取 <code>buffer[6] = X</code>，执行 <code>CAS(top, 6 -&gt; 7)</code> <strong>竟然成功</strong>！</td>
-<td style="text-align:left">全局变为 <code>top = 7, bottom = 7</code>；Core 1 也合法取走并开始执行任务 <code>X</code>！</td>
+<td style="text-align:left"><strong>第 2 次 <code>steal_top()</code></strong>：读 <code>top = 6</code>、读 <code>bottom = 7</code>（Core 0 写仍未刷出）；<code>6 &lt; 7</code> 成立，读 <code>buffer[6] = X</code> 且 <code>CAS(top, 6 -&gt; 7)</code> <strong>成功</strong>！</td>
+<td style="text-align:left">全局更新为 <code>top = 7, bottom = 7</code>；Core 1 同样合法领走并开始执行 <code>X</code>！</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>灾难结果</strong>：同一任务 <code>X</code> 被 Core 0（通过零 CAS 快路径）和 Core 1（通过 <code>CAS(top, 6 -&gt; 7)</code>）<strong>同时取出并执行两次</strong>，在 Cilk/TBB 运行时中将直接引发数据竞争、栈帧双重释放（Double-Free）或静默计算错误。</p>
-<p><strong>3. <code>MFENCE</code>（<code>seq_cst</code> 全屏障）的阻断证明</strong></p>
-<p>在 <code>pop_bottom()</code> 的 <code>bottom.store(6)</code> 与 <code>top.load()</code> 之间插入 <code>MFENCE</code> 后，Core 0 必须在读取 <code>top</code> 之前<strong>排空私有 Store Buffer</strong>，使 <code>bottom = 6</code> 成为全局一致状态。按全序发生关系分类讨论 Core 1 的第 2 次 <code>steal_top()</code> 与该 <code>MFENCE</code> 的相对次序：</p>
+<p><strong>后果</strong>：同一任务 <code>X</code> 被 Core 0（零 CAS 快路径）和 Core 1（<code>CAS(top, 6 -&gt; 7)</code>）同时执行两次，在 Cilk/TBB 中直接引发数据竞争、栈帧双重释放（Double-Free）或静默计算损坏。</p>
+</li>
+<li>
+<p><strong><code>MFENCE</code>（<code>seq_cst</code> 全屏障）的阻断证明</strong>：
+在 <code>bottom.store(6)</code> 与 <code>top.load()</code> 之间插入 <code>MFENCE</code> 后，Core 0 在执行 <code>top.load()</code> 前必须<strong>排空私有 Store Buffer</strong>，使 <code>bottom = 6</code> 全局可见。按全局顺序分类讨论 Core 1 第 2 次 <code>steal_top()</code> 的 <code>bottom.load()</code> 与该 <code>MFENCE</code> 的先后次序：</p>
 <ul>
-<li><strong>情况 A（Core 1 的 <code>bottom.load()</code> 发生在 <code>MFENCE</code> 之后）</strong>：Core 1 必然读到 <code>bottom &lt;= 6</code>，对于 <code>top = 6</code> 判断 <code>t &lt; b</code> 为假，立即返回空，绝不可能偷走 <code>buffer[6]</code>（<code>X</code>）。</li>
-<li><strong>情况 B（Core 1 的 <code>bottom.load()</code> 发生在 <code>MFENCE</code> 之前且成功 <code>CAS(top, 6 -&gt; 7)</code>）</strong>：由于 <code>steal_top()</code> 在读 <code>bottom</code> 前通过 <code>seq_cst</code> 屏障与原子 CAS 更新了 <code>top</code>，Core 0 在 <code>MFENCE</code> 之后执行的 <code>top.load()</code> 必然观察到 <code>top &gt;= 6</code>（即 <code>t == 6</code> 或 <code>t == 7</code>），因此 <strong>Core 0 绝对不会走 <code>t &lt; b</code> 的零 CAS 快路径</strong>——若见 <code>t == 6</code> 则与 Core 1 竞争 <code>CAS(top, 6 -&gt; 7)</code> 仅一人胜出；若见 <code>t == 7</code>（<code>t &gt; b</code>）则立即识别出队列已空，恢复 <code>bottom</code> 并安全返回 <code>nullptr</code>。</li>
+<li><strong>情况 A（Core 1 的 <code>bottom.load()</code> 晚于 <code>MFENCE</code>）</strong>：Core 1 必然读到 <code>bottom &lt;= 6</code>，面对 <code>top = 6</code> 判定 <code>t &lt; b</code> 为假，立即返回空，绝不触碰 <code>buffer[6]</code>。</li>
+<li><strong>情况 B（Core 1 的 <code>bottom.load()</code> 早于 <code>MFENCE</code> 且成功 <code>CAS(top, 6 -&gt; 7)</code>）</strong>：由于 <code>steal_top()</code> 先通过 <code>seq_cst</code> 与原子 CAS 推进 <code>top</code>，Core 0 在 <code>MFENCE</code> 之后的 <code>top.load()</code> 必然观察到 <code>top &gt;= 6</code>（<code>t == 6</code> 或 <code>t == 7</code>），<strong>绝对不会误入 <code>t &lt; b</code> 的零 CAS 快路径</strong>——若见 <code>t == 6</code>，两核通过 <code>CAS(top, 6 -&gt; 7)</code> 互斥决胜仅一人胜出；若见 <code>t == 7</code>（<code>t &gt; b</code>），Core 0 识别队列已空，回滚 <code>bottom</code> 并安全返回 <code>nullptr</code>。</li>
 </ul>
-<p>这正是 Chase-Lev 无锁双端队列基于 <strong>Dekker 互斥对称性</strong>（Owner 写 <code>bottom</code> → <code>MFENCE</code> → 读 <code>top</code>；Thief 读/CAS <code>top</code> → <code>MFENCE</code> → 读 <code>bottom</code>）确保线性一致性（Linearizability）的微架构本质。</p>
-</div></details>
+<p>这正是 Chase-Lev 队列借助 <strong>Dekker 对称互斥</strong>（Owner 写 <code>bottom</code> $\to$ <code>MFENCE</code> $\to$ 读 <code>top</code>；Thief 读/CAS <code>top</code> $\to$ <code>MFENCE</code> $\to$ 读 <code>bottom</code>）保证线性一致性的底层本质。</p>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>思考题 4：反向破坏性推演——若把 Thief 改为「队尾 LIFO 窃取」或「随机下标窃取」，系统为何瞬间崩溃？</summary>
+<div class="details-body"><p><strong>题目背景</strong>：
+某工程师在实现自定义工作窃取调度器时，觉得「既然双端队列维护头尾两个指针还要防伪共享太麻烦」，干脆把每核队列简化成普通单端栈（Owner 和 Thief 都在栈顶 <code>bottom</code> 做 LIFO 操作），或者允许 Thief 直接在队列 <code>[top, bottom)</code> 中随机挑一个下标窃取。</p>
+<p><strong>问题</strong>：
+结合本讲的 Chase-Lev 硬件机制、L1/L2 缓存局部性以及 Blumofe-Leiserson 势能证明，从以下三个维度严格剖析这种「简化」为何会彻底摧毁系统性能：</p>
+<ol>
+<li><strong>同步争用与硬件一致性维度</strong>；</li>
+<li><strong>任务粒度摊销与缓存局部性维度</strong>；</li>
+<li><strong>随机工作窃取期望时间界 $\mathbb{E}[T_P] = T_1/P + O(T_\infty)$ 的数学证明维度</strong>。</li>
+</ol>
+<p><strong>参考解答与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>同步争用维度（丧失零 CAS 快路径与缓存行隔离）</strong>：</p>
+<ul>
+<li>改为单端栈后，Owner 的每一次 <code>push</code>/<code>pop</code> 都必须与并发 Thief 争抢同一个指针 <code>bottom</code>，本地路径被迫退化为每次操作都执行昂贵的 <code>LOCK CMPXCHG</code>（甚至全局自旋锁），且 <code>bottom</code> 所在缓存行在核心间持续乒乓失效，分布式队列退化为「分片锁竞争」。</li>
+</ul>
+</li>
+<li>
+<p><strong>粒度摊销与缓存局部性维度（偷小留大 + 撕碎热缓存）</strong>：</p>
+<ul>
+<li>在分治递归树中，靠近栈底（Bottom）的任务是<strong>最深、最小</strong>的子问题（如快排中的 <code>26-50</code>），且其所在内存区域刚刚被 Owner 的 <code>partition</code> 写热，正驻留在 Owner 的 L1D 缓存中。</li>
+<li>若 Thief 从队尾偷走最小子任务：一方面，刚偷完几微秒就执行结束，立刻再次发起跨核窃取，窃取频率暴增几个数量级，跨核通信开销无法摊销；另一方面，Thief 强行把 Owner 正在热用的缓存行拽到自己核心，引发剧烈的跨核缓存失效与伪共享。</li>
+</ul>
+</li>
+<li>
+<p><strong>势能证明维度（$O(T_\infty)$ 理论保证彻底瓦解）</strong>：</p>
+<ul>
+<li>回顾势能分析第四步的核心不等式：由于深度严格单调 $d(v_1) < d(v_2) < \dots < d(v_k)$，权重 $w(u) = 3^{2(T_\infty - d(u))}$ 呈公比 $\le 1/9$ 的指数衰减，<strong>队列全部势能的至少 $\frac{8}{9}$ 高度浓缩在最顶端的唯一元素 $v_1$ 上</strong>。</li>
+<li>一旦改为从队尾（最深节点 $v_k$）或随机位置窃取：在深度为 $k$ 的栈中，最浅的关键路径节点 $v_1$ 被深埋在栈底无人触及（或被选中的概率从 $1$ 暴跌至 $1/k$），每轮 $P$ 次窃取只能切掉权重微乎其微的叶节点碎片，常数因子衰减引理 $\mathbb{E}[\Phi_{k+1} \mid \Phi_k] \le (1-\beta)\Phi_k$ 彻底失效，系统甚至可能在长达 $\Theta(T_1)$ 级别的窃取风暴中都无法释放关键路径上的顶层大子树。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -603,7 +801,7 @@ Thread 0 立即执行 foo(0)，仅向队列压入 1 个“剩余循环延续”�
         <a class="pager-card next" href="../08_progperf2/"><span class="pager-dir">下一节 (Lec 08) →</span><span class="pager-title">L08 性能优化 II：局部性</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#系统栈定位与调度策略全景谱系">系统栈定位与调度策略全景谱系</a></li><li class="toc-h2"><a href="#负载不均量化与最优任务粒度chunk-size数学推导">负载不均量化与最优任务粒度（Chunk Size）数学推导</a></li><li class="toc-h3"><a href="#负载不均的-amdahl-放大效应">负载不均的 Amdahl 放大效应</a></li><li class="toc-h3"><a href="#最优任务块大小-b-推导最小化-ttextimbalance-ttextsync">最优任务块大小 $B^*$ 推导：最小化 $T_{\text{imbalance}} + T_{\text{sync}}$</a></li><li class="toc-h3"><a href="#长任务优先lpt与-graham-列表调度界">长任务优先（LPT）与 Graham 列表调度界</a></li><li class="toc-h2"><a href="#fork-join-dag-模型与延续窃取的内存界">Fork-Join DAG 模型与延续窃取的内存界</a></li><li class="toc-h3"><a href="#work-t1span-tinfty-与并行松弛度">Work ($T_1$)、Span ($T_\infty$) 与并行松弛度</a></li><li class="toc-h3"><a href="#延续窃取continuation-stealingvs-子任务窃取child-stealing">延续窃取（Continuation Stealing）vs 子任务窃取（Child Stealing）</a></li><li class="toc-h3"><a href="#为何线性-for-循环在延续窃取下会严重拖垮并行度">为何线性 for 循环在延续窃取下会严重拖垮并行度？</a></li><li class="toc-h2"><a href="#work-stealing-双端队列机制与-chase-lev-无锁实现">Work-Stealing 双端队列机制与 Chase-Lev 无锁实现</a></li><li class="toc-h3"><a href="#chase-lev-无锁双端队列lock-free-work-stealing-deque架构图解">Chase-Lev 无锁双端队列（Lock-Free Work-Stealing Deque）架构图解</a></li><li class="toc-h3"><a href="#核心无锁操作伪代码c11-内存序标注">核心无锁操作伪代码（C++11 内存序标注）</a></li><li class="toc-h2"><a href="#随机工作窃取期望时间界证明tp-t1-p-otinfty">随机工作窃取期望时间界证明：$T_P = T_1 / P + O(T_\infty)$</a></li><li class="toc-h3"><a href="#第一步将全局处理器周期分解为工作步与窃取步">第一步：将全局处理器周期分解为“工作步”与“窃取步”</a></li><li class="toc-h3"><a href="#第二步结构不变量双端队列顶部的关键路径单调性">第二步：结构不变量——双端队列顶部的关键路径单调性</a></li><li class="toc-h3"><a href="#第三步构造指数势能函数-phi-与轮次衰减引理">第三步：构造指数势能函数 $\Phi$ 与轮次衰减引理</a></li><li class="toc-h3"><a href="#第四步证明每经过-p-次窃取尝试全局势能期望按常数因子衰减">第四步：证明每经过 $P$ 次窃取尝试，全局势能期望按常数因子衰减</a></li><li class="toc-h3"><a href="#第五步汇总轮数得出最终定理">第五步：汇总轮数，得出最终定理</a></li><li class="toc-h2"><a href="#深度推导与实战自测">深度推导与实战自测</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#核心脉络与直觉建立">核心脉络与直觉建立</a></li><li class="toc-h3"><a href="#1-并行性能优化的不可能三角与工程第一铁律">1. 并行性能优化的「不可能三角」与工程第一铁律</a></li><li class="toc-h3"><a href="#2-负载不均的-amdahl-放大效应">2. 负载不均的 Amdahl 放大效应</a></li><li class="toc-h3"><a href="#3-核心直觉静态与动态不是二选一而是先验知识的连续光谱">3. 核心直觉：静态与动态不是二选一，而是「先验知识」的连续光谱</a></li><li class="toc-h3"><a href="#4-全讲系统栈知识图谱">4. 全讲系统栈知识图谱</a></li><li class="toc-h2"><a href="#关键机制数学推导与代码剖析">关键机制、数学推导与代码剖析</a></li><li class="toc-h3"><a href="#1-负载不均量化最优任务粒度推导与吞吐饱和临界点">1. 负载不均量化、最优任务粒度推导与吞吐饱和临界点</a></li><li class="toc-h3"><a href="#2-从集中式队列到分布式任务图与工作窃取">2. 从集中式队列到分布式任务图与工作窃取</a></li><li class="toc-h3"><a href="#3-fork-join-并行抽象线程池与延续窃取的空间上界">3. Fork-Join 并行抽象、线程池与延续窃取的空间上界</a></li><li class="toc-h3"><a href="#4-双端队列不对称架构与-chase-lev-无锁并发剖析">4. 双端队列不对称架构与 Chase-Lev 无锁并发剖析</a></li><li class="toc-h3"><a href="#5-随机工作窃取期望时间界严格证明mathbbetp-t1-p-otinfty">5. 随机工作窃取期望时间界严格证明：$\mathbb{E}[T_P] = T_1 / P + O(T_\infty)$</a></li><li class="toc-h3"><a href="#6-边界条件与典型工程误区pitfalls">6. 边界条件与典型工程误区（Pitfalls）</a></li><li class="toc-h2"><a href="#互动实验与自测思考题">互动实验与自测思考题</a></li><li class="toc-h3"><a href="#动手微基准实验实测粒度拐点-b-与分治加速比">动手微基准实验：实测粒度拐点 $B^*$ 与分治加速比</a></li><li class="toc-h3"><a href="#深度自测思考题">深度自测思考题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

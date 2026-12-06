@@ -75,291 +75,497 @@
           <a href="../guide/10_cachecoherence/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲对应 CMU 15-418 / 15-618（Fall 2026）<code>10_cachecoherence.pdf</code>（共 62 页幻灯片），系统阐述共享内存多处理器中的<strong>基于监听的缓存一致性（Snooping-Based Cache Coherence）</strong>机制。内容涵盖单核缓存策略回顾、多核私有缓存引发的一致性问题、缓存一致性的形式化定义与核心不变量（SWMR 与数据值不变量）、写直达失效协议、写回式 <strong>MSI / MESI / MESIF / MOESI</strong> 协议演进、多级缓存层次中的包含性（Inclusion）维护、面向程序员的<strong>伪共享（False Sharing）</strong>性能陷阱，以及进阶扩展中的写更新协议（Dragon）与 NVIDIA GPU 非一致 L1 缓存架构。</p>
+      <article class="prose"><p>本讲对应 CMU 15-418 / 15-618（Fall 2026）<code>10_cachecoherence.pdf</code>（课件编号 Lecture 12，共 62 页幻灯片），系统阐述共享内存多处理器中的<strong>基于监听的缓存一致性</strong>（Snooping-Based Cache Coherence）机制。内容依次涵盖单核缓存设计回顾、多核私有缓存与单核 DMA 引发的一致性问题、缓存一致性的形式化定义、写直达失效协议、写回式 <strong>MSI / MESI / MESIF / MOESI</strong> 协议演进、多级缓存层次中的包含性维护、面向程序员的<strong>伪共享</strong>性能分析，以及拓展专题中的 <strong>Dragon</strong> 写更新协议和 <strong>NVIDIA GPU</strong> 非一致 L1 缓存架构。</p>
 <hr>
-<h2 id="课程目标与单核缓存设计回顾">课程目标与单核缓存设计回顾</h2>
-<p>本讲围绕三个核心问题展开：</p>
-<ol>
-<li><strong>为什么缓存会使并行系统中的内存访问变得困难？</strong></li>
-<li><strong>硬件如何提供协调机制，以维护软件对共享内存行为的预期？</strong></li>
-<li><strong>硬件缓存抽象在哪些情况下会暴露给软件（并显著影响程序性能）？</strong></li>
-</ol>
-<h3 id="缓存策略回顾">缓存策略回顾</h3>
-<p>在进入多核一致性之前，先回顾单处理器缓存的两组基本设计策略：</p>
+<h2 id="一课程导言与单核缓存设计回顾slides-0105">一、课程导言与单核缓存设计回顾（Slides 01–05）</h2>
+<h3 id="slide-01-课程封面基于监听的缓存一致性">Slide 01 · 课程封面——基于监听的缓存一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-01.jpg" alt="Slide 01：课程封面——基于监听的缓存一致性" loading="lazy" /><figcaption>Slide 01：课程封面——基于监听的缓存一致性</figcaption></figure>
 <ul>
-<li><strong>写回（Write-Back）与写直达（Write-Through）</strong>：
-<ul>
-<li>写直达缓存每次写操作都会同步将新值写入下级存储（主存），保持主存始终最新，但产生极高访存带宽开销；</li>
-<li>写回缓存仅修改本地缓存行并置位脏位（Dirty bit），直到该缓存行被替换（Eviction）或被一致性协议要求刷出（Flush）时才写回主存，可大幅吸收重复写流量。</li>
+<li><strong>课程名称</strong>：Parallel Computer Architecture and Programming（并行计算机体系结构与编程）</li>
+<li><strong>课程编号与学期</strong>：CMU 15-418 / 15-618，Fall 2026</li>
+<li><strong>本讲主题</strong>：Lecture 12：基于监听的缓存一致性（Snooping-Based Cache Coherence）</li>
 </ul>
-</li>
-<li><strong>写分配（Write-Allocate）与写不分配（Write-No-Allocate）</strong>：
+<hr>
+<h3 id="slide-02-课程日程提醒">Slide 02 · 课程日程提醒</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-02.jpg" alt="Slide 02：课程日程提醒" loading="lazy" /><figcaption>Slide 02：课程日程提醒</figcaption></figure>
+<p><strong>课程提醒（Reminders）</strong>：</p>
 <ul>
-<li>写分配缓存在发生写缺失（Write Miss）时，先将对应缓存行从主存加载到本地缓存中，再在缓存行内完成写入；</li>
-<li>写不分配缓存在发生写缺失时直接将数据写入下级存储，不在本地缓存中分配该行。</li>
+<li><strong>WA 1</strong>（书面作业 1）：周二（Tuesday）截止。</li>
+<li><strong>CUDA Asst 2</strong>（CUDA 编程作业 2）：周三（Wednesday）截止。</li>
+<li><strong>Exam 1</strong>（第一次考试）：下周，9 月 25 日（9/25）。
+<ul>
+<li>考试范围：截至考前讲授的全部内容（Everything up to exam）。</li>
 </ul>
 </li>
 </ul>
-<p>现代 Intel 处理器中，单个缓存行（Cache Line）通常包含 <strong>64 字节数据（Byte 0 至 Byte 63）</strong>，并附带 <strong>标签（Tag）</strong>、<strong>行状态位（Line state）</strong> 以及 <strong>脏位（Dirty bit）</strong>。例如，若程序执行 <code>int x = 1;</code>（假设变量 <code>x</code> 位于内存地址 <code>0x12345604</code> 而未驻留在寄存器中），在小端序下该 32 位整数在缓存行对应偏移处写入的 4 个字节为 <code>1, 0, 0, 0</code>。</p>
-<h3 id="单核写分配写回缓存的写缺失流程">单核写分配写回缓存的写缺失流程</h3>
-<p>当单处理器执行 <code>int x = 1;</code> 且目标地址不在缓存中时，写分配、写回缓存按以下 5 步处理：</p>
-<ol>
-<li>处理器向当前未驻留在缓存中的地址发起写操作；</li>
-<li>缓存选择一个替换槽位以放置新行；若该槽位当前存放着一个脏行（Dirty line），则先将该脏行写回主存；</li>
-<li>缓存从主存加载目标地址所在的完整缓存行（即“在缓存中分配该行”）；</li>
-<li>更新该缓存行内对应的 32 位数据；</li>
-<li>将该缓存行标记为脏（Dirty）。</li>
-</ol>
 <hr>
-<h2 id="共享内存多处理器与缓存一致性问题">共享内存多处理器与缓存一致性问题</h2>
-<p>在共享内存多处理器（Shared Memory Multiprocessor）中，多个处理器通过互连网络（Interconnect）共享同一主存与 I/O 地址空间，各处理器通过发射 <code>load</code> 和 <code>store</code> 指令读写共享变量。程序员对共享内存最直观、合理的预期是：<strong>读取地址 $X$ 处的值，应当返回任意处理器最后一次写入地址 $X$ 的值</strong>。</p>
-<p>然而，现代多处理器为了隐藏访存延迟、提升带宽，会在每个处理器核本地缓存中复制主存数据。<strong>缓存一致性问题（Cache Coherence Problem）</strong>由此产生：不同处理器可能对同一个内存地址观察到完全不同的值。</p>
-<h3 id="写回缓存导致不一致的典型追踪">写回缓存导致不一致的典型追踪</h3>
-<p>假设整型变量 <code>foo</code> 存储在地址 <code>X</code>，主存初始值 <code>mem[X] = 0</code>，处理器 <code>P1</code>、<code>P2</code>、<code>P3</code>、<code>P4</code> 均配备本地写回缓存且未启用一致性协议。下表展示了随着访存序列推进，各私有缓存与主存中 <code>X</code> 的数值演化：</p>
+<h3 id="slide-03-学习目标">Slide 03 · 学习目标</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-03.jpg" alt="Slide 03：学习目标" loading="lazy" /><figcaption>Slide 03：学习目标</figcaption></figure>
+<p><strong>本讲学习目标（Learning Objectives）</strong>：</p>
+<ul>
+<li><strong>为什么缓存会使并行系统中的内存访问变得困难？</strong>（Why do caches make memory accesses in a parallel system difficult?）</li>
+<li><strong>硬件如何提供协调机制，以维护软件对内存行为的预期？</strong>（How does hardware provide coordination to preserve software expectations of memory?）</li>
+<li><strong>硬件抽象会在何时暴露给软件？</strong>（When are the hardware abstractions exposed to software?）</li>
+</ul>
+<hr>
+<h3 id="slide-04-缓存设计回顾">Slide 04 · 缓存设计回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-04.jpg" alt="Slide 04：缓存设计回顾" loading="lazy" /><figcaption>Slide 04：缓存设计回顾</figcaption></figure>
+<p><strong>示例情境</strong>：假设你的代码执行语句 <code>int x = 1;</code>（为简化起见，假设变量 <code>x</code> 对应主存地址 <code>0x12345604</code>，并未存放在寄存器中）。</p>
+<p><strong>图示解析——单个缓存行（One cache line）结构</strong>：</p>
+<ul>
+<li>缓存行自左向右依次由三部分组成：
+<ol>
+<li><strong>行状态位（Line state）</strong>：最左侧单独标出的一位为<strong>脏位（Dirty bit）</strong>（图中以红色箭头标注）。</li>
+<li><strong>标签（Tag）</strong>：用于标识该缓存行对应主存地址的高位部分。</li>
+<li><strong>数据区（Data）</strong>：在现代 Intel 处理器上为 <strong>64 字节</strong>，从 <strong>行内第 0 字节（Byte 0 of line）</strong> 延伸至 <strong>行内第 63 字节（Byte 63 of line）</strong>。</li>
+</ol>
+</li>
+<li>由于 <code>x</code> 位于地址 <code>0x12345604</code>（偏移量为 4 字节）且采用小端序存储 32 位整数 <code>1</code>，图中偏移 4 至 7 的 4 个字节被高亮为橙色，其字节内容依次为 <code>1</code>、<code>0</code>、<code>0</code>、<code>0</code>。</li>
+</ul>
+<p><strong>基础概念回顾（Review）</strong>：</p>
+<ul>
+<li><strong>写回（write back）缓存与写直达（write-through）缓存的区别是什么？</strong>
+<ul>
+<li>写回缓存仅更新本地缓存行并置脏位，直到替换或被要求刷出时才写回主存；写直达缓存每次写操作都会同步将修改写入下级存储（主存）。</li>
+</ul>
+</li>
+<li><strong>写分配（write-allocate，幻灯片原文简写为 allocate）与写不分配（write-no-allocate）缓存又有什么区别？</strong>
+<ul>
+<li>写分配缓存在发生写缺失时先将目标缓存行从主存调入本地缓存再执行修改；写不分配缓存在写缺失时直接写入下级存储而不在本地缓存分配行。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-05-单核写分配写回缓存的写缺失行为回顾">Slide 05 · 单核写分配、写回缓存的写缺失行为回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-05.jpg" alt="Slide 05：单核写分配、写回缓存的写缺失行为回顾" loading="lazy" /><figcaption>Slide 05：单核写分配、写回缓存的写缺失行为回顾</figcaption></figure>
+<p><strong>回顾：写分配、写回缓存在写缺失时的行为（单处理器情形）</strong></p>
+<p><strong>示例</strong>：处理器执行 <code>int x = 1;</code></p>
+<ol>
+<li>处理器向一个当前<strong>未驻留在缓存中</strong>的地址发起写操作。</li>
+<li>缓存在缓存阵列中选择一个位置用于安放该缓存行；如果该位置当前存放着一个<strong>脏行（dirty line）</strong>，则先将该脏行写回主存。</li>
+<li>缓存从主存中加载目标地址所在的完整缓存行（即“在缓存中分配该行”，allocates line in cache）。</li>
+<li>更新该缓存行内对应的 <strong>32 位（32 bits）</strong> 数据。</li>
+<li>将该缓存行标记为<strong>脏（dirty）</strong>。</li>
+</ol>
+<p><strong>底部图示</strong>：展示与上页一致的缓存行结构——左侧为包含<strong>脏位</strong>（Dirty bit）的<strong>行状态</strong>（Line state），中间为<strong>标签</strong>（Tag），右侧为 <strong>64 字节数据区</strong>（Data，现代 Intel 处理器标准）。</p>
+<hr>
+<h2 id="二共享内存多处理器与缓存一致性问题slides-0612">二、共享内存多处理器与缓存一致性问题（Slides 06–12）</h2>
+<h3 id="slide-06-共享内存多处理器模型">Slide 06 · 共享内存多处理器模型</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-06.jpg" alt="Slide 06：共享内存多处理器模型" loading="lazy" /><figcaption>Slide 06：共享内存多处理器模型</figcaption></figure>
+<ul>
+<li><strong>处理器对共享变量进行读写</strong>：
+<ul>
+<li>更准确地说，各处理器向内存系统发射 <code>load</code>（加载）和 <code>store</code>（存储）指令。</li>
+</ul>
+</li>
+<li><strong>对内存系统的合理预期（A reasonable expectation of memory）</strong>：
+<ul>
+<li>读取地址 <code>X</code> 处的值，应当返回<strong>任意处理器</strong>最后一次写入地址 <code>X</code> 的<strong>最新值</strong>（the last value written to address X <em>by any processor</em>）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>架构图示</strong>：四个处理器（Processor）通过一条共享互连（Interconnect）连接到统一的主存（Memory）与输入输出子系统（I/O），构成“四个处理器及其共享地址空间的简化视图”（A simple view of four processors and their shared address space）。</p>
+<hr>
+<h3 id="slide-07-缓存一致性问题与不一致追踪示例">Slide 07 · 缓存一致性问题与不一致追踪示例</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-07.jpg" alt="Slide 07：缓存一致性问题与不一致追踪示例" loading="lazy" /><figcaption>Slide 07：缓存一致性问题与不一致追踪示例</figcaption></figure>
+<ul>
+<li><strong>现实背景</strong>：现代处理器会将主存中的内容复制到各自的本地缓存中。</li>
+<li><strong>核心问题</strong>：不同处理器可能会对<strong>同一个内存地址</strong>观察到<strong>不同的值</strong>。</li>
+</ul>
+<p><strong>架构图与前置假设</strong>：</p>
+<ul>
+<li>四个处理器（P1–P4）各自内置一个私有缓存（Cache），通过互连（Interconnect）访问共享主存（Memory），主存中存放变量 <code>int foo;</code>（存储于地址 <code>X</code>）。</li>
+<li>右侧表格展示变量 <code>foo</code>（地址 <code>X</code>）在主存及各处理器私有缓存中的数值变化。</li>
+<li>假设地址 <code>X</code> 的初始值为 <code>0</code>。</li>
+<li>假设各处理器缓存采用<strong>写回</strong>（write-back）策略（且未启用一致性协议）。</li>
+</ul>
+<p><strong>访存轨迹追踪表</strong>：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">步骤</th>
-<th style="text-align:left">处理器动作</th>
-<th style="text-align:left">命中/缺失</th>
+<th style="text-align:left">动作（Action）</th>
 <th style="text-align:center"><code>P1 $</code></th>
 <th style="text-align:center"><code>P2 $</code></th>
 <th style="text-align:center"><code>P3 $</code></th>
 <th style="text-align:center"><code>P4 $</code></th>
 <th style="text-align:center"><code>mem[X]</code></th>
-<th style="text-align:left">状态说明</th>
+<th style="text-align:left">图示标注与说明</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">0</td>
 <td style="text-align:left">初始状态</td>
-<td style="text-align:left">—</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">仅主存存有初始值 0</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">仅主存保存初始值 <code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left">1</td>
 <td style="text-align:left"><code>P1 load X</code></td>
-<td style="text-align:left">miss</td>
-<td style="text-align:center">0</td>
+<td style="text-align:center"><strong><code>0</code></strong>（红框 <code>miss</code>）</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">P1 从主存加载 X</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">P1 缺失，从主存读入 <code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left">2</td>
 <td style="text-align:left"><code>P2 load X</code></td>
-<td style="text-align:left">miss</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center">0</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><strong><code>0</code></strong>（红框 <code>miss</code>）</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">P2 从主存加载 X</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">P2 缺失，从主存读入 <code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left">3</td>
-<td style="text-align:left"><code>P1 store X</code>（写入 1）</td>
-<td style="text-align:left">hit</td>
-<td style="text-align:center"><strong>1</strong></td>
-<td style="text-align:center">0</td>
+<td style="text-align:left"><code>P1 store X</code></td>
+<td style="text-align:center"><strong><code>1</code></strong>（红字）</td>
+<td style="text-align:center"><code>0</code></td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">写回策略：仅 P1 缓存更新为 1（脏），主存仍为 0</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">P1 写入 <code>1</code>；写回缓存不更新主存</td>
 </tr>
 <tr>
-<td style="text-align:left">4</td>
 <td style="text-align:left"><code>P3 load X</code></td>
-<td style="text-align:left">miss</td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center"><strong>0</strong></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><strong><code>0</code></strong>（红框 <code>miss</code>）</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">P3 从主存读到过期值 0</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">P3 缺失，从主存读到过期值 <code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left">5</td>
-<td style="text-align:left"><code>P3 store X</code>（写入 2）</td>
-<td style="text-align:left">hit</td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center"><strong>2</strong></td>
+<td style="text-align:left"><code>P3 store X</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><strong><code>2</code></strong>（红字）</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">P3 本地更新为 2（脏）；此时系统内并存 0/1/2</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">P3 写入 <code>2</code>；系统同时存在 <code>0</code>、<code>1</code>、<code>2</code></td>
 </tr>
 <tr>
-<td style="text-align:left">6</td>
 <td style="text-align:left"><code>P2 load X</code></td>
-<td style="text-align:left"><strong>hit</strong></td>
-<td style="text-align:center">1</td>
-<td style="text-align:center"><strong>0</strong></td>
-<td style="text-align:center">2</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><strong><code>0</code></strong>（红框 <code>hit</code>）</td>
+<td style="text-align:center"><code>2</code></td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:left">P2 本地命中，读到过期旧值 0</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left">P2 本地命中，读出陈旧值 <code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left">7</td>
-<td style="text-align:left"><code>P1 load Y</code>（导致 X 被替换）</td>
-<td style="text-align:left">eviction</td>
+<td style="text-align:left"><code>P1 load Y</code>（假设该加载导致 <code>X</code> 被替换出缓存）</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center"><strong>2</strong></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>2</code></td>
 <td style="text-align:center">—</td>
-<td style="text-align:center"><strong>1</strong></td>
-<td style="text-align:left">P1 将脏行写回主存，使 <code>mem[X]=1</code>，但 P2=0、P3=2</td>
+<td style="text-align:center"><strong><code>1</code></strong>（红字）</td>
+<td style="text-align:left">P1 替换脏行并写回主存，<code>mem[X]</code> 变为 <code>1</code>，而 P2 仍为 <code>0</code>、P3 仍为 <code>2</code></td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>关键辨析：这是互斥（Mutual Exclusion）问题吗？在程序中加锁能解决吗？</strong></p>
-<p><strong>不能！</strong> 即使程序使用互斥锁将上述所有读写操作严格串行化，依然无法消除该问题。根本原因在于：数据被复制到了各个处理器的私有缓存中，这是<strong>硬件实现单一共享地址空间抽象时的底层存储副本问题</strong>，单靠软件加锁并不能让硬件自动刷新或失效其他核本地缓存中的陈旧副本。</p>
-<p>内存一致性问题的本质在于：软件面对的是单一共享地址空间的逻辑抽象，而底层硬件却同时由<strong>全局主存</strong>与<strong>每核本地缓存</strong>共同构成。</p>
-<h3 id="现实多核-cpu-缓存层次示例intel-cpu">现实多核 CPU 缓存层次示例（Intel CPU）</h3>
-<p>以 2024 年之前的经典四核 Intel Core 架构为例，四个核各自拥有私有的 L1 数据缓存与 L2 缓存，并通过环形片上互连（Ring Interconnect）共享分体式（每核一个 Bank）L3 缓存，所有层级的缓存行大小均为 <strong>64 字节</strong>：</p>
+<hr>
+<h3 id="slide-08-缓存一致性并非互斥问题">Slide 08 · 缓存一致性并非互斥问题</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-08.jpg" alt="Slide 08：缓存一致性并非互斥问题" loading="lazy" /><figcaption>Slide 08：缓存一致性并非互斥问题</figcaption></figure>
+<p>承接 Slide 07 的相同架构图与访存追踪表，页面右上角提出两个直击本质的问题并给出明确回答：</p>
+<ul>
+<li><strong>这是一个互斥（mutual exclusion）问题吗？</strong></li>
+<li><strong>你能通过在程序中加锁（adding locks）来修复这个问题吗？</strong></li>
+<li><strong>答案：不能！（NO!）</strong>
+<ul>
+<li>这一问题的根源在于地址 <code>X</code> 的数据被<strong>复制到了各个本地缓存中</strong>——这是底层<strong>硬件实现细节</strong>（a hardware implementation detail）所引发的副本不一致，单靠软件互斥锁将访存操作串行化，并不能消除各处理器本地缓存中已存在的过期副本。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-09-内存一致性问题的本质">Slide 09 · 内存一致性问题的本质</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-09.jpg" alt="Slide 09：内存一致性问题的本质" loading="lazy" /><figcaption>Slide 09：内存一致性问题的本质</figcaption></figure>
+<ul>
+<li><strong>内存系统的直觉行为</strong>：读取地址 <code>X</code> 处的值，应当返回<strong>任意处理器</strong>最后一次写入地址 <code>X</code> 的值。</li>
+<li><strong>内存一致性问题之所以存在</strong>，是因为系统中同时存在<strong>全局存储</strong>（主存，main memory）与<strong>每处理器本地存储</strong>（处理器缓存，processor caches），二者共同承载着单一共享地址空间的<strong>抽象</strong>（abstraction）。</li>
+</ul>
+<hr>
+<h3 id="slide-10-intel-cpu2024-年前的缓存层次结构">Slide 10 · Intel CPU（2024 年前）的缓存层次结构</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-10.jpg" alt="Slide 10：Intel CPU（2024 年前）的缓存层次结构" loading="lazy" /><figcaption>Slide 10：Intel CPU（2024 年前）的缓存层次结构</figcaption></figure>
+<p><strong>架构总览</strong>：以 2024 年之前的经典四核 Intel CPU 为例，全层级<strong>缓存行大小均为 64 字节</strong>（64 byte cache line size）。四个处理器核心（Core）自下而上依次连接各自的私有 L1 数据缓存、私有 L2 缓存，再通过<strong>环形互连</strong>（Ring Interconnect）接入整颗芯片共享的、按每核一个存储体（One bank per core）划分的 <strong>共享 L3 缓存</strong>（Shared L3 Cache）。</p>
+<p><strong>各层级微架构参数汇总</strong>：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">缓存层级</th>
-<th style="text-align:left">归属范围</th>
+<th style="text-align:left">共享范围</th>
 <th style="text-align:left">容量</th>
-<th style="text-align:left">相联度与写策略</th>
-<th style="text-align:left">带宽</th>
+<th style="text-align:left">组相联度与写/包含策略</th>
+<th style="text-align:left">吞吐带宽</th>
 <th style="text-align:left">访问延迟</th>
-<th style="text-align:left">最大未完成缺失数（MSHR）</th>
+<th style="text-align:left">最大未完成缺失数</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>L1 Data Cache</strong></td>
-<td style="text-align:left">每核私有</td>
+<td style="text-align:left"><strong>L1</strong>（L1 Data Cache）</td>
+<td style="text-align:left">每核私有（private per core）</td>
 <td style="text-align:left">32 KB</td>
-<td style="text-align:left">8 路组相联，写回（Write-back）</td>
+<td style="text-align:left">8 路组相联，写回（write back）</td>
 <td style="text-align:left">每周期 $2 \times 16\text{B}$ 读 + $1 \times 16\text{B}$ 写</td>
 <td style="text-align:left">4–6 周期</td>
-<td style="text-align:left">最多 10 个</td>
+<td style="text-align:left">最多 10 个未完成缺失</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>L2 Cache</strong></td>
-<td style="text-align:left">每核私有</td>
+<td style="text-align:left"><strong>L2</strong>（L2 Cache）</td>
+<td style="text-align:left">每核私有（private per core）</td>
 <td style="text-align:left">256 KB</td>
-<td style="text-align:left">8 路组相联，写回（Write-back）</td>
-<td style="text-align:left">32 B/周期</td>
+<td style="text-align:left">8 路组相联，写回（write back）</td>
+<td style="text-align:left">32 B / 周期</td>
 <td style="text-align:left">12 周期</td>
-<td style="text-align:left">最多 16 个</td>
+<td style="text-align:left">最多 16 个未完成缺失</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Shared L3 Cache</strong></td>
-<td style="text-align:left">芯片共享（每核 1 Bank）</td>
+<td style="text-align:left"><strong>L3</strong>（Shared L3 Cache）</td>
+<td style="text-align:left">每芯片共享（per chip，每核 1 bank）</td>
 <td style="text-align:left">8 MB</td>
-<td style="text-align:left">16 路组相联，包含式（Inclusive）</td>
-<td style="text-align:left">32 B/周期/Bank</td>
+<td style="text-align:left">16 路组相联，包含式（inclusive）</td>
+<td style="text-align:left">每 bank 32 B / 周期</td>
 <td style="text-align:left">26–31 周期</td>
 <td style="text-align:left">—</td>
 </tr>
 </tbody>
 </table></div>
-<blockquote>
-<p>注：在 2024 年新一代微架构中，Intel 引入了 48 KB 的 L0 数据缓存，并将原 L1 容量扩大至 192 KB。</p>
-</blockquote>
-<h3 id="单-cpu-系统中的一致性问题io-与-dma">单 CPU 系统中的一致性问题：I/O 与 DMA</h3>
-<p>即便在单处理器系统中，只要存在多个能直接访问主存的主体，一致性问题依然存在——最典型的例子是外设通过<strong>直接内存访问（DMA）</strong>读写主存中的消息缓冲区（Message Buffer）：</p>
-<ul>
-<li><strong>情形 1（CPU 发送数据至网卡）</strong>：处理器向主存缓冲区写入数据（修改滞留在 CPU 写回缓存中），随后通知网卡异步发送该缓冲区。如果 CPU 缓存中的脏数据未刷回主存，网卡通过 DMA 读出的将是陈旧数据。</li>
-<li><strong>情形 2（网卡接收数据至 CPU）</strong>：网卡接收网络报文，通过 DMA 将报文拷贝至主存缓冲区，并通知 CPU 数据就绪。如果该缓冲区地址恰好驻留在 CPU 本地缓存中，CPU 读取时会命中旧缓存行，读到过期数据。</li>
-</ul>
-<p><strong>单核 DMA 一致性的常见软件解法</strong>：</p>
-<ul>
-<li>驱动程序使用非缓存存储指令（Uncached Stores）写入共享缓冲区；</li>
-<li>操作系统支持：将包含共享缓冲区的虚拟内存页标记为不可缓存（Non-Cacheable），或在 I/O 完成时显式刷出/失效对应页面的缓存行。</li>
-<li>实践中，DMA 传输频率远低于 CPU 的常规 <code>load</code>/<code>store</code> 指令，因此这类较重的软件干预手段在单核 I/O 场景下是可以接受的；但在多核高频共享内存读写中则必须依赖硬件一致性协议。</li>
-</ul>
+<p><strong>页面底部注释</strong>：在 2024 年，Intel 引入了容量为 48 KB 的 <strong>L0 数据缓存</strong>，并将原先的“旧 L1”容量扩大至 192 KB。</p>
 <hr>
-<h2 id="内存一致性的形式化定义与核心不变量">内存一致性的形式化定义与核心不变量</h2>
-<p>“读取地址 $X$ 返回任意处理器最后一次写入的值”这一直观描述在并行系统中存在根本歧义：<strong>“最后（last）”究竟意味着什么？</strong></p>
+<h3 id="slide-11-对共享内存行为的直觉预期">Slide 11 · 对共享内存行为的直觉预期</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-11.jpg" alt="Slide 11：对共享内存行为的直觉预期" loading="lazy" /><figcaption>Slide 11：对共享内存行为的直觉预期</figcaption></figure>
 <ul>
-<li>如果两个处理器在同一时刻写入地址 $X$，谁是“最后”？</li>
-<li>如果 <code>P1</code> 写入 $X$ 后，极短时间内 <code>P2</code> 读取 $X$，由于物理传播延迟，写事件根本来不及传到 <code>P2</code>，此时读到旧值是否合法？</li>
-</ul>
-<p>在串行程序中，“最后”由<strong>程序序（Program Order）</strong>决定而非物理墙钟时间；该规则在并行程序的单个线程内部仍然成立，但跨线程之间必须给出严格且可操作的全局顺序定义。</p>
-<h3 id="定义一按内存地址的假想串行序per-location-serial-order">定义一：按内存地址的假想串行序（Per-Location Serial Order）</h3>
-<p>一个内存系统是<strong>一致的（Coherent）</strong>，当且仅当并行程序的执行结果满足：<strong>对于每一个独立的内存地址</strong>，都存在一个包含所有处理器对该地址全部操作的假想全局串行顺序，它与实际执行结果相容，并且满足：</p>
-<ol>
-<li>任意单个处理器发出的内存操作，在该串行顺序中遵循其<strong>程序序</strong>；</li>
-<li>每次读操作返回的值，等于该串行顺序中位于其之前<strong>最近一次写操作</strong>对该地址写入的值。</li>
-</ol>
-<p>例如，对于地址 <code>X</code> 的操作时间线：
-\[\text{P0 write } 5 \;\rightarrow\; \text{P1 read }(5) \;\rightarrow\; \text{P2 read }(5) \;\rightarrow\; \text{P0 read }(5) \;\rightarrow\; \text{P1 write } 25 \;\rightarrow\; \text{P0 read }(25)\]</p>
-<h3 id="定义二内存一致性的三条等价性质">定义二：内存一致性的三条等价性质</h3>
-<p>等价地，一个内存系统是<strong>一致的</strong>，当且仅当满足以下三个条件：</p>
-<ol>
-<li><strong>程序序（Program Order）</strong>：处理器 $P$ 对地址 $X$ 执行写操作之后，紧随其后对地址 $X$ 的读操作必须返回 $P$ 写入的值（假设期间没有其他处理器写入 $X$）。这与单处理器系统的预期一致。</li>
-<li><strong>写传播（Write Propagation）</strong>：处理器 $P_2$ 对地址 $X$ 执行写操作之后，如果处理器 $P_1$ 对地址 $X$ 的读操作与该写操作在时间上“充分分离”（且期间无其他对 $X$ 的写入），则 $P_1$ 必须读到 $P_2$ 写入的新值。注意：一致性定义只要求写通知最终会传播到其他处理器，并未限定传播完成的精确时间点。</li>
-<li><strong>写串行化（Write Serialization）</strong>：对<strong>同一内存地址</strong>的写操作必须是串行化的——任意两个处理器对地址 $X$ 的两次写入，必须以<strong>完全相同的顺序</strong>被系统中的所有处理器观察到。</li>
-</ol>
-<h4>写串行化违例反例</h4>
-<p>假设 <code>P1</code> 向地址 <code>X</code> 写入值 <code>a</code>，随后 <code>P2</code> 向地址 <code>X</code> 写入值 <code>b</code>。若 <code>P3</code> 与 <code>P4</code> 连续读取 <code>X</code> 观察到如下结果：</p>
+<li><strong>内存系统的直觉行为</strong>：读取地址 <code>X</code> 处的值，应当返回<strong>任意处理器</strong>最后一次写入地址 <code>X</code> 的值。</li>
+<li><strong>在单处理器（uniprocessor）上</strong>，提供这种行为相当简单，因为写操作通常只来自<strong>唯一一个客户端</strong>：处理器本身。
 <ul>
-<li><strong>P3 观察到的顺序</strong>：<code>ld X</code> 返回 <code>&quot;a&quot;</code> $\rightarrow$ <code>ld X</code> 返回 <code>&quot;b&quot;</code>；</li>
-<li><strong>P4 观察到的顺序</strong>：<code>ld X</code> 返回 <code>&quot;b&quot;</code> $\rightarrow$ <code>ld X</code> 返回 <code>&quot;a&quot;</code>。</li>
-</ul>
-<p>依据定义一，我们无法将这两次写操作及对应读操作放置到关于地址 <code>X</code> 的同一条全局时间线上使其同时与 <code>P3</code> 和 <code>P4</code> 的观察相容，因此该系统<strong>违反了缓存一致性</strong>。</p>
-<h3 id="硬件实现一致性的两大核心不变量swmr-与-data-value-invariant">硬件实现一致性的两大核心不变量（SWMR 与 Data-Value Invariant）</h3>
-<p>在体系结构形式化建模中，上述三条性质通常通过维护两条硬件不变量来直接保证：</p>
-<ul>
-<li><strong>单写多读不变量（SWMR, Single-Writer Multiple-Reader Invariant）</strong>：对于任意内存地址 $X$，在任意逻辑时间纪元（Epoch）内，系统要么只存在<strong>唯一一个</strong>拥有读写权限的写者缓存（且其他缓存均无有效副本），要么存在<strong>零个或多个</strong>仅拥有只读权限的读者缓存（且无写者）。</li>
-<li><strong>数据值不变量（Data-Value Invariant）</strong>：在任意时间纪元开始时，地址 $X$ 的数据值必须等于上一个写者纪元结束时写入的最终值。</li>
-</ul>
-<h3 id="实现一致性的技术路线">实现一致性的技术路线</h3>
-<ul>
-<li><strong>基于软件的方案</strong>：操作系统借助缺页异常（Page-Fault）机制追踪页面读写并传播更新，可用于工作站集群上的分布式共享内存（本讲不展开）。</li>
-<li><strong>基于硬件的方案</strong>：
-<ul>
-<li><strong>基于监听（Snooping-Based）的一致性协议</strong>（本讲重点）；</li>
-<li><strong>基于目录（Directory-Based）的一致性协议</strong>（下一讲重点）。</li>
+<li><strong>例外情况</strong>：通过<strong>直接内存访问</strong>（DMA，Direct Memory Access）进行的设备 I/O。</li>
 </ul>
 </li>
 </ul>
-<blockquote>
-<p><strong>课堂检查点 1（Lecture Checkpoint 1）</strong></p>
-<ol>
-<li>为什么写回缓存会引发内存一致性问题？</li>
-<li>一致性内存系统的三条基本性质是什么？</li>
-</ol>
-</blockquote>
 <hr>
-<h2 id="共享缓存总线监听机制与写直达失效协议">共享缓存、总线监听机制与写直达失效协议</h2>
-<h3 id="共享缓存最简单的一致性方案及其局限">共享缓存：最简单的一致性方案及其局限</h3>
-<p>如果所有处理器只共享<strong>唯一一个公共缓存</strong>，则根本不存在数据在多份本地缓存中复制的问题，一致性天然得到满足。此外，共享缓存还具备促进细粒度数据共享（工作集重叠）以及一个核的访存顺带为另一核预取（Prefetch）缓存行的优点。</p>
-<p>但其可扩展性缺陷显而易见：缓存的核心价值在于<strong>靠近处理器且高速访问</strong>；过多处理器争抢单一共享缓存会造成严重的端口争用、互连延迟与容量干扰（Interference / Contention）。</p>
-<h3 id="监听式缓存一致性snooping核心思想">监听式缓存一致性（Snooping）核心思想</h3>
-<p>在配备私有缓存的多核系统中，监听协议的核心思想是：<strong>所有与一致性相关的活动都会广播到系统中的所有处理器（更准确地说，是广播到每个处理器的缓存控制器）</strong>。各缓存控制器持续监视（即“监听 / Snoop”）互连总线上的访存事务，并据此更新自身缓存行状态以维持一致性。</p>
-<p>因此，每个缓存控制器必须同时响应来自<strong>两端</strong>的事件：</p>
+<h3 id="slide-12-单-cpu-系统中的一致性问题io-与-dma">Slide 12 · 单 CPU 系统中的一致性问题（I/O 与 DMA）</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-12.jpg" alt="Slide 12：单 CPU 系统中的一致性问题（I/O 与 DMA）" loading="lazy" /><figcaption>Slide 12：单 CPU 系统中的一致性问题（I/O 与 DMA）</figcaption></figure>
+<p><strong>讨论场景</strong>：考虑一个执行 DMA 数据传输的 I/O 设备（图示：带有本地 Cache 的单个 Processor、包含 Message Buffer 的 Memory，以及 Network Card 共同连接在 Interconnect 上）。</p>
+<p><strong>两种典型不一致情形</strong>：</p>
+<ul>
+<li><strong>情形 1（Case 1，发送方向）</strong>：
+<ul>
+<li>处理器向主存中的缓冲区（buffer）写入数据；</li>
+<li>处理器通知网卡（network card）异步发送该缓冲区；</li>
+<li><strong>问题</strong>：如果处理器的写操作仍滞留在本地缓存副本中而尚未刷回主存，网卡可能会发送出<strong>陈旧数据（stale data）</strong>。（注：原图英文拼写笔误 <code>many</code> 实为 <code>may</code>。）</li>
+</ul>
+</li>
+<li><strong>情形 2（Case 2，接收方向）</strong>：
+<ul>
+<li>网卡收到网络消息；</li>
+<li>网卡通过 DMA 传输将消息拷贝至主存中的缓冲区；</li>
+<li>网卡通知 CPU 消息已收到、缓冲区就绪可读；</li>
+<li><strong>问题</strong>：如果网卡更新的这些主存地址恰好驻留在 CPU 缓存中，CPU 读取时会命中旧缓存行，从而读到<strong>陈旧数据</strong>。</li>
+</ul>
+</li>
+</ul>
+<p><strong>常见软件解决方案（Common solutions）</strong>：</p>
+<ul>
+<li>CPU 使用<strong>非缓存存储</strong>（uncached stores）向共享缓冲区写入（例如在设备驱动程序代码中）。</li>
+<li><strong>操作系统支持（OS support）</strong>：
+<ul>
+<li>将包含共享缓冲区的虚拟内存页标记为<strong>不可缓存（not-cachable）</strong>；</li>
+<li>在 I/O 操作完成时，显式将相关页面从缓存中<strong>刷出/清空（explicitly flush）</strong>。</li>
+</ul>
+</li>
+<li><strong>工程权衡</strong>：在实践中，与频繁执行的 CPU <code>load</code>/<code>store</code> 指令相比，DMA 传输发生频率很低，因此采用上述较重量级的软件解决方案是可以接受的。</li>
+</ul>
+<hr>
+<h2 id="三缓存一致性的形式化定义与实现路径slides-1318">三、缓存一致性的形式化定义与实现路径（Slides 13–18）</h2>
+<h3 id="slide-13-直觉预期面临的歧义问题">Slide 13 · 直觉预期面临的歧义问题</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-13.jpg" alt="Slide 13：直觉预期面临的歧义问题" loading="lazy" /><figcaption>Slide 13：直觉预期面临的歧义问题</figcaption></figure>
+<ul>
+<li><strong>直觉行为</strong>：读取地址 <code>X</code> 处的值，应当返回<strong>任意处理器</strong>最后一次写入地址 <code>X</code> 的值。</li>
+<li><strong>核心追问：“最后（last）”究竟指什么？</strong>
+<ul>
+<li>如果两个处理器在<strong>同一时刻</strong>写入地址 <code>X</code>，怎么办？</li>
+<li>如果处理器 <code>P1</code> 的一次写操作与处理器 <code>P2</code> 的一次读操作在时间上相隔<strong>极近</strong>，物理上根本来不及把写事件的发生通知到 <code>P2</code>，怎么办？</li>
+</ul>
+</li>
+<li><strong>在串行程序中，“最后”由程序序（program order）而非物理时间决定</strong>：
+<ul>
+<li>这一原则在并行程序的<strong>单个线程内部</strong>依然成立；</li>
+<li>但我们必须提出一种有意义的方式，来刻画并行程序中<strong>跨线程</strong>（across threads）的操作顺序。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-14-定义一按内存地址的假想串行序">Slide 14 · 定义一——按内存地址的假想串行序</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-14.jpg" alt="Slide 14：定义一——按内存地址的假想串行序" loading="lazy" /><figcaption>Slide 14：定义一——按内存地址的假想串行序</figcaption></figure>
+<p><strong>定义：一致性（Coherence）</strong></p>
+<p>一个内存系统是<strong>一致的（coherent）</strong>，当且仅当：</p>
+<p>并行程序的执行结果满足——对于<strong>每一个内存地址（each memory location）</strong>，都存在一个关于所有处理器对该地址执行的全部程序操作的<strong>假想串行顺序（hypothetical serial order）</strong>，它与实际执行结果相一致，并且满足：</p>
 <ol>
-<li>来自<strong>本地处理器</strong>的 <code>load</code> / <code>store</code> 请求；</li>
-<li>来自<strong>片上互连网络广播</strong>的远端一致性事务。</li>
+<li>任意单个处理器发出的内存操作，在该顺序中按照<strong>该处理器发出它们的顺序</strong>（程序序）出现；</li>
+<li>每次读操作返回的值，等于该串行顺序中位于其之前<strong>最近一次写操作</strong>写入该地址的值。</li>
 </ol>
-<p>只要所有缓存控制器各自独立地、严格按照同一套协议状态机运行，彼此协同即可在全局范围内维持内存一致性。</p>
-<h3 id="最简实现写直达失效协议write-through-invalidation">最简实现：写直达失效协议（Write-Through Invalidation）</h3>
-<p>先做两个简化假设：（1）所有私有缓存均为<strong>写直达（Write-Through）</strong>缓存；（2）一致性的维护粒度为<strong>缓存行（Cache Line）</strong>。</p>
-<p>当某个处理器写入缓存行时，其缓存控制器同步写穿主存并向互连总线广播一条<strong>失效消息（Invalidation）</strong>。其他持有该缓存行副本的处理器监听到该消息后立即将本地副本置为无效；后续当它们再次读取该地址时便会触发缓存缺失，从而从主存拉取到最新写入的值。</p>
+<p><strong>右侧时间线图示——地址 <code>X</code> 上的操作时序（Chronology of operations on address X）</strong>：</p>
+<p>自上而下沿时间轴依次排列：</p>
+<ol>
+<li><code>P0 write: 5</code></li>
+<li><code>P1 read (5)</code></li>
+<li><code>P2 read (5)</code></li>
+<li><code>P0 read (5)</code></li>
+<li><code>P1 write: 25</code></li>
+<li><code>P0 read (25)</code></li>
+</ol>
+<hr>
+<h3 id="slide-15-定义二一致性的三条等价条件">Slide 15 · 定义二——一致性的三条等价条件</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-15.jpg" alt="Slide 15：定义二——一致性的三条等价条件" loading="lazy" /><figcaption>Slide 15：定义二——一致性的三条等价条件</figcaption></figure>
+<p><strong>定义：一致性（换一种表述，said differently）</strong></p>
+<p>一个内存系统是<strong>一致的（coherent）</strong>，当且仅当满足以下三条性质：</p>
+<ol>
+<li><strong>单处理器程序序</strong>：处理器 <code>P</code> 对地址 <code>X</code> 执行一次写操作之后，紧随其后由 <code>P</code> 发起的对地址 <code>X</code> 的读操作，应当返回 <code>P</code> 写入的值（假设期间没有其他处理器写入 <code>X</code>）。</li>
+<li><strong>跨处理器写可见性</strong>：处理器 <code>P2</code> 对地址 <code>X</code> 执行一次写操作之后，处理器 <code>P1</code> 对地址 <code>X</code> 的读操作应当返回该写入的值……前提是该读操作与写操作在时间上“<strong>充分分离</strong>（sufficiently separated）”（且假设期间没有其他对 <code>X</code> 的写操作发生）。</li>
+<li><strong>写串行化</strong>：对同一地址的写操作是串行化的——任意两个处理器对地址 <code>X</code> 发起的两次写操作，必须以<strong>相同的顺序</strong>被系统中的所有处理器观察到。
+<ul>
+<li><em>示例</em>：如果值 <code>1</code> 随后值 <code>2</code> 被写入地址 <code>X</code>，那么没有任何处理器可以先观察到 <code>X</code> 的值为 <code>2</code> 再观察到值为 <code>1</code>。</li>
+</ul>
+</li>
+</ol>
+<p><strong>底部红字归类注解</strong>：</p>
+<ul>
+<li><strong>条件 1</strong>：遵循<strong>程序序（program order）</strong>（与单处理器系统的预期一致）。</li>
+<li><strong>条件 2</strong>：“<strong>写传播</strong>”（write propagation）——写操作的通知最终必须传播到其他处理器。需注意：一致性的定义并<strong>没有</strong>规定写操作的信息精确在<strong>何时</strong>（when）传播到位。</li>
+<li><strong>条件 3</strong>：“<strong>写串行化（write serialization）</strong>”。</li>
+</ul>
+<hr>
+<h3 id="slide-16-写串行化与违例反例">Slide 16 · 写串行化与违例反例</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-16.jpg" alt="Slide 16：写串行化与违例反例" loading="lazy" /><figcaption>Slide 16：写串行化与违例反例</figcaption></figure>
+<p><strong>核心规则</strong>：对<strong>同一内存地址</strong>（same location）的写操作是串行化的——任意两个处理器对地址 <code>X</code> 的两次写操作，必须以相同的顺序被所有处理器观察到。</p>
+<ul>
+<li><em>示例</em>：如果某个处理器观察到 <code>X</code> 先取值 <code>1</code> 后取值 <code>2</code>，那么任何处理器都不能在观察到 <code>X</code> 为 <code>1</code> 之前先观察到 <code>2</code>。</li>
+</ul>
+<p><strong>违例反例</strong>：假设 <code>P1</code> 向 <code>X</code> 写入值 <code>a</code>，随后 <code>P2</code> 向 <code>X</code> 写入值 <code>b</code>。考虑处理器 <code>P3</code> 与 <code>P4</code> 观察到不同写顺序的情形：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">操作</th>
-<th style="text-align:left">互连网络活动</th>
+<th style="text-align:left"><code>P3</code> 观察到的顺序（Order observed by P3）</th>
+<th style="text-align:left"><code>P4</code> 观察到的顺序（Order observed by P4）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>ld X</code> $\rightarrow$ 返回 <code>&quot;a&quot;</code></td>
+<td style="text-align:left"><code>ld X</code> $\rightarrow$ 返回 <code>&quot;b&quot;</code></td>
+</tr>
+<tr>
+<td style="text-align:left">$\vdots$</td>
+<td style="text-align:left">$\vdots$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>ld X</code> $\rightarrow$ 返回 <code>&quot;b&quot;</code></td>
+<td style="text-align:left"><code>ld X</code> $\rightarrow$ 返回 <code>&quot;a&quot;</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>与第一条一致性定义的对应关系</strong>：不存在任何关于地址 <code>X</code> 上加载与存储操作的<strong>全局顺序</strong>能够与该并行程序的执行结果相容（你无法将涉及 <code>X</code> 的这些内存操作排布到<strong>同一条时间线</strong>上，使两个处理器的观测结果同时与该时间线吻合）。</p>
+<hr>
+<h3 id="slide-17-一致性的实现方案概览">Slide 17 · 一致性的实现方案概览</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-17.jpg" alt="Slide 17：一致性的实现方案概览" loading="lazy" /><figcaption>Slide 17：一致性的实现方案概览</figcaption></figure>
+<p><strong>实现缓存一致性的两类路径（Implementing coherence）</strong>：</p>
+<ul>
+<li><strong>基于软件的方案（Software-based solutions）</strong>：
+<ul>
+<li>操作系统利用<strong>缺页异常机制</strong>（page-fault mechanism）来传播写操作；</li>
+<li>可用于在工作站集群（clusters of workstations）上实现分布式共享内存一致性；</li>
+<li>本课程不深入讨论此类软件方案。</li>
+</ul>
+</li>
+<li><strong>基于硬件的方案（Hardware-based solutions）</strong>：
+<ul>
+<li><strong>基于“监听”的一致性实现</strong>（“Snooping”-based coherence implementations，<strong>本讲主题</strong>）；</li>
+<li><strong>基于目录的一致性实现</strong>（Directory-based coherence implementations，<strong>下一讲主题</strong>）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-18-课堂检查点-1">Slide 18 · 课堂检查点 1</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-18.jpg" alt="Slide 18：课堂检查点 1" loading="lazy" /><figcaption>Slide 18：课堂检查点 1</figcaption></figure>
+<p><strong>课堂检查点 1（Lecture Checkpoint 1）</strong>：</p>
+<ul>
+<li><strong>为什么写回缓存（write-back caches）会引发内存一致性问题？</strong>
+<ul>
+<li><em>要点回顾</em>：多核将同一主存地址的数据复制到各自私有的写回缓存中；某核的修改仅写入本地缓存行而不立即同步到主存或其他核缓存，导致不同核在同一时刻对同一地址读出互不一致的数值。</li>
+</ul>
+</li>
+<li><strong>一个一致的内存系统必须满足哪三条性质？</strong>
+<ul>
+<li><em>要点回顾</em>：（1）单核内的<strong>程序序</strong>；（2）跨核的<strong>写传播</strong>；（3）针对同一地址的<strong>写串行化</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="四监听式缓存一致性与写直达失效协议slides-1925">四、监听式缓存一致性与写直达失效协议（Slides 19–25）</h2>
+<h3 id="slide-19-共享缓存天然实现一致性">Slide 19 · 共享缓存——天然实现一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-19.jpg" alt="Slide 19：共享缓存——天然实现一致性" loading="lazy" /><figcaption>Slide 19：共享缓存——天然实现一致性</figcaption></figure>
+<p><strong>共享缓存：让一致性变得轻而易举（Shared caches: coherence made easy）</strong></p>
+<ul>
+<li><strong>所有处理器共享唯一一个缓存</strong>：
+<ul>
+<li>直接消除了数据状态在多个私有缓存间复制的问题。</li>
+</ul>
+</li>
+<li><strong>显著的可扩展性瓶颈</strong>（毕竟缓存存在的意义就在于靠近处理器且高速访问）：
+<ul>
+<li>大量处理器客户端同时访问单一缓存，会造成严重的<strong>干扰与争用（interference / contention）</strong>。</li>
+</ul>
+</li>
+<li><strong>不过，共享缓存也具备独特优势</strong>：
+<ul>
+<li>有利于<strong>细粒度数据共享</strong>（工作集存在重叠，overlapping working sets）；</li>
+<li>一个处理器的 <code>load</code>/<code>store</code> 操作可能顺带为另一个处理器<strong>预取</strong>（pre-fetch）了所需缓存行。</li>
+</ul>
+</li>
+</ul>
+<p><strong>架构图示</strong>：四个处理器（Processor）直接连接至同一个共享缓存（Cache），再经由互连（Interconnect）访问主存（Memory）与 I/O。</p>
+<hr>
+<h3 id="slide-20-基于监听的缓存一致性机制">Slide 20 · 基于监听的缓存一致性机制</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-20.jpg" alt="Slide 20：基于监听的缓存一致性机制" loading="lazy" /><figcaption>Slide 20：基于监听的缓存一致性机制</figcaption></figure>
+<p><strong>监听式缓存一致性方案（Snooping cache-coherence schemes）</strong>：</p>
+<ul>
+<li><strong>核心思想</strong>：所有与一致性相关的活动都会被<strong>广播</strong>（broadcast）到系统中的所有处理器（更准确地说，是广播给各个处理器的<strong>缓存控制器</strong>）。</li>
+<li><strong>工作方式</strong>：各个缓存控制器持续监视（即“<strong>监听</strong>”，they snoop）互连上的内存操作，并据此做出相应反应以维护内存一致性。</li>
+</ul>
+<p><strong>架构图与双向响应标注（图中红字）</strong>：</p>
+<p>多个带有私有 Cache 的 Processor 通过共享 Interconnect 连接至 Memory。需特别注意：此时每个缓存控制器必须同时响应来自“<strong>两端</strong>（both ends）”的动作：</p>
+<ol>
+<li><strong>上端</strong>：来自本地处理器的 <code>LD</code>/<code>ST</code> 请求；</li>
+<li><strong>下端</strong>：通过芯片互连广播过来的一致性相关活动。</li>
+</ol>
+<hr>
+<h3 id="slide-21-极简写直达失效一致性实现">Slide 21 · 极简写直达失效一致性实现</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-21.jpg" alt="Slide 21：极简写直达失效一致性实现" loading="lazy" /><figcaption>Slide 21：极简写直达失效一致性实现</figcaption></figure>
+<p><strong>前置假设</strong>：</p>
+<ol>
+<li>采用<strong>写直达</strong>（Write-through）缓存；</li>
+<li>一致性的维护粒度为<strong>缓存行（cache line）</strong>。</li>
+</ol>
+<p><strong>协议工作机制</strong>：</p>
+<ul>
+<li>当发生写操作时，缓存控制器在互连上广播一条<strong>失效消息（invalidation message）</strong>；</li>
+<li>由此，其他处理器下一次读取该地址时会触发<strong>缓存缺失（cache miss）</strong>；</li>
+<li>由于采用写直达策略，最新值已经写入主存，缺失的处理器可直接从主存获取更新后的数据。</li>
+</ul>
+<p><strong>右侧架构图</strong>：展示 <code>Processor P0</code>、省略号 <code>...</code>、<code>Processor P1</code> 各自带有私有 <code>Cache</code>，通过 <code>Interconnect</code> 连接 <code>Memory</code>。</p>
+<p><strong>底部执行追踪表</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">动作（Action）</th>
+<th style="text-align:left">互连活动（Interconnect activity）</th>
 <th style="text-align:center"><code>P0 $</code></th>
 <th style="text-align:center"><code>P1 $</code></th>
-<th style="text-align:center"><code>mem[X]</code></th>
+<th style="text-align:center">主存地址 <code>X</code>（<code>mem location X</code>）</th>
 </tr>
 </thead>
 <tbody>
@@ -368,533 +574,1005 @@
 <td style="text-align:left">—</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>P1 load X</code></td>
-<td style="text-align:left"><code>X</code> 缓存缺失（<code>BusRd</code>）</td>
-<td style="text-align:center">—</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center">0</td>
+<td style="text-align:center"><code>0</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><code>P0 load X</code></td>
-<td style="text-align:left"><code>X</code> 缓存缺失（<code>BusRd</code>）</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center">0</td>
-<td style="text-align:center">0</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>P0 write 100 to X</code></td>
-<td style="text-align:left">写直达主存 + 广播 <code>X</code> 失效消息</td>
-<td style="text-align:center"><strong>100</strong></td>
-<td style="text-align:center"><em>(失效)</em></td>
-<td style="text-align:center"><strong>100</strong></td>
+<td style="text-align:left"><code>cache miss for X</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center"><code>0</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><code>P1 load X</code></td>
-<td style="text-align:left"><code>X</code> 缓存缺失（<code>BusRd</code>）</td>
-<td style="text-align:center">100</td>
-<td style="text-align:center"><strong>100</strong></td>
-<td style="text-align:center">100</td>
+<td style="text-align:left"><code>cache miss for X</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>0</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 write 100 to X</code></td>
+<td style="text-align:left"><strong><code>invalidation for X</code></strong>（红字标注）</td>
+<td style="text-align:center"><code>100</code></td>
+<td style="text-align:center"><em>（已失效清空）</em></td>
+<td style="text-align:center"><code>100</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 load X</code></td>
+<td style="text-align:left"><code>cache miss for X</code></td>
+<td style="text-align:center"><code>100</code></td>
+<td style="text-align:center"><code>100</code></td>
+<td style="text-align:center"><code>100</code></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="写直达失效协议的状态转换图">写直达失效协议的状态转换图</h3>
-<figure class="book-figure"><img src="../assets/images/10_cachecoherence_s23.png" alt="写直达失效协议状态转换图：展示无效态 I 与有效态 V 在本地处理器操作（PrRd/PrWr）和远端总线事务（BusRd/BusWr）下的状态转移" loading="lazy" /><figcaption>写直达失效协议状态转换图：展示无效态 I 与有效态 V 在本地处理器操作（PrRd/PrWr）和远端总线事务（BusRd/BusWr）下的状态转移</figcaption></figure>
-<p>如上图（Slide 23）所示，该协议采用 <code>A / B</code> 记法表示“当缓存控制器观察到事件 <code>A</code> 时，执行动作 <code>B</code>”（<code>--</code> 表示无总线动作），并假定采用<strong>写不分配（Write-No-Allocate）</strong>策略以简化状态机：</p>
+<hr>
+<h3 id="slide-22-澄清说明缓存控制器的协同逻辑">Slide 22 · 澄清说明——缓存控制器的协同逻辑</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-22.jpg" alt="Slide 22：澄清说明——缓存控制器的协同逻辑" loading="lazy" /><figcaption>Slide 22：澄清说明——缓存控制器的协同逻辑</figcaption></figure>
+<p><strong>澄清说明（A clarifying note）</strong>：</p>
 <ul>
-<li><strong>两种缓存行状态</strong>（含义与单核缓存相同）：
+<li>接下来要描述的状态机逻辑，是由<strong>每一个处理器的缓存控制器</strong>独立执行的，用于响应两类输入：
 <ul>
-<li><strong>无效态（Invalid, I）</strong>；</li>
-<li><strong>有效态（Valid, V）</strong>。</li>
+<li>本地处理器发起的 <code>load</code> 和 <code>store</code> 操作；</li>
+<li>从其他缓存接收到的总线/互连消息。</li>
 </ul>
 </li>
-<li><strong>两种本地处理器操作</strong>：
+<li>只要<strong>所有缓存控制器</strong>都严格按照所描述的协议运行，整个系统的一致性就能够得到保证：
 <ul>
-<li><code>PrRd</code>（本地读）；</li>
-<li><code>PrWr</code>（本地写）。</li>
-</ul>
-</li>
-<li><strong>两种远端总线事务</strong>：
-<ul>
-<li><code>BusRd</code>（其他处理器意图读取该缓存行）；</li>
-<li><code>BusWr</code>（其他处理器意图写入该缓存行，亦称 <code>BusRdX</code>）。</li>
+<li>各个缓存通过“<strong>协作</strong>（cooperate）”共同维系内存一致性。</li>
 </ul>
 </li>
 </ul>
-<p>具体转移关系为：</p>
+<hr>
+<h3 id="slide-23-写直达失效协议状态转换图">Slide 23 · 写直达失效协议状态转换图</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-23.jpg" alt="Slide 23：写直达失效协议状态转换图" loading="lazy" /><figcaption>Slide 23：写直达失效协议状态转换图</figcaption></figure>
+<p><strong>协议要素定义</strong>：</p>
 <ul>
-<li>处于 <code>I</code> 态：收到 <code>PrRd</code> 时发出 <code>BusRd</code> 并转入 <code>V</code> 态；收到 <code>PrWr</code> 时发出 <code>BusWr</code> 并因写不分配仍留在 <code>I</code> 态；</li>
-<li>处于 <code>V</code> 态：收到 <code>PrRd</code> 直接本地命中（<code>--</code>）留在 <code>V</code> 态；收到 <code>PrWr</code> 发出 <code>BusWr</code> 写穿主存并留在 <code>V</code> 态；监听到远端 <code>BusWr</code> 时不发总线动作（<code>--</code>）并将本地行置为 <code>I</code> 态。</li>
+<li><strong>两种缓存行状态</strong>（含义与单处理器缓存中的有效/无效相同）：
+<ul>
+<li><strong>无效（Invalid，I）</strong></li>
+<li><strong>有效（Valid，V）</strong></li>
 </ul>
-<h4>对互连网络的要求与简化假设（Slide 24）</h4>
-<p>为了使该协议保证一致性，底层互连网络必须满足两条要求：</p>
+</li>
+<li><strong>两种处理器操作</strong>（由本地处理器触发，图中以<strong>黑色实线箭头</strong>表示）：
+<ul>
+<li><code>PrRd</code>（处理器读，read）</li>
+<li><code>PrWr</code>（处理器写，write）</li>
+</ul>
+</li>
+<li><strong>两种总线事务</strong>（来自远端缓存的一致性广播，图中以<strong>蓝色虚线箭头</strong>表示）：
+<ul>
+<li><code>BusRd</code>（另一处理器意图读取该行）</li>
+<li><code>BusWr</code>（另一处理器意图写入该行）＊</li>
+</ul>
+</li>
+</ul>
+<p><strong>符号约定（Notation）</strong>：</p>
+<ul>
+<li><code>A / B</code>：若缓存控制器观测到事件 <code>A</code>，则执行动作 <code>B</code>（<code>--</code> 表示无需发起总线动作）。</li>
+</ul>
+<p><strong>状态转换图完整汇总</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">当前状态</th>
+<th style="text-align:left">触发事件 / 执行动作</th>
+<th style="text-align:center">下一状态</th>
+<th style="text-align:left">触发来源与说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrRd / BusRd</code></td>
+<td style="text-align:center"><strong>V</strong></td>
+<td style="text-align:left">本地读缺失，发起总线读并载入缓存行</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrWr / BusWr</code> ＊＊</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">本地写缺失，发起总线写；因写不分配而保持在 <strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>V</strong>（Valid）</td>
+<td style="text-align:left"><code>PrRd / --</code></td>
+<td style="text-align:center"><strong>V</strong></td>
+<td style="text-align:left">本地读命中，无需总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>V</strong>（Valid）</td>
+<td style="text-align:left"><code>PrWr / BusWr</code></td>
+<td style="text-align:center"><strong>V</strong></td>
+<td style="text-align:left">本地写命中，写直达主存并广播失效，自身保持 <strong>V</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>V</strong>（Valid）</td>
+<td style="text-align:left"><code>BusWr / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">监听到远端总线写，立即将本地副本置为无效 <strong>I</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>底部脚注</strong>：</p>
+<ul>
+<li>＊ <code>BusWr</code> 在文献中也常被称为 <code>BusRdX</code>。</li>
+<li>＊＊ 为简化状态图，此处假设采用<strong>写不分配</strong>（write no-allocate）策略。</li>
+</ul>
+<hr>
+<h3 id="slide-24-写直达失效协议的互连要求与简化假设">Slide 24 · 写直达失效协议的互连要求与简化假设</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-24.jpg" alt="Slide 24：写直达失效协议的互连要求与简化假设" loading="lazy" /><figcaption>Slide 24：写直达失效协议的互连要求与简化假设</figcaption></figure>
+<p>左侧保留与 Slide 23 完全相同的两状态（<code>V</code> / <code>I</code>）写直达失效状态转换图；右侧阐明使该协议成立的底层前提条件：</p>
+<p><strong>对互连网络的要求（Requirements of the interconnect）</strong>：</p>
 <ol>
 <li>所有写事务必须对<strong>所有缓存控制器可见</strong>；</li>
-<li>所有写事务必须以<strong>完全相同的顺序</strong>对所有缓存控制器可见（提供全局写串行化点）。</li>
+<li>所有写事务必须以<strong>完全相同的顺序</strong>被所有缓存控制器观察到。</li>
 </ol>
-<p>此外，本讲状态机分析采用三项简化假设：</p>
+<p><strong>本模型所做的简化假设（Simplifying assumptions here）</strong>：</p>
 <ol>
-<li>互连事务与主存事务是<strong>原子（Atomic）</strong>完成的；</li>
-<li>处理器在上一条内存操作完全完成后才发射下一条内存操作；</li>
-<li>缓存在接收到失效广播的瞬间立即完成本地失效。</li>
+<li>互连事务与内存事务是<strong>原子的（atomic）</strong>；</li>
+<li>处理器必须等待前一条内存操作<strong>彻底完成</strong>后，才发出下一条内存操作；</li>
+<li>失效操作在收到失效广播的同时<strong>立即生效（applied immediately）</strong>。</li>
 </ol>
-<h3 id="写直达策略的带宽瓶颈">写直达策略的带宽瓶颈</h3>
-<p>写直达缓存的致命缺陷在于<strong>每一次写操作都必须穿透到主存</strong>，占用极高的总线与主存带宽。相比之下，写回缓存能够将绝大多数写操作吸收为本地缓存命中，大幅降低互连带宽需求——但代价是主存数据不再时刻最新，必须引入更精密的一致性协议来保证写传播与写串行化。</p>
 <hr>
-<h2 id="msi-写回失效协议与正确性证明">MSI 写回失效协议与正确性证明</h2>
-<h3 id="写回缓存下的独占所有权语义">写回缓存下的“独占所有权”语义</h3>
-<p>在写回缓存中，缓存行的脏状态（Dirty）被赋予了双重核心语义——<strong>独占所有权（Exclusive Ownership）</strong>：</p>
+<h3 id="slide-25-写直达策略的低效性与写回缓存的动机">Slide 25 · 写直达策略的低效性与写回缓存的动机</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-25.jpg" alt="Slide 25：写直达策略的低效性与写回缓存的动机" loading="lazy" /><figcaption>Slide 25：写直达策略的低效性与写回缓存的动机</figcaption></figure>
+<p><strong>写直达策略效率低下（Write-through policy is inefficient）</strong>：</p>
 <ul>
-<li><strong>独占（Exclusive）</strong>：当前缓存是全系统中<strong>唯一</strong>持有该缓存行有效副本的缓存，因此处理器可以安全地直接修改本地数据而无需通知其他缓存；</li>
-<li><strong>所有权（Owner）</strong>：由于主存中的副本已经过时，该缓存有责任在其他处理器试图加载该行时提供最新数据（否则其他核会从主存读到脏旧数据）。</li>
-</ul>
-<p>由此引出<strong>基于失效的写回协议（Invalidation-Based Write-Back Protocol）</strong>三条基本准则：</p>
-<ol>
-<li>处于“独占/已修改”状态的缓存行可以直接修改，无需通知其他缓存；</li>
-<li>处理器<strong>只能</strong>向处于独占状态的缓存行执行写操作；若当前并非独占，必须先向其他所有缓存广播独占写请求；</li>
-<li>当某个缓存控制器监听到指向自身所存缓存行的独占请求时，必须将本地副本<strong>置为无效（Invalidate）</strong>。</li>
-</ol>
-<h3 id="msi-协议构成要素">MSI 协议构成要素</h3>
-<p>MSI 协议承担两项核心任务：（1）确保处理器在写入前获得独占权限；（2）在缓存缺失时定位该缓存行的最新数据副本。</p>
+<li><strong>每一次写操作都必须发送到主存</strong>：
 <ul>
-<li><strong>三种缓存行状态</strong>：
-<ul>
-<li><strong>Invalid（I，无效态）</strong>：含义与单核缓存的无效态相同，行中无有效数据；</li>
-<li><strong>Shared（S，共享态）</strong>：缓存行在一个或多个缓存中有效（且与主存一致），只读；</li>
-<li><strong>Modified（M，已修改态）</strong>：缓存行在且仅在<strong>唯一一个</strong>缓存中有效（即“脏/独占”态），可读可写，主存数据过时。</li>
+<li>产生极高的主存与互连<strong>带宽需求</strong>。</li>
 </ul>
 </li>
-<li><strong>两种本地处理器操作</strong>：<code>PrRd</code>（读）、<code>PrWr</code>（写）。</li>
-<li><strong>三种总线一致性事务</strong>：
+<li><strong>写回缓存（Write-back caches）能将绝大多数写流量吸收为本地缓存命中</strong>：
 <ul>
-<li><code>BusRd</code>：获取缓存行副本，无修改意图；</li>
-<li><code>BusRdX</code>（Read Exclusive）：获取缓存行副本，并带有修改意图（要求其他持有者失效）；</li>
-<li><code>flush</code>：将处于 <code>M</code> 态的脏缓存行刷写回主存（并供请求者获取最新数据）。</li>
+<li>显著降低对互连与主存带宽的消耗；</li>
+<li><strong>新的挑战</strong>：在写回缓存下，我们该如何保证<strong>写传播</strong>与<strong>写串行化</strong>？</li>
+<li>这需要设计更加精密的缓存一致性协议。</li>
 </ul>
 </li>
 </ul>
-<h3 id="msi-状态转换完整规则slide-30">MSI 状态转换完整规则（Slide 30）</h3>
-<p>所有缓存控制器各自独立地执行下表所示的状态转换逻辑：</p>
+<hr>
+<h2 id="五写回式失效协议msi-协议详解slides-2635">五、写回式失效协议：MSI 协议详解（Slides 26–35）</h2>
+<h3 id="slide-26-回顾缓存行状态位">Slide 26 · 回顾缓存行状态位</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-26.jpg" alt="Slide 26：回顾缓存行状态位" loading="lazy" /><figcaption>Slide 26：回顾缓存行状态位</figcaption></figure>
+<p><strong>回顾缓存行状态位（Recall cache line state bits）</strong>：</p>
+<p>图示再次展示单条缓存行的硬件布局：最左侧的<strong>行状态位</strong>（Line state）及其中的<strong>脏位</strong>（Dirty bit）、中间的<strong>标签</strong>（Tag），以及右侧 <strong>64 字节数据区</strong>（Data，现代 Intel 处理器）。在写回一致性协议中，我们将通过扩展“行状态位”的编码语义来实现多核协同。</p>
+<hr>
+<h3 id="slide-27-写回缓存中的独占所有权语义">Slide 27 · 写回缓存中的独占所有权语义</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-27.jpg" alt="Slide 27：写回缓存中的独占所有权语义" loading="lazy" /><figcaption>Slide 27：写回缓存中的独占所有权语义</figcaption></figure>
+<p><strong>写回缓存中的缓存一致性（Cache coherence with write-back caches）</strong>：</p>
+<ul>
+<li><strong>缓存行的“脏（Dirty）”状态如今意味着独占所有权（exclusive ownership）</strong>：
+<ul>
+<li><strong>独占（Exclusive）</strong>：该缓存是全系统中<strong>唯一</strong>持有该缓存行有效副本的缓存，因此本地处理器可以安全地对其进行写入修改；</li>
+<li><strong>所有者（Owner）</strong>：当其他处理器试图从内存加载该缓存行时，持有脏行的缓存负有<strong>向其他处理器提供最新数据</strong>的责任（否则，其他处理器若直接从主存加载，将会读到过期数据）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>顶部示意图解析</strong>：</p>
+<ul>
+<li>右侧时序轴（Chronology of operations on address X）显示：先发生 <code>P0 write</code>，后发生 <code>P1 read</code>。</li>
+<li>左侧硬件图显示：<code>Processor P0</code> 执行 <code>Write to X</code>，使其本地缓存中的行 <code>X</code> 变为脏状态（红底高亮）；随后当 <code>Processor P1</code> 执行 <code>Load X</code> 时，数据通过红色箭头路径从 <code>P0</code> 的缓存经由 <code>Interconnect</code> 供给 <code>P1</code>（而非由含旧数据的 <code>Memory</code> 提供）。</li>
+</ul>
+<hr>
+<h3 id="slide-28-基于失效的写回协议核心思想">Slide 28 · 基于失效的写回协议核心思想</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-28.jpg" alt="Slide 28：基于失效的写回协议核心思想" loading="lazy" /><figcaption>Slide 28：基于失效的写回协议核心思想</figcaption></figure>
+<p><strong>基于失效的写回协议（Invalidation-based write-back protocol）——核心思想（Key ideas）</strong>：</p>
+<ul>
+<li>处于“<strong>独占</strong>（exclusive）”状态的缓存行可以在<strong>不通知其他缓存</strong>的情况下直接修改。</li>
+<li>处理器<strong>只能</strong>向处于独占状态的缓存行执行写入：
+<ul>
+<li>因此，当处理器想要写入某一行时，必须有一种机制告知其他缓存“我需要获取该行的独占访问权”；</li>
+<li>实现方式是向所有其他缓存广播消息。</li>
+</ul>
+</li>
+<li>当某个缓存控制器监听（snoop）到针对自身所含缓存行的<strong>独占访问请求</strong>时：
+<ul>
+<li>它必须将自己本地缓存中的该行置为<strong>无效（invalidate）</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-29-msi-写回失效协议定义">Slide 29 · MSI 写回失效协议定义</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-29.jpg" alt="Slide 29：MSI 写回失效协议定义" loading="lazy" /><figcaption>Slide 29：MSI 写回失效协议定义</figcaption></figure>
+<p><strong>MSI 写回失效协议（MSI write-back invalidation protocol）</strong>：</p>
+<ul>
+<li><strong>协议的两项核心任务（Key tasks of protocol）</strong>：
+<ul>
+<li>确保处理器在执行写操作前获得<strong>独占访问权</strong>；</li>
+<li>在发生缓存缺失时，定位该缓存行数据的<strong>最新副本</strong>。</li>
+</ul>
+</li>
+<li><strong>三种缓存行状态（Three cache line states）</strong>：
+<ul>
+<li><strong>无效（Invalid，I）</strong>：与单处理器缓存中“无效”的含义相同；</li>
+<li><strong>共享（Shared，S）</strong>：该缓存行在<strong>一个或多个</strong>缓存中有效（且与主存一致）；</li>
+<li><strong>已修改（Modified，M）</strong>：该缓存行<strong>仅在唯一一个</strong>缓存中有效（又称“脏”或“独占”状态，主存数据已过期）。</li>
+</ul>
+</li>
+<li><strong>两种处理器操作</strong>（由本地 CPU 触发）：
+<ul>
+<li><code>PrRd</code>（读，read）</li>
+<li><code>PrWr</code>（写，write）</li>
+</ul>
+</li>
+<li><strong>三种与一致性相关的总线事务</strong>（来自远端缓存）：
+<ul>
+<li><code>BusRd</code>：获取缓存行副本，<strong>无修改意图</strong>；</li>
+<li><code>BusRdX</code>：获取缓存行副本，且<strong>有修改意图</strong>（读独占，Read Exclusive）；</li>
+<li><code>flush</code>：将脏缓存行<strong>刷写回主存</strong>（同时可供请求者获取）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-30-msi-状态转换图">Slide 30 · MSI 状态转换图</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-30.jpg" alt="Slide 30：MSI 状态转换图" loading="lazy" /><figcaption>Slide 30：MSI 状态转换图</figcaption></figure>
+<p><strong>MSI 状态转换图（MSI state transition diagram）&lt;/strong&gt;*</p>
+<p><strong>图例说明</strong>：</p>
+<ul>
+<li><code>A / B</code>：若缓存控制器观测到动作 <code>A</code>，则执行动作 <code>B</code>；</li>
+<li><strong>蓝色虚线箭头</strong>：远端处理器（一致性协议）发起的事务；</li>
+<li><strong>黑色实线箭头</strong>：本地处理器发起的事务；</li>
+<li><code>flush</code> = 将脏缓存行刷写回主存（flush dirty line to memory）。</li>
+</ul>
+<p><strong>完整状态转换表</strong>：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:center">当前状态</th>
-<th style="text-align:left">本地 <code>PrRd</code></th>
-<th style="text-align:left">本地 <code>PrWr</code></th>
-<th style="text-align:left">监听远端 <code>BusRd</code></th>
-<th style="text-align:left">监听远端 <code>BusRdX</code></th>
+<th style="text-align:left">当前状态</th>
+<th style="text-align:left">触发事件 / 执行动作</th>
+<th style="text-align:center">下一状态</th>
+<th style="text-align:left">事务类型与行为说明</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:center"><strong>I</strong></td>
-<td style="text-align:left"><code>BusRd</code> $\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>BusRdX</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
-</tr>
-<tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrRd / BusRd</code></td>
 <td style="text-align:center"><strong>S</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>BusRdX</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
+<td style="text-align:left">本地读缺失：广播 <code>BusRd</code>，加载最新行进入共享态</td>
 </tr>
 <tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrWr / BusRdX</code></td>
 <td style="text-align:center"><strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>flush</code> $\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>flush</code> $\rightarrow$ <strong>I</strong></td>
+<td style="text-align:left">本地写缺失：广播 <code>BusRdX</code> 使他核失效，获取独占权并写入</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>PrRd / --</code></td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">本地读命中：直接返回数据，无总线活动</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>PrWr / BusRdX</code></td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写共享行：广播 <code>BusRdX</code> 使其他共享副本失效，升级为 <strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>BusRd / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">远端读该行：继续保持共享态 <strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>BusRdX / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">远端读独占：将本地共享副本失效，转入 <strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>PrRd / --</code></td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地读命中：静默返回最新值</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>PrWr / --</code></td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写命中：静默原地修改，无需广播任何总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>BusRd / flush</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">远端读该行：将脏行 <code>flush</code> 回主存（供给远端），降级为 <strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>BusRdX / flush</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">远端读独占：将脏行 <code>flush</code> 回主存（供给远端），自身失效转入 <strong>I</strong></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="msi-协议完整执行追踪示例slides-3132">MSI 协议完整执行追踪示例（Slides 31–32）</h3>
-<p>假设变量 <code>X</code> 和 <code>Y</code> 位于不同缓存行，初始值均为 <code>0</code>。系统包含处理器 <code>P0</code> 和 <code>P1</code>，初始状态下所有缓存行均为 <code>I</code>。下表完整追踪 12 步读写序列下各缓存行的状态与数值（<code>状态/值</code>）：</p>
+<p><strong>底部脚注</strong>：* 请牢记，系统中的<strong>所有缓存</strong>都在独立执行这套状态机逻辑，从而共同维护全局一致性。</p>
+<hr>
+<h3 id="slide-31-msi-协议执行示例题目表">Slide 31 · MSI 协议执行示例（题目表）</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-31.jpg" alt="Slide 31：MSI 协议执行示例（题目表）" loading="lazy" /><figcaption>Slide 31：MSI 协议执行示例（题目表）</figcaption></figure>
+<p><strong>执行示例（Example Execution）——课堂练习空白表</strong>：</p>
+<p>前提条件：执行开始时，地址 <code>X</code> 与 <code>Y</code> 在主存中的初始值均为 <code>0</code>（两变量位于不同缓存行）。下表列出 12 条依次执行的访存指令，初始状态下所有缓存行均为 <strong>I</strong>，首条指令 <code>P0: LD X</code> 已给出示例填入 <code>S/0</code>（表示状态为 <code>S</code>、值为 <code>0</code>）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:center">步骤</th>
-<th style="text-align:left">执行动作</th>
-<th style="text-align:left">总线事务与协同动作</th>
-<th style="text-align:center"><code>P0: X</code></th>
-<th style="text-align:center"><code>P0: Y</code></th>
-<th style="text-align:center"><code>P1: X</code></th>
-<th style="text-align:center"><code>P1: Y</code></th>
+<th style="text-align:left">动作（Action）</th>
+<th style="text-align:center"><code>P0 X</code></th>
+<th style="text-align:center"><code>P0 Y</code></th>
+<th style="text-align:center"><code>P1 X</code></th>
+<th style="text-align:center"><code>P1 Y</code></th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:center">0</td>
-<td style="text-align:left">Initial</td>
-<td style="text-align:left">—</td>
+<td style="text-align:left"><code>Initial</code></td>
 <td style="text-align:center"><code>I</code></td>
 <td style="text-align:center"><code>I</code></td>
 <td style="text-align:center"><code>I</code></td>
 <td style="text-align:center"><code>I</code></td>
 </tr>
 <tr>
-<td style="text-align:center">1</td>
 <td style="text-align:left"><code>P0: LD X</code></td>
-<td style="text-align:left">P0 发 <code>BusRd(X)</code>，主存供数</td>
 <td style="text-align:center"><code>S/0</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">2</td>
 <td style="text-align:left"><code>P1: LD X</code></td>
-<td style="text-align:left">P1 发 <code>BusRd(X)</code>，主存供数</td>
-<td style="text-align:center"><code>S/0</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>S/0</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">3</td>
 <td style="text-align:left"><code>P0: ST X ← 1</code></td>
-<td style="text-align:left">P0 发 <code>BusRdX(X)</code>，P1 监听后失效 X</td>
-<td style="text-align:center"><code>M/1</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">4</td>
 <td style="text-align:left"><code>P0: ST X ← 2</code></td>
-<td style="text-align:left"><strong>本地命中（无总线事务）</strong></td>
-<td style="text-align:center"><code>M/2</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">5</td>
 <td style="text-align:left"><code>P1: ST X ← 3</code></td>
-<td style="text-align:left">P1 发 <code>BusRdX(X)</code>，P0 <code>flush(X=2)</code> 并转 <code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>M/3</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">6</td>
 <td style="text-align:left"><code>P1: LD X</code></td>
-<td style="text-align:left"><strong>本地命中（无总线事务）</strong></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>M/3</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">7</td>
 <td style="text-align:left"><code>P0: LD X</code></td>
-<td style="text-align:left">P0 发 <code>BusRd(X)</code>，P1 <code>flush(X=3)</code> 并转 <code>S</code></td>
-<td style="text-align:center"><code>S/3</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>S/3</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">8</td>
 <td style="text-align:left"><code>P0: ST X ← 4</code></td>
-<td style="text-align:left">P0 发 <code>BusRdX(X)</code>，P1 监听后失效 X</td>
-<td style="text-align:center"><code>M/4</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">9</td>
 <td style="text-align:left"><code>P1: LD X</code></td>
-<td style="text-align:left">P1 发 <code>BusRd(X)</code>，P0 <code>flush(X=4)</code> 并转 <code>S</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">10</td>
 <td style="text-align:left"><code>P0: LD Y</code></td>
-<td style="text-align:left">P0 发 <code>BusRd(Y)</code>，主存供数</td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>S/0</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">11</td>
 <td style="text-align:left"><code>P0: ST Y ← 1</code></td>
-<td style="text-align:left">P0 发 <code>BusRdX(Y)</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>M/1</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 <tr>
-<td style="text-align:center">12</td>
 <td style="text-align:left"><code>P1: ST Y ← 2</code></td>
-<td style="text-align:left">P1 发 <code>BusRdX(Y)</code>，P0 <code>flush(Y=1)</code> 并转 <code>I</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>I</code></td>
-<td style="text-align:center"><code>S/4</code></td>
-<td style="text-align:center"><code>M/2</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="msi-核心要点总结与一致性证明">MSI 核心要点总结与一致性证明</h3>
-<p><strong>要点总结（Slide 33）</strong>：</p>
-<ul>
-<li>处于 <code>M</code> 态的行可直接修改而无需通知他核，因为全系统不存在其他有效副本，任何他核要读取都必然产生总线上可见的读缺失事务；</li>
-<li>即使缓存行已在本地处于有效态（<code>S</code> 态），写入前也必须广播 <code>BusRdX</code>（“你们不能再读了，我要写了”），因为 <code>S</code> 态不保证独占，其他核可能仍持有有效副本；</li>
-<li>监听到 <code>BusRdX</code> 必须立即失效本地行，否则系统中将出现多份副本，破坏写者的独占语义。</li>
-</ul>
-<p><strong>MSI 满足内存一致性的证明（Slide 34）</strong>：</p>
-<ul>
-<li><strong>写传播（Write Propagation）</strong>：由 <code>BusRdX</code> 触发的远端失效机制与后续他核发起 <code>BusRd</code> / <code>BusRdX</code> 时 <code>M</code> 态持有者执行的 <code>flush</code> 共同保证——任何写操作之后，其他处理器再读取该地址时必然无法命中旧副本，从而获取新值。</li>
-<li><strong>写串行化（Write Serialization）</strong>：
-<ul>
-<li>出现在互连总线上的写事务（<code>BusRdX</code>）与读事务（<code>BusRd</code>）均按其出现在共享互连总线上的<strong>物理广播顺序</strong>严格排定全序；</li>
-<li>对于未出现在总线上的本地静默写操作（对已处于 <code>M</code> 态的缓存行连续执行 <code>PrWr</code>）：这一序列写操作严格夹在该行的两次总线事务之间，且全部由同一个处理器 $P$ 执行。$P$ 自身必然按程序序观察到这些写入；而其他所有处理器仅在下一次总线事务（如 <code>BusRd</code> / <code>BusRdX</code> 触发 <code>flush</code>）之后才会观察到这批写入的结果，即在逻辑上整批写操作均严格位于该后续总线事务之前。因此，系统内所有处理器对同一地址上的写操作观察到完全一致的全局串行顺序。</li>
-</ul>
-</li>
-</ul>
-<blockquote>
-<p><strong>课堂检查点 2（Lecture Checkpoint 2）</strong></p>
-<ol>
-<li>说出可能引起 MSI 状态图发生改变的两种本地处理器事件；</li>
-<li>说出可能引起 MSI 状态图发生改变的两种总线事件；</li>
-<li>完整画出 MSI 状态转换图。</li>
-</ol>
-</blockquote>
 <hr>
-<h2 id="mesimesif-与-moesi-协议演进">MESI、MESIF 与 MOESI 协议演进</h2>
-<h3 id="mesi-协议用-e-态消除私有读-改-写的冗余总线事务">MESI 协议：用 <code>E</code> 态消除私有读-改-写的冗余总线事务</h3>
-<p>MSI 协议存在一个显著的性能缺陷：对于程序中最常见的<strong>先读后写（Read-Modify-Write）</strong>模式——哪怕该数据完全由单核私有、根本没有其他处理器共享——MSI 也必须触发<strong>两次</strong>互连总线事务：</p>
-<ol>
-<li>事务 1：读缺失发出 <code>BusRd</code>，状态从 <code>I</code> 变为 <code>S</code>；</li>
-<li>事务 2：随后的写操作发出 <code>BusRdX</code>，状态从 <code>S</code> 变为 <code>M</code>。</li>
-</ol>
-<p><strong>MESI 协议（Illinois Protocol，“MESI, not Messi!”）</strong> 的解法是新增第四种状态——<strong>独占洁净态 <code>E</code>（Exclusive-Clean）</strong>：</p>
-<ul>
-<li>该缓存行尚未被修改（主存副本仍是最新的），但当前缓存是全系统中<strong>唯一</strong>持有该行副本的缓存；</li>
-<li><strong><code>E</code> 态将“独占权（Exclusivity）”与“所有权/脏状态（Ownership / Dirty）”彻底解耦</strong>；</li>
-<li>当本地处理器对 <code>E</code> 态缓存行发起写入（<code>PrWr</code>）时，可以直接静默升级为 <code>M</code> 态（<code>E → M</code>），<strong>完全不需要发送任何互连总线事务</strong>！</li>
-</ul>
-<h4>MESI 状态转换规则（Slide 37）</h4>
-<p>为了区分首次加载时是否有其他核也持有该行，总线硬件增加了一条共享信号线（Shared line，由其他持有该行的缓存在监听到 <code>BusRd</code> 时拉高断言）：</p>
+<h3 id="slide-32-msi-协议执行示例完整状态追踪">Slide 32 · MSI 协议执行示例（完整状态追踪）</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-32.jpg" alt="Slide 32：MSI 协议执行示例（完整状态追踪）" loading="lazy" /><figcaption>Slide 32：MSI 协议执行示例（完整状态追踪）</figcaption></figure>
+<p><strong>执行示例（Example Execution）——完整解答表</strong>：</p>
+<p>下表严格对应 Slide 32 填出的每一格状态与数据值（空白格表示该行在该步未发生变化，延续上一状态），并在最后一列补充总线事务解析：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:center">当前状态</th>
-<th style="text-align:left">本地 <code>PrRd</code></th>
-<th style="text-align:left">本地 <code>PrWr</code></th>
-<th style="text-align:left">监听远端 <code>BusRd</code></th>
-<th style="text-align:left">监听远端 <code>BusRdX</code></th>
+<th style="text-align:left">动作（Action）</th>
+<th style="text-align:center"><code>P0 X</code></th>
+<th style="text-align:center"><code>P0 Y</code></th>
+<th style="text-align:center"><code>P1 X</code></th>
+<th style="text-align:center"><code>P1 Y</code></th>
+<th style="text-align:left">触发的总线事务与协议说明</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:center"><strong>I</strong></td>
-<td style="text-align:left"><code>BusRd</code>（无他核断言共享）$\rightarrow$ <strong>E</strong><br><code>BusRd</code>（有他核断言共享）$\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>BusRdX</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
+<td style="text-align:left"><code>Initial</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:left">主存 <code>X = 0, Y = 0</code></td>
 </tr>
 <tr>
-<td style="text-align:center"><strong>E</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>E</strong></td>
-<td style="text-align:left"><code>--</code>（静默升级）$\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code>（断言共享）$\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:center"><code>S/0</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 发出 <code>BusRd(X)</code>，从主存加载 <code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:center"><strong>S</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>BusRdX</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code>（断言共享）$\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>I</strong></td>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:center"><code>S/0</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>S/0</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P1 发出 <code>BusRd(X)</code>，P0 保持 <code>S/0</code>，P1 进入 <code>S/0</code></td>
 </tr>
 <tr>
-<td style="text-align:center"><strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>--</code> $\rightarrow$ <strong>M</strong></td>
-<td style="text-align:left"><code>flush</code>（断言共享）$\rightarrow$ <strong>S</strong></td>
-<td style="text-align:left"><code>flush</code> $\rightarrow$ <strong>I</strong></td>
+<td style="text-align:left"><code>P0: ST X ← 1</code></td>
+<td style="text-align:center"><code>M/1</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 发出 <code>BusRdX(X)</code>，P1 监听后失效为 <code>I</code>，P0 升为 <code>M/1</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0: ST X ← 2</code></td>
+<td style="text-align:center"><code>M/2</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 已在 <code>M</code> 态，静默写命中，无总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1: ST X ← 3</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>M/3</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P1 发出 <code>BusRdX(X)</code>，P0 <code>flush</code> 后失效为 <code>I</code>，P1 进入 <code>M/3</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>M/3</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P1 在 <code>M</code> 态本地读命中，无总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:center"><code>S/3</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>S/3</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 发出 <code>BusRd(X)</code>，P1 将 <code>3</code> 刷回主存并降级为 <code>S/3</code>，P0 进入 <code>S/3</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0: ST X ← 4</code></td>
+<td style="text-align:center"><code>M/4</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 发出 <code>BusRdX(X)</code>，P1 失效为 <code>I</code>，P0 升为 <code>M/4</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:center"><code>S/4</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>S/4</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P1 发出 <code>BusRd(X)</code>，P0 <code>flush</code> 后降级为 <code>S/4</code>，P1 进入 <code>S/4</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0: LD Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>S/0</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 发出 <code>BusRd(Y)</code>，独立于缓存行 <code>X</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0: ST Y ← 1</code></td>
+<td style="text-align:center"><code>S/4</code></td>
+<td style="text-align:center"><code>M/1</code></td>
+<td style="text-align:center"><code>S/4</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:left">P0 发出 <code>BusRdX(Y)</code> 升为 <code>M/1</code>，不影响双方对 <code>X</code> 的 <code>S/4</code> 状态</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1: ST Y ← 2</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>M/2</code></td>
+<td style="text-align:left">P1 发出 <code>BusRdX(Y)</code>，P0 将 <code>Y</code> 刷出并失效为 <code>I</code>，P1 进入 <code>M/2</code></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="底层供数选择缓存直传与主存供数">底层供数选择：缓存直传与主存供数</h3>
-<p>当某核发生读缺失且目标行位于另一核的 <code>E</code> 或 <code>S</code> 态时，存在两种底层工程选择：由主存供数，或由另一核缓存通过<strong>缓存到缓存传输（Cache-to-Cache Transfer）</strong>直接供数。缓存直传虽然增加了控制逻辑复杂度（例如当多个核都处于 <code>S</code> 态时，应由哪一个核来响应？），但能显著降低访存延迟并节省宝贵的主存带宽，因此被现代处理器广泛采用。</p>
-<h3 id="mesifintel与-moesiamd五态优化协议">MESIF（Intel）与 MOESI（AMD）五态优化协议</h3>
-<p>为了进一步提升缓存直传效率并减少不必要的主存写回，工业界演化出两种经典的五态失效协议：</p>
-<ol>
-<li><strong>MESIF 协议（Intel 处理器采用）</strong>：
+<hr>
+<h3 id="slide-33-msi-协议总结">Slide 33 · MSI 协议总结</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-33.jpg" alt="Slide 33：MSI 协议总结" loading="lazy" /><figcaption>Slide 33：MSI 协议总结</figcaption></figure>
+<p><strong>MSI 协议总结（Summary: MSI）</strong>：</p>
 <ul>
-<li>在 MESI 基础上增加 <strong><code>F</code>（Forward，转发态）</strong>：当缓存行被多个核共享时，有且仅有一个核以 <code>F</code> 态持有该行，其余共享核以 <code>S</code> 态持有；</li>
-<li>当新核发生读缺失时，唯一处于 <code>F</code> 态的缓存负责直接提供数据（避免基础 MESI 中多个 <code>S</code> 核同时争抢响应的仲裁开销），同时保持数据洁净。</li>
+<li><strong>处于 <code>M</code> 状态的缓存行可以在不通知其他缓存的情况下直接修改</strong>：
+<ul>
+<li>因为系统中没有其他缓存持有该行的有效副本，其他处理器在不发起内存读事务的前提下不可能读到这些数据。</li>
 </ul>
 </li>
-<li><strong>MOESI 协议（AMD Opteron 等处理器采用）</strong>：
+<li><strong>处理器只能对处于 <code>M</code> 状态的缓存行执行写操作</strong>：
 <ul>
-<li>在 MESI 基础上增加 <strong><code>O</code>（Owned，已拥有但不独占态）</strong>：在基础 MESI 中，处于 <code>M</code> 态的缓存监听到远端 <code>BusRd</code> 时，必须执行 <code>flush</code> 将脏数据写回主存再转入 <code>S</code> 态；</li>
-<li>而在 MOESI 中，该缓存直接通过缓存直传将数据供给请求核，自身由 <code>M</code> 态转入 <code>O</code> 态，<strong>无需写回主存</strong>；请求核则以 <code>S</code> 态接收数据；</li>
-<li>此时主存中的数据仍然是过时的，唯一处于 <code>O</code> 态的缓存保留“所有者”身份，负责响应后续其他核的读缺失（并仅在自身被替换出缓存时才写回主存）。</li>
+<li>如果处理器试图写入一个尚未在本地缓存处于独占状态的缓存行，缓存控制器必须先广播一条<strong>读独占</strong>（read-exclusive，<code>BusRdX</code>）事务，使该行进入 <code>M</code> 状态；</li>
+<li>读独占事务意在向其他缓存宣告即将发生的写入（“你们不能再继续读了，因为我要写了”）；</li>
+<li>即使该缓存行在本地缓存中已经有效（但并非独占，即处于 <code>S</code> 状态），也仍然必须广播读独占事务（<em>思考：为什么？</em>——因为必须先使其他核的共享副本失效，否则无法保证写入后的独占性与写传播）；</li>
+<li>脏状态隐含独占权（Dirty state implies exclusive）。</li>
 </ul>
 </li>
-</ol>
-<h3 id="六种一致性状态的属性对比与权限强弱排序slide-40">六种一致性状态的属性对比与权限强弱排序（Slide 40）</h3>
-<p>综合 M、O、E、F、S、I 六种状态（引自 Georgia Tech CS4290/6290，Prof. Tom Conte, Brian Railing 等）：</p>
+<li><strong>当缓存控制器监听到针对自身所含行的“读独占”请求时</strong>：
+<ul>
+<li>必须立即将本地缓存中的该行置为<strong>无效</strong>；</li>
+<li>因为如果不失效，多个缓存就会同时保留该行副本，也就破坏了对方缓存的“独占”保证。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-34-msi-协议是否满足一致性定义">Slide 34 · MSI 协议是否满足一致性定义</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-34.jpg" alt="Slide 34：MSI 协议是否满足一致性定义" loading="lazy" /><figcaption>Slide 34：MSI 协议是否满足一致性定义</figcaption></figure>
+<p><strong>检验：MSI 协议是否满足一致性（Does MSI satisfy coherence?）</strong></p>
+<ul>
+<li><strong>写传播（Write propagation）</strong>：
+<ul>
+<li>通过两项机制的配合实现：发生写操作时借由 <code>BusRdX</code> 使所有其他缓存中的旧副本<strong>失效</strong>；随后当其他处理器发出 <code>BusRd</code> 或 <code>BusRdX</code> 时，处于 <code>M</code> 态的缓存将最新脏行<strong>刷出（flush）</strong>，从而确保新值传播到其他处理器。</li>
+</ul>
+</li>
+<li><strong>写串行化（Write serialization）</strong>：
+<ul>
+<li>出现在互连上的写操作，按其出现在互连上的顺序（即 <code>BusRdX</code> 的全局广播序）定序；</li>
+<li>出现在互连上的读操作，按其出现在互连上的顺序（即 <code>BusRd</code> 的全局广播序）定序；</li>
+<li><strong>未出现在互连上的写操作</strong>（即对已处于 <code>M</code> 态的缓存行执行的本地 <code>PrWr</code>）：
+<ul>
+<li>这一系列连续的本地写操作完整落在针对该行的<strong>两次互连事务之间</strong>；</li>
+<li>该序列中的所有写操作都由<strong>同一个处理器 <code>P</code></strong> 执行（处理器 <code>P</code> 自身必然按正确的程序顺序观察到它们）；</li>
+<li>所有其他处理器只有在该行再次发生互连事务<strong>之后</strong>才会获知这些写入，因此这些写操作在全局序中全部位于该互连事务之前；</li>
+<li>综上所述，所有处理器对写操作的观察顺序完全一致。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-35-课堂检查点-2">Slide 35 · 课堂检查点 2</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-35.jpg" alt="Slide 35：课堂检查点 2" loading="lazy" /><figcaption>Slide 35：课堂检查点 2</figcaption></figure>
+<p><strong>课堂检查点 2（Lecture Checkpoint 2）</strong>：</p>
+<ul>
+<li><strong>说出可能引起 MSI 状态图发生状态变化的两个处理器事件</strong>。
+<ul>
+<li><em>要点回顾</em>：<code>PrRd</code>（本地处理器读）与 <code>PrWr</code>（本地处理器写）。</li>
+</ul>
+</li>
+<li><strong>说出可能引起状态变化的两个总线事件</strong>。
+<ul>
+<li><em>要点回顾</em>：<code>BusRd</code>（远端读）与 <code>BusRdX</code>（远端读独占）。</li>
+</ul>
+</li>
+<li><strong>画出完整的 MSI 状态转换图</strong>。
+<ul>
+<li><em>要点回顾</em>：包含 <code>M</code>、<code>S</code>、<code>I</code> 三个状态，区分本地触发的实线边与远端监听触发的虚线边，尤其注意 <code>M -&gt; S</code>（<code>BusRd / flush</code>）与 <code>M -&gt; I</code>（<code>BusRdX / flush</code>）的刷回动作。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="六协议演进mesimesif-与-moesislides-3640">六、协议演进：MESI、MESIF 与 MOESI（Slides 36–40）</h2>
+<h3 id="slide-36-mesi-失效协议的动机与-e-状态">Slide 36 · MESI 失效协议的动机与 E 状态</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-36.jpg" alt="Slide 36：MESI 失效协议的动机与 E 状态" loading="lazy" /><figcaption>Slide 36：MESI 失效协议的动机与 E 状态</figcaption></figure>
+<p><strong>MESI 失效协议（MESI invalidation protocol）</strong>（<em>右上角趣味配图注</em>：“是 <strong>MESI</strong>，不是梅西 <strong>Messi</strong>！”）</p>
+<ul>
+<li><strong>MSI 协议的固有低效性</strong>：对于“<strong>先读取某地址，紧接着再写入该地址</strong>”这一极为常见的访存模式，MSI 需要触发<strong>两次</strong>互连事务：
+<ul>
+<li><strong>事务 1</strong>：发起 <code>BusRd</code>，将缓存行从 <code>I</code> 状态迁入 <code>S</code> 状态；</li>
+<li><strong>事务 2</strong>：发起 <code>BusRdX</code>，将缓存行从 <code>S</code> 状态升级至 <code>M</code> 状态。</li>
+</ul>
+</li>
+<li>哪怕整个应用程序<strong>完全不存在任何跨核数据共享</strong>（例如纯单线程或线程私有数据读写），这种多余的第二次总线事务也依然会发生。</li>
+<li><strong>解决方案</strong>：引入额外状态 <strong><code>E</code>（“独占干净”，exclusive clean）</strong>：
+<ul>
+<li>含义：该缓存行尚未被修改，但全系统中<strong>仅有当前这一个缓存</strong>持有它的副本；</li>
+<li>本质：将“<strong>独占性</strong>（exclusivity）”与“<strong>行所有权/脏状态</strong>（line ownership）”解耦（由于该行并非脏行，主存中的副本仍是最新有效数据）；</li>
+<li>收益：后续从 <code>E</code> 升级到 <code>M</code> 时<strong>不需要任何互连事务</strong>（静默升级）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-37-mesi-状态转换图">Slide 37 · MESI 状态转换图</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-37.jpg" alt="Slide 37：MESI 状态转换图" loading="lazy" /><figcaption>Slide 37：MESI 状态转换图</figcaption></figure>
+<p><strong>MESI 状态转换图（MESI state transition diagram）</strong></p>
+<p>与 MSI 相比，MESI 新增了 <strong><code>E</code>（Exclusive）</strong> 状态，并依赖互连上的“共享信号线（shared signal）”判断其他缓存是否持有副本。图中红色箭头高亮标出了 MESI 相对 MSI 最关键的两条优化路径（<code>I -&gt; E</code> 与 <code>E -&gt; M</code>）。</p>
+<p><strong>完整状态转换表</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">当前状态</th>
+<th style="text-align:left">触发事件 / 执行动作</th>
+<th style="text-align:center">下一状态</th>
+<th style="text-align:left">事务类型与行为说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrRd / BusRd</code>（<strong>无其他缓存声明共享</strong>，红实线）</td>
+<td style="text-align:center"><strong>E</strong></td>
+<td style="text-align:left">本地读缺失且独占：直接进入 <strong>E</strong>，为后续静默写升级铺路</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrRd / BusRd</code>（<strong>有其他缓存声明共享</strong>，黑实线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">本地读缺失且存在共享者：进入共享态 <strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I</strong>（Invalid）</td>
+<td style="text-align:left"><code>PrWr / BusRdX</code>（黑实线）</td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写缺失：广播 <code>BusRdX</code> 获取独占权并写入</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E</strong>（Exclusive）</td>
+<td style="text-align:left"><code>PrRd / --</code>（黑实线）</td>
+<td style="text-align:center"><strong>E</strong></td>
+<td style="text-align:left">本地读命中：无总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E</strong>（Exclusive）</td>
+<td style="text-align:left"><code>PrWr / --</code>（<strong>红实线，静默升级</strong>）</td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写命中：已独占该行，<strong>无需总线事务</strong>直接升级为 <strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E</strong>（Exclusive）</td>
+<td style="text-align:left"><code>BusRd / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">远端读该行：声明共享并降级为 <strong>S</strong>（因数据干净无需 <code>flush</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E</strong>（Exclusive）</td>
+<td style="text-align:left"><code>BusRdX / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">远端读独占：本地副本直接失效为 <strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>PrRd / --</code>（黑实线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">本地读命中：无总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>PrWr / BusRdX</code>（黑实线）</td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写共享行：广播 <code>BusRdX</code> 使其他共享副本失效，升为 <strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>BusRd / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">远端读该行：继续保持共享态 <strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S</strong>（Shared）</td>
+<td style="text-align:left"><code>BusRdX / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">远端读独占：将本地副本失效为 <strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>PrRd / --</code>、<code>PrWr / --</code>（黑实线）</td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地读/写命中：静默完成，无总线事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>BusRd / flush</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:left">远端读该行：将脏行 <code>flush</code> 回主存（供给远端）并降级为 <strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（Modified）</td>
+<td style="text-align:left"><code>BusRdX / flush</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>I</strong></td>
+<td style="text-align:left">远端读独占：将脏行 <code>flush</code> 回主存（供给远端）并失效为 <strong>I</strong></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-38-底层实现抉择谁来响应缓存缺失">Slide 38 · 底层实现抉择——谁来响应缓存缺失</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-38.jpg" alt="Slide 38：底层实现抉择——谁来响应缓存缺失" loading="lazy" /><figcaption>Slide 38：底层实现抉择——谁来响应缓存缺失</figcaption></figure>
+<p><strong>底层设计抉择（Lower-level choices）</strong>：</p>
+<ul>
+<li><strong>当发生缓存缺失且目标行正处于另一个缓存的 <code>E</code> 或 <code>S</code> 状态时，应当由谁来提供数据？</strong>
+<ul>
+<li>既可以从<strong>主存</strong>获取该缓存行的数据，也可以直接从<strong>另一个缓存</strong>获取；</li>
+<li>如果数据来源是另一个缓存，在存在多个共享缓存副本时，究竟应当由<strong>哪一个缓存</strong>来提供？</li>
+</ul>
+</li>
+<li><strong>权衡取舍</strong>：<strong>缓存到缓存的直接传输</strong>（Cache-to-cache transfers）会增加硬件实现复杂度，但在现代处理器中被广泛采用，因为它既能<strong>降低数据访问延迟</strong>，又能<strong>减少应用程序对主存带宽的消耗</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-39-提升效率与复杂度mesif-与-moesi-协议">Slide 39 · 提升效率与复杂度——MESIF 与 MOESI 协议</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-39.jpg" alt="Slide 39：提升效率与复杂度——MESIF 与 MOESI 协议" loading="lazy" /><figcaption>Slide 39：提升效率与复杂度——MESIF 与 MOESI 协议</figcaption></figure>
+<p><strong>进一步提升效率（同时伴随复杂度上升）</strong>：</p>
+<ul>
+<li><strong>MESIF（5 状态基于失效的协议）</strong>：
+<ul>
+<li>与 MESI 类似，但在多个缓存共享同一行时，指定<strong>唯一一个缓存</strong>以 <strong><code>F</code> 状态</strong>而非 <code>S</code> 状态持有该共享行（<code>F</code> = <strong>Forward</strong>，转发态）；</li>
+<li>当其他核发生缺失时，由持有 <strong><code>F</code> 状态</strong>的缓存负责响应并转发数据；</li>
+<li>极大简化了“应由哪个缓存响应缺失”的仲裁决策（在基础 MESI 中，若启用缓存间直传，所有持有 <code>S</code> 的缓存都可能响应）；</li>
+<li>被 <strong>Intel 处理器</strong>采用。</li>
+</ul>
+</li>
+<li><strong>MOESI（5 状态基于失效的协议）</strong>：
+<ul>
+<li>在 MESI 协议中，缓存行从 <code>M</code> 状态降级到 <code>S</code> 状态时，必须执行 <code>flush</code> 将脏数据写回主存；</li>
+<li>MOESI 改为从 <code>M</code> 迁移至 <strong><code>O</code> 状态</strong>（<code>O</code> = <strong>Owned</strong>，即“拥有但非独占”，owned, but not exclusive），且<strong>不需要（do not）刷回主存</strong>；</li>
+<li>其余共享该行的处理器将其维持在 <code>S</code> 状态，唯独一个处理器将其维持在 <code>O</code> 状态；</li>
+<li>此时主存中的数据仍是过期的，因此持有 <strong><code>O</code> 状态</strong>的缓存必须负责响应后续的缓存缺失（并在替换时写回主存）；</li>
+<li>被 <strong>AMD Opteron</strong> 处理器采用。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-40-一致性状态属性分类与权限强度排序">Slide 40 · 一致性状态属性分类与权限强度排序</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-40.jpg" alt="Slide 40：一致性状态属性分类与权限强度排序" loading="lazy" /><figcaption>Slide 40：一致性状态属性分类与权限强度排序</figcaption></figure>
+<p><strong>一致性状态属性图解（Coherence State Properties）</strong>：</p>
+<p>图示以正交分组框将六种常见状态（<code>I</code>、<code>M</code>、<code>E</code>、<code>S</code>、<code>O</code>、<code>F</code>）清晰地按三个维度归类：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:center">状态</th>
-<th style="text-align:center">是否脏（Dirty）</th>
-<th style="text-align:center">是否洁净（Clean）</th>
-<th style="text-align:center">全系统仅存于 1 个缓存？</th>
-<th style="text-align:center">能否执行 Cache-to-Cache 转发？</th>
-<th style="text-align:left">本地写权限特征</th>
+<th style="text-align:center">仅驻留于唯一缓存（<code>only in 1 $</code>）</th>
+<th style="text-align:center">负责缓存到缓存直传（<code>$ to $ transfer</code>）</th>
+<th style="text-align:center">脏/净属性（<code>dirty</code> / <code>clean</code>）</th>
+<th style="text-align:left">权限含义</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:center"><strong>M</strong></td>
 <td style="text-align:center">是</td>
-<td style="text-align:center">否</td>
-<td style="text-align:center">是</td>
-<td style="text-align:center">是</td>
-<td style="text-align:left">直接本地读/写（最高权限）</td>
+<td style="text-align:center">（所有者可供给）</td>
+<td style="text-align:center">脏（<code>dirty</code>）</td>
+<td style="text-align:left">可读可写（<code>read/write</code>）</td>
 </tr>
 <tr>
 <td style="text-align:center"><strong>E</strong></td>
-<td style="text-align:center">否</td>
 <td style="text-align:center">是</td>
-<td style="text-align:center">是</td>
-<td style="text-align:center">是</td>
-<td style="text-align:left">静默升级至 M 后写入</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">干净（<code>clean</code>）</td>
+<td style="text-align:left">静默升级写入（<code>silent upgrade</code>）</td>
 </tr>
 <tr>
 <td style="text-align:center"><strong>O</strong></td>
+<td style="text-align:center">否（可多核共享）</td>
 <td style="text-align:center">是</td>
-<td style="text-align:center">否</td>
-<td style="text-align:center">否（但唯一 Owner）</td>
-<td style="text-align:center">是</td>
-<td style="text-align:left">只读（在失效协议中写前仍需失效他核；在更新协议中须广播更新）</td>
+<td style="text-align:center">脏（<code>dirty</code>）</td>
+<td style="text-align:left">可读；仅在更新协议下可写且须更新他核（<code>read / (write only if update protocol, must update others)</code>）</td>
 </tr>
 <tr>
 <td style="text-align:center"><strong>F</strong></td>
-<td style="text-align:center">否</td>
+<td style="text-align:center">否（可多核共享）</td>
 <td style="text-align:center">是</td>
-<td style="text-align:center">否（但唯一 Forwarder）</td>
-<td style="text-align:center">是</td>
-<td style="text-align:left">只读，负责洁净转发</td>
+<td style="text-align:center">干净（<code>clean</code>）</td>
+<td style="text-align:left">可读并向他核转发供给数据（<code>read / supply to others</code>）</td>
 </tr>
 <tr>
 <td style="text-align:center"><strong>S</strong></td>
+<td style="text-align:center">否（可多核共享）</td>
 <td style="text-align:center">否</td>
-<td style="text-align:center">是</td>
-<td style="text-align:center">否</td>
-<td style="text-align:center">否（通常不作为指定转发者）</td>
-<td style="text-align:left">只读</td>
+<td style="text-align:center">干净（<code>clean</code>）</td>
+<td style="text-align:left">只读（<code>read only</code>）</td>
 </tr>
 <tr>
 <td style="text-align:center"><strong>I</strong></td>
-<td style="text-align:center">—</td>
-<td style="text-align:center">—</td>
-<td style="text-align:center">—</td>
+<td style="text-align:center">否（无效）</td>
 <td style="text-align:center">否</td>
-<td style="text-align:left">无权限</td>
+<td style="text-align:center">无效</td>
+<td style="text-align:left">无权限（<code>none</code>）</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>权限强度严格偏序</strong>：
-\[M \;>\; E \;>\; O \;>\; F \;>\; S \;>\; I\]
-即：直接读写（<code>M</code>） $>$ 静默升级（<code>E</code>） $>$ 读且负责脏数据转发（<code>O</code>） $>$ 读且负责洁净转发（<code>F</code>） $>$ 纯只读（<code>S</code>） $>$ 无权限（<code>I</code>）。</p>
+<p><strong>权限强度排序（Permission strength）</strong>：</p>
+<p>\[M \;>\; E \;>\; O \;>\; F \;>\; S \;>\; I\]</p>
+<p>等价语义排序为：
+\[\text{可读/写} \;>\; \text{静默升级} \;>\; \text{可读（仅更新协议可写并须更新他核）} \;>\; \text{可读/供给他核} \;>\; \text{只读} \;>\; \text{无权限}\]</p>
+<p><strong>底部致谢标注</strong>：图表来源 Georgia Tech CS4290/6290，Prof. Tom Conte、Brian Railing 等。</p>
 <hr>
-<h2 id="多级缓存层次结构与包含性维护">多级缓存层次结构与包含性维护</h2>
-<p>在真实的现代多核处理器（如包含 L1、L2、共享 L3 的 Intel Core 架构）中，每个核心内部存在多级私有缓存，这给监听协议带来了新的工程挑战：<strong>核心在 L1 缓存中对数据所做的修改，对于负责监听外部互连总线的 L2 缓存控制器可能是不可见的。</strong></p>
-<p>让 L1 和 L2 各自独立监听片上互连虽然可行，但效率极低（会使总线监听流量直接冲刷高速 L1 的标签端口，干扰核心正常访存）。更优的工程方案是维护<strong>缓存包含性（Cache Inclusion Property）</strong>。</p>
-<h3 id="包含性inclusion的定义与作用">包含性（Inclusion）的定义与作用</h3>
+<h2 id="七多级缓存层次与包含性维护slides-4146">七、多级缓存层次与包含性维护（Slides 41–46）</h2>
+<h3 id="slide-41-现实架构多级缓存层次结构">Slide 41 · 现实架构——多级缓存层次结构</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-41.jpg" alt="Slide 41：现实架构——多级缓存层次结构" loading="lazy" /><figcaption>Slide 41：现实架构——多级缓存层次结构</figcaption></figure>
+<p><strong>现实情况：多级缓存层次结构（Reality: multi-level cache hierarchies）</strong></p>
+<p>左侧重现 Intel Core i7 的四核多级缓存结构（每核配有私有 L1 数据缓存与私有 L2 缓存，通过环形互连共享分体式 L3 缓存）；右侧指出核心挑战与两种候选设计：</p>
 <ul>
-<li><strong>内容包含</strong>：离处理器更近的缓存（L1）中的所有缓存行，必须是离处理器更远的缓存（L2）中缓存行的子集（$\text{L1} \subseteq \text{L2}$）。由此，所有涉及 L1 的外部一致性事务必然也涉及 L2，<strong>只需让 L2 监听互连总线即可过滤绝大多数无关监听</strong>。</li>
-<li><strong>状态包含</strong>：如果某缓存行在 L1 中处于独占已修改态（<code>M</code>），则它在 L2 中也必须处于 <code>M</code> 态。这使得 L2 无需查询 L1 即可判断一条总线请求是否命中了 L1 中的脏行。</li>
-</ul>
-<h3 id="反例l2-容量大于-l1-就能自动保证包含性吗">反例：L2 容量大于 L1 就能自动保证包含性吗？</h3>
-<p><strong>不能！</strong> 考虑以下反例（Slide 43）：</p>
-<ul>
-<li>设 L2 容量是 L1 的 2 倍，L1 与 L2 拥有相同的缓存行大小，均为 2 路组相联，且均采用 <strong>LRU（最近最少使用）</strong> 替换策略；</li>
-<li>设缓存行 <code>A</code>、<code>B</code>、<code>C</code> 映射到 L1 的同一个组（Set 0），同时也映射到 L2 的同一个组（Set 0）。</li>
-<li>执行序列：
+<li><strong>挑战</strong>：在一级缓存（L1）中对数据所做的修改，对于负责监听互连的二级缓存（L2）控制器而言可能是<strong>不可见的</strong>。（注：幻灯片原文 <code>than snoops</code> 为 <code>that snoops</code> 笔误。）</li>
+<li><strong>在多级缓存层次中，监听机制应当如何工作？</strong>
 <ol>
-<li>处理器访问 <code>A</code>（L1、L2 均缺失）$\rightarrow$ <code>A</code> 进入 L1 Set 0 与 L2 Set 0；</li>
-<li>处理器访问 <code>B</code>（L1、L2 均缺失）$\rightarrow$ <code>B</code> 进入 L1 Set 0 与 L2 Set 0；</li>
-<li>处理器<strong>反复多次访问 <code>A</code></strong> $\rightarrow$ 全部在 L1 命中！L1 更新了 LRU 顺序（<code>A</code> 为最近使用，<code>B</code> 为最久未使用），但这些命中<strong>根本没有访问 L2</strong>，因此 L2 内部的 LRU 顺序并未更新（在 L2 看来 <code>A</code> 依然是最久未使用）；</li>
-<li>处理器访问 <code>C</code>（L1、L2 均缺失）$\rightarrow$ L1 替换掉 <code>B</code>，而 L2 却替换掉 <code>A</code>！</li>
+<li>让<strong>所有层级的所有缓存</strong>各自独立监听互连？（效率低下，严重干扰 L1 访存带宽）</li>
+<li>维护“<strong>包含性（inclusion）</strong>”属性。</li>
 </ol>
 </li>
-<li>结果：<code>A</code> 留在了 L1 中，却已从 L2 中被驱逐——<strong>包含性遭到破坏！</strong></li>
-</ul>
-<h3 id="硬件维护包含性的两大机制">硬件维护包含性的两大机制</h3>
-<p>为在真实多级缓存中强制维持包含性，硬件需在 L2 缓存行元数据中引入额外状态位：</p>
-<ol>
-<li><strong>处理失效传播（<code>&quot;in L1&quot;</code> 位，Slide 44）</strong>：
-<ul>
-<li>当 L2 中的缓存行 <code>X</code> 因监听到他核 <code>BusRdX</code>（或 L2 容量替换）而必须失效时，必须同步将 L1 中的 <code>X</code> 也反向失效（Back-Invalidation）；</li>
-<li>为此，每个 L2 缓存行增加一个 <strong><code>&quot;in L1&quot;</code> 位</strong>，记录该行当前是否也存在于 L1 中。只有当该位为 1 时，L2 才向 L1 发送反向失效请求，避免对 L1 产生无谓干扰。</li>
-</ul>
-</li>
-<li><strong>处理写回 L1 的写命中（<code>&quot;modified-but-stale&quot;</code> 位，Slide 45）</strong>：
-<ul>
-<li>假设 L1 为写回缓存。当处理器对 <code>X</code> 产生 L1 写命中时，最新数据仅存在于 L1 中；此时 L2 中的 <code>X</code> 在一致性协议里虽然标记为 <code>M</code> 态，但 L2 存放的数据本体其实是<strong>过时的（Stale）</strong>；</li>
-<li>当另一核读取 <code>X</code> 触发 L2 监听到 <code>BusRd</code> 要求执行 <code>Flush X</code> 时，L2 不能直接把自己的旧数据刷出去，而必须先向 L1 索取真实最新数据；</li>
-<li>因此在 L2 中增设一个 <strong><code>&quot;modified-but-stale&quot;</code> 位</strong>：只要该位被置位，L2 在执行 <code>Flush</code> 前就必须先从 L1 回收最新数据。</li>
-</ul>
-</li>
-</ol>
-<h3 id="实现一致性的硬件代价与-gpu-架构取舍slide-46">实现一致性的硬件代价与 GPU 架构取舍（Slide 46）</h3>
-<ul>
-<li>每个缓存都必须持续监听并响应互连总线上的全部一致性广播；</li>
-<li>监听广播会在片上互连网络产生额外流量，当核心数大幅扩展时，广播带宽与标签监听端口将成为严重瓶颈；</li>
-<li>绝大多数现代多核 CPU 都实现了硬件缓存一致性；</li>
-<li>迄今为止，<strong>独立 GPU（Discrete GPUs）通常不实现硬件级 L1 缓存一致性</strong>：面向图形渲染与科学计算的高吞吐负载认为全核一致性的硬件开销得不偿失（例如 NVIDIA GPU 采用统一共享 L2 缓存配合全局原子操作来协调跨 SM 通信）；不过最新的 Intel 集成核显（Integrated GPUs）已开始实现硬件缓存一致性。</li>
 </ul>
 <hr>
-<h2 id="缓存一致性对程序员的影响伪共享与缓存行大小权衡">缓存一致性对程序员的影响：伪共享与缓存行大小权衡</h2>
-<p>硬件缓存一致性虽为程序员屏蔽了“读到脏数据”的正确性风险，但一致性协议以<strong>整个缓存行（通常 64 字节）</strong>为粒度传输独占权这一底层事实，仍会以性能悬崖的形式暴露给软件——其中最著名的现象就是<strong>伪共享（False Sharing）</strong>。</p>
-<h3 id="伪共享代码示例与-12-核实测对比slides-4849">伪共享代码示例与 12 核实测对比（Slides 48–49）</h3>
-<p>考虑多线程各自维护独立局部计数器的常见写法：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// 存在严重伪共享风险的写法：相邻线程的计数器紧挨在同一 64B 缓存行内</span>
+<h3 id="slide-42-缓存的包含性inclusion属性">Slide 42 · 缓存的包含性（Inclusion）属性</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-42.jpg" alt="Slide 42：缓存的包含性（Inclusion）属性" loading="lazy" /><figcaption>Slide 42：缓存的包含性（Inclusion）属性</figcaption></figure>
+<p><strong>缓存的包含性属性（Inclusion property of caches）</strong>：</p>
+<ul>
+<li><strong>数据包含</strong>：所有位于更靠近处理器层级缓存中的缓存行，也必然同时存在于更远离处理器层级的缓存中：
+<ul>
+<li>例如，L1 中的全部内容是 L2 内容的<strong>子集</strong>；</li>
+<li>因此，所有与 L1 相关的总线一致性事务必然也与 L2 相关，这样一来<strong>只需由 L2 监听互连</strong>就足够了（大大减轻 L1 的监听过滤负担）。</li>
+</ul>
+</li>
+<li><strong>状态包含</strong>：如果某缓存行在 L1 中处于<strong>拥有状态</strong>（如 MSI/MESI 中的 <code>M</code> 态），那么它在 L2 中也必须处于<strong>拥有状态</strong>：
+<ul>
+<li>这使得 L2 无需向 L1 询问，就能直接判断某条总线事务是否正在请求一个位于 L1 中的已修改缓存行。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-43-l2-容量大于-l1-就能自动保持包含性吗">Slide 43 · L2 容量大于 L1 就能自动保持包含性吗</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-43.jpg" alt="Slide 43：L2 容量大于 L1 就能自动保持包含性吗" loading="lazy" /><figcaption>Slide 43：L2 容量大于 L1 就能自动保持包含性吗</figcaption></figure>
+<p><strong>设问：只要 L2 容量大于 L1，包含性就会自动成立吗？答案：不会！（No!）</strong></p>
+<p><strong>反例构造（Consider this example）</strong>：</p>
+<ul>
+<li>设 L2 缓存容量是 L1 缓存的 <strong>2 倍</strong>；</li>
+<li>设 L1 与 L2 具有相同的缓存行大小，均为 <strong>2 路组相联</strong>（2-way set associative），且均采用 <strong>LRU</strong>（最近最少使用）替换策略；</li>
+<li>设缓存行 <code>A</code>、<code>B</code>、<code>C</code> 映射到 L1 缓存的<strong>同一个组（Set 0）</strong>（且同样映射到 L2 的 Set 0）。</li>
+</ul>
+<p><strong>分步演示与左侧缓存组图示</strong>：</p>
+<ol>
+<li>处理器访问 <code>A</code>（L1 与 L2 均缺失）：<code>A</code> 同时载入 L1 的 Set 0 与 L2 的 Set 0；</li>
+<li>处理器访问 <code>B</code>（L1 与 L2 均缺失）：<code>B</code> 同时载入 L1 的 Set 0 与 L2 的 Set 0；</li>
+<li>处理器<strong>多次反复访问 <code>A</code></strong>（全部在 <strong>L1 中命中</strong>）：L1 的 LRU 记录刷新，标记 <code>A</code> 为最近访问、<code>B</code> 为最久未用；但因为全部被 L1 命中拦截，<strong>L2 根本没有看到这些对 <code>A</code> 的访问</strong>，在 L2 的视角里 <code>A</code> 反而是最久未用的！</li>
+<li>处理器现在访问 <code>C</code>，触发 L1 与 L2 同时缺失。由于 L1 与 L2 看到的访问历史不同，二者会选择替换掉<strong>不同的行</strong>：
+<ul>
+<li><strong>L1（Set 0）</strong>：替换掉 <strong><code>B</code></strong>（图中 <code>B</code> 处打红色叉号 <code>✘</code>），保留 <code>A</code> 和 <code>C</code>；</li>
+<li><strong>L2（Set 0）</strong>：替换掉 <strong><code>A</code></strong>（图中 <code>A</code> 处打红色叉号 <code>✘</code>），保留 <code>B</code> 和 <code>C</code>。</li>
+</ul>
+</li>
+<li><strong>结果</strong>：<code>A</code> 存在于 L1 却已不在 L2 中——<strong>包含性被破坏！</strong></li>
+</ol>
+<hr>
+<h3 id="slide-44-维护包含性处理失效传播">Slide 44 · 维护包含性——处理失效传播</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-44.jpg" alt="Slide 44：维护包含性——处理失效传播" loading="lazy" /><figcaption>Slide 44：维护包含性——处理失效传播</figcaption></figure>
+<p><strong>维护包含性：处理失效操作（Maintaining inclusion: handling invalidations）</strong></p>
+<p><strong>图示与机制说明</strong>：</p>
+<ul>
+<li>架构自上而下为：<code>Processor</code> — <code>L1 Cache</code> — <code>L2 Cache</code> — <code>Interconnect</code>。</li>
+<li>当 L2 缓存监听到来自其他缓存的 <code>BusRdX</code>（图中蓝虚线箭头 <code>BusRdX / --</code>）并导致 L2 中的缓存行 <code>X</code> 被失效（红叉 <code>✘</code>）时：
+<ul>
+<li>必须同时将 L1 中的缓存行 <code>X</code> 也置为<strong>无效</strong>（图中 L2 指向 L1 的红色箭头 <code>Invalidate</code>，L1 中的 <code>X</code> 亦标红叉 <code>✘</code>）。</li>
+</ul>
+</li>
+<li><strong>一种硬件实现方案</strong>：在 L2 的每一条缓存行中增加一个额外的状态位——<strong>“在 L1 中（in L1）”位</strong>，用于指示该缓存行是否也存在于 L1 缓存中。</li>
+<li>该状态位告诉 L2：当某缓存行因一致性流量（或 L2 替换）被失效时，是否需要将该失效操作向上传播至 L1（从而避免对不在 L1 中的行产生无谓的 L1 反向探测开销）。</li>
+</ul>
+<hr>
+<h3 id="slide-45-维护包含性处理-l1-写命中与脏数据回溯">Slide 45 · 维护包含性——处理 L1 写命中与脏数据回溯</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-45.jpg" alt="Slide 45：维护包含性——处理 L1 写命中与脏数据回溯" loading="lazy" /><figcaption>Slide 45：维护包含性——处理 L1 写命中与脏数据回溯</figcaption></figure>
+<p><strong>维护包含性：L1 写命中情形（Maintaining inclusion: L1 write hit）</strong></p>
+<p><strong>图示与机制说明</strong>：</p>
+<ul>
+<li>假设 L1 是<strong>写回</strong>（write-back）缓存。处理器向缓存行 <code>X</code> 执行写入，并发生 <strong>L1 写命中</strong>。</li>
+<li>此时，在一致性协议中，L2 缓存里的行 <code>X</code> 虽然处于<strong>已修改（modified）状态</strong>，但 L2 内部保存的数据副本实际上是<strong>过期的（stale data）</strong>（最新值仅在 L1 中）！</li>
+<li>当一致性协议要求从 L2 刷出行 <code>X</code> 时（例如另一处理器加载 <code>X</code>，图中互连向 L2 发起蓝虚线 <code>BusRd / Flush X</code>），L2 缓存必须先向 L1 <strong>请求最新的真实数据</strong>（图中 L1 向 L2 发出红色箭头 <code>Flush X</code>）。</li>
+<li><strong>硬件扩展方案</strong>：在 L2 的每条缓存行上再增加一个状态位——<strong>“已修改但过期（modified-but-stale）”位</strong>（图示 L2 行旁并列标注 <code>&quot;in L1&quot; bit</code> 与 <code>&quot;modified-but-stale&quot; bit</code>）。
+<ul>
+<li>凡是刷出一个带有 <code>modified-but-stale</code> 标记的 L2 缓存行时，L2 控制器必须先从 L1 取回真实最新数据，再对外刷出。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-46-实现缓存一致性的硬件开销与架构取舍">Slide 46 · 实现缓存一致性的硬件开销与架构取舍</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-46.jpg" alt="Slide 46：实现缓存一致性的硬件开销与架构取舍" loading="lazy" /><figcaption>Slide 46：实现缓存一致性的硬件开销与架构取舍</figcaption></figure>
+<p><strong>实现一致性的硬件影响（HW implications of implementing coherence）</strong>：</p>
+<ul>
+<li>每个缓存都必须持续监听并响应在互连上广播的<strong>所有一致性流量</strong>。</li>
+<li>互连上会引入<strong>额外的协议流量</strong>：
+<ul>
+<li>当系统扩展到<strong>更高核心数</strong>时，这部分广播开销可能变得极其显著。</li>
+</ul>
+</li>
+<li>绝大多数现代<strong>多核 CPU</strong> 都实现了硬件缓存一致性。</li>
+<li>迄今为止，<strong>独立 GPU</strong>（discrete GPUs）通常不实现缓存一致性：
+<ul>
+<li>长期以来，学术界与工业界认为对图形渲染与科学计算类负载而言，维护全缓存一致性的硬件开销得不偿失（NVIDIA GPU 采用单一共享 L2 缓存 + 全局原子内存操作来提供协调）；</li>
+<li>不过，最新的 <strong>Intel 集成 GPU</strong>（Integrated GPUs）已经实现了缓存一致性。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="八缓存一致性对程序员的影响与伪共享slides-4754">八、缓存一致性对程序员的影响与伪共享（Slides 47–54）</h2>
+<h3 id="slide-47-专题引入缓存一致性对程序员的影响">Slide 47 · 专题引入——缓存一致性对程序员的影响</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-47.jpg" alt="Slide 47：专题引入——缓存一致性对程序员的影响" loading="lazy" /><figcaption>Slide 47：专题引入——缓存一致性对程序员的影响</figcaption></figure>
+<p><strong>章节过渡页</strong>：<strong>缓存一致性对程序员的影响（Implications of cache coherence to the programmer）</strong>。</p>
+<p>本节探讨底层的硬件缓存一致性抽象会在何种编程模式下“泄露”给软件开发者，并引发显著的性能退化。</p>
+<hr>
+<h3 id="slide-48-伪共享引发的人为通信">Slide 48 · 伪共享引发的人为通信</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-48.jpg" alt="Slide 48：伪共享引发的人为通信" loading="lazy" /><figcaption>Slide 48：伪共享引发的人为通信</figcaption></figure>
+<p><strong>由伪共享引发的人为通信（Artifactual communication via false sharing）</strong></p>
+<p><strong>问题 1：下面这段代码存在什么潜在的性能问题？</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// allocate per-thread variable for local per-thread accumulation</span>
 <span class="hljs-type">int</span> myPerThreadCounter[NUM_THREADS];
 </code></pre>
-<p>改进方式是通过填充（Padding）将每个线程的状态对齐并隔离到独立的缓存行中：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// 通过缓存行填充消除伪共享</span>
+<p><em>解析</em>：每个 <code>int</code> 仅占 4 字节，而典型缓存行大小为 64 字节，因此相邻的最多 16 个线程的私有计数器会被紧凑地排布在<strong>同一个缓存行</strong>中。尽管逻辑上各线程各写各的变量、毫无数据共享，但在硬件层面却会频繁触发跨核缓存行失效与所有权争夺。</p>
+<p><strong>问题 2：为什么下面这种写法会好得多？</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// allocate per thread variable for local accumulation</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">PerThreadState</span> {</span>
     <span class="hljs-type">int</span> myPerThreadCounter;
     <span class="hljs-type">char</span> padding[CACHE_LINE_SIZE - <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>)];
 };
 PerThreadState myPerThreadCounter[NUM_THREADS];
 </code></pre>
-<p>下面是课堂演示的完整 <code>pthread</code> 基准程序（注意 <code>volatile int*</code> 用于阻止编译器将循环累加优化到寄存器中，确保每次迭代真实发射内存读写）：</p>
+<p><em>解析</em>：通过填充数组 <code>padding</code> 将每个线程的状态结构体补齐到一整个 <code>CACHE_LINE_SIZE</code>（缓存行大小），迫使不同线程的计数器落在<strong>彼此独立的缓存行</strong>上，彻底消除了跨核缓存行乒乓争用。</p>
+<hr>
+<h3 id="slide-49-伪共享实测演示">Slide 49 · 伪共享实测演示</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-49.jpg" alt="Slide 49：伪共享实测演示" loading="lazy" /><figcaption>Slide 49：伪共享实测演示</figcaption></figure>
+<p><strong>演示：伪共享（Demo: false sharing）</strong></p>
+<p>各工作线程反复递增各自的线程私有计数器（右侧大括号标注：<em>threads update a per-thread counter many times</em>）：</p>
 <pre><code class="hljs language-c"><span class="hljs-type">void</span>* <span class="hljs-title function_">worker</span><span class="hljs-params">(<span class="hljs-type">void</span>* arg)</span> {
     <span class="hljs-keyword">volatile</span> <span class="hljs-type">int</span>* counter = (<span class="hljs-type">int</span>*)arg;
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; MANY_ITERATIONS; i++)
         (*counter)++;
     <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
 }
-
-<span class="hljs-type">void</span> <span class="hljs-title function_">test1</span><span class="hljs-params">(<span class="hljs-type">int</span> num_threads)</span> {
+</code></pre>
+<p><strong>对比实验一（<code>test1</code>——存在伪共享，紧凑数组）</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">test1</span><span class="hljs-params">(<span class="hljs-type">int</span> num_threads)</span> {
     <span class="hljs-type">pthread_t</span> threads[MAX_THREADS];
     <span class="hljs-type">int</span> counter[MAX_THREADS];
+
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_threads; i++)
         pthread_create(&amp;threads[i], <span class="hljs-literal">NULL</span>, &amp;worker, &amp;counter[i]);
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_threads; i++)
         pthread_join(threads[i], <span class="hljs-literal">NULL</span>);
 }
-
-<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">padded_t</span> {</span>
+</code></pre>
+<ul>
+<li>在 12 核系统上以 <code>num_threads = 12</code> 运行的耗时：<strong>5.1 秒（5.1 sec）</strong>。</li>
+</ul>
+<p><strong>对比实验二（<code>test2</code>——消除伪共享，按缓存行填充对齐）</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">padded_t</span> {</span>
     <span class="hljs-type">int</span> counter;
     <span class="hljs-type">char</span> padding[CACHE_LINE_SIZE - <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>)];
 };
@@ -902,114 +1580,381 @@ PerThreadState myPerThreadCounter[NUM_THREADS];
 <span class="hljs-type">void</span> <span class="hljs-title function_">test2</span><span class="hljs-params">(<span class="hljs-type">int</span> num_threads)</span> {
     <span class="hljs-type">pthread_t</span> threads[MAX_THREADS];
     <span class="hljs-type">padded_t</span> counter[MAX_THREADS];
+
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_threads; i++)
         pthread_create(&amp;threads[i], <span class="hljs-literal">NULL</span>, &amp;worker, &amp;(counter[i].counter));
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_threads; i++)
         pthread_join(threads[i], <span class="hljs-literal">NULL</span>);
 }
 </code></pre>
-<p><strong>12 核系统实测结果（<code>num_threads = 12</code>）</strong>：</p>
 <ul>
-<li><code>test1</code>（紧凑数组，存在伪共享）：<strong>5.1 秒</strong>；</li>
-<li><code>test2</code>（按缓存行填充，消除伪共享）：<strong>2.1 秒</strong>（性能提升约 <strong>2.43 倍</strong>）。</li>
-</ul>
-<h3 id="伪共享的本质纯人为通信artifactual-communication">伪共享的本质：纯人为通信（Artifactual Communication）</h3>
-<ul>
-<li><strong>定义</strong>：两个或多个处理器写入<strong>完全不同的内存地址</strong>，但这些地址恰好映射到<strong>同一个缓存行</strong>中；</li>
-<li><strong>后果</strong>：该缓存行在各写入处理器的私有缓存之间剧烈“乒乓弹跳（Ping-Pong）”，引发海量 <code>BusRdX</code> 失效与脏行刷新流量；</li>
-<li><strong>本质</strong>：算法逻辑上各线程之间没有任何<strong>固有通信（Inherent Communication）</strong>，这些互连流量 100% 属于由底层缓存行粒度引发的<strong>人为通信（Artifactual Communication）</strong>。</li>
-</ul>
-<h3 id="缓存行大小对不同缺失类型的影响slide-51">缓存行大小对不同缺失类型的影响（Slide 51）</h3>
-<p>依据 Culler、Singh 与 Gupta 对 1 MB 缓存的仿真评估（缓存行大小从 8 B 递增至 256 B，涵盖 Barnes-Hut、Radiosity、Ocean Sim、Radix Sort 四个典型并行应用），总缺失率可拆解为五类：<strong>冷缺失（Cold）</strong>、<strong>容量/冲突缺失（Capacity/Conflict）</strong>、<strong>真共享缺失（True Sharing）</strong>、<strong>伪共享缺失（False Sharing）</strong>与<strong>升级缺失（Upgrade）</strong>：</p>
-<ul>
-<li>随着缓存行从 8 B 增大，<strong>冷缺失与真共享缺失</strong>因空间局部性增强而下降；</li>
-<li>但当缓存行进一步增大至 64 B、128 B、256 B 时，<strong>伪共享缺失率</strong>会急剧飙升——在 <strong>Radix Sort</strong> 中尤为极端，256 B 缓存行下伪共享主导总缺失率飙升至 10%–12% 量级（而 Barnes-Hut 与 Radiosity 总缺失率位于 0%–0.6% 量级）。</li>
-</ul>
-<h3 id="案例解析并行基数排序parallel-radix-sort中的伪共享">案例解析：并行基数排序（Parallel Radix Sort）中的伪共享</h3>
-<figure class="book-figure"><img src="../assets/images/10_cachecoherence_s52.png" alt="并行基数排序示意图：对 N 个 b 位整数按每轮 r 位（基数 2^r = 16）分桶，展示 P0–P3 将输入元素分散写入输出数组时如何引发大量伪共享" loading="lazy" /><figcaption>并行基数排序示意图：对 N 个 b 位整数按每轮 r 位（基数 2^r = 16）分桶，展示 P0–P3 将输入元素分散写入输出数组时如何引发大量伪共享</figcaption></figure>
-<p>如图（Slide 52）所示，对包含 $N$ 个 $b$ 位整数的数组执行并行基数排序（图中取每轮 $r = 4$ 位，基数 $= 2^4 = 16$，从最低有效位 LSB 到最高有效位共进行 $\lceil b/r \rceil$ 轮串行外层循环）：</p>
-<ol>
-<li>在每一轮的并行阶段，每个处理器独立将其分片内的元素按当前 $r$ 位键值排序，并统计落入各桶（共 $2^r$ 个桶）的元素数量；</li>
-<li>汇总各处理器的局部计数，通过前缀和计算出每个处理器在每个全局桶中的写入起始偏移；</li>
-<li>各处理器并行将各自的元素写入输出数组的对应目标位置。</li>
-</ol>
-<p><strong>伪共享成因与规模效应</strong>：在分散写回（Scatter Write）阶段，不同处理器向同一桶（或相邻桶边界）写入各自独立的输出槽位；若单个处理器在某一桶中分得的连续输出区域小于一个缓存行，多个处理器就会同时写入同一缓存行，引发严重的伪共享。随着输入数组总规模 $N$ 增大，每个处理器在各桶内的连续写入段变长，跨缓存行重叠比例降低，伪共享随之减弱。</p>
-<h3 id="关于伪共享的工程实践建议slide-53">关于伪共享的工程实践建议（Slide 53）</h3>
-<ul>
-<li>在许多实际并行工作负载中，伪共享仅占总缓存缺失的一小部分；</li>
-<li>应借助性能剖析工具（Profiling Tools）将实测结果与理论预期对比，仅当观察到显著偏离且确认为缓存行争用时再做精细化填充优化（管理伪共享需要权衡空间开销与代码复杂度）；</li>
-<li>在并行程序设计中，同步开销、固有通信量与算法设计依然是更核心的性能决定因素。</li>
-</ul>
-<h3 id="监听式缓存一致性总结slide-54">监听式缓存一致性总结（Slide 54）</h3>
-<ul>
-<li>缓存一致性问题根源于单一共享地址空间的逻辑抽象与分布式物理存储（主存 + 多份本地缓存副本）之间的矛盾；</li>
-<li>监听协议通过将所有可能影响一致性的缓存操作广播给全系统所有缓存控制器来协同维护一致性；</li>
-<li>硬件架构师的挑战在于压低一致性协议的带宽与延迟开销，软件开发者的挑战在于规避伪共享等人为通信；</li>
-<li><strong>监听协议的根本可扩展性瓶颈在于全系统广播能力</strong>——下一讲将介绍如何通过<strong>基于目录（Directory-Based）</strong>的方案突破核心数扩展上限。</li>
+<li>在 12 核系统上以 <code>num_threads = 12</code> 运行的耗时：<strong>2.1 秒（2.1 sec）</strong>（仅通过结构体填充便取得约 $2.4\times$ 的加速！）。</li>
 </ul>
 <hr>
-<h2 id="进阶扩展写更新协议dragon失效与更新对比及-nvidia-gpu-缓存模型">进阶扩展：写更新协议（Dragon）、失效与更新对比及 NVIDIA GPU 缓存模型</h2>
-<blockquote>
-<p>本节对应原讲义 Bonus Material（Slides 55–62，面向课程项目与系统工程拓展）。</p>
-</blockquote>
-<h3 id="基于更新的一致性协议update-based-coherence">基于更新的一致性协议（Update-Based Coherence）</h3>
-<p>前述 MSI / MESI / MOESI 均属于<strong>基于失效（Invalidation-Based）</strong>的协议：写入前必须独占该行并令他核副本失效。这种设计的潜在代价在于：（1）他核后续再读时必须重新拉取整条缓存行，消耗互连带宽；（2）对伪共享高度敏感。</p>
-<p><strong>基于更新的协议</strong>则另辟蹊径：当某核写入共享缓存行时，不失效其他核的副本，而是直接将新写入的数据值广播到总线上，让所有持有该行的其他缓存就地更新本地副本。尽管现代主流多核 CPU（Intel、AMD）均采用失效协议，理解两者的架构差异仍至关重要。</p>
-<h3 id="dragon-写回更新协议slides-5758">Dragon 写回更新协议（Slides 57–58）</h3>
-<figure class="book-figure"><img src="../assets/images/10_cachecoherence_s57.png" alt="Dragon 写回更新协议核心定义：包含 E、SC、SM、M 四种状态及处理器操作与总线更新事务 BusUpd" loading="lazy" /><figcaption>Dragon 写回更新协议核心定义：包含 E、SC、SM、M 四种状态及处理器操作与总线更新事务 BusUpd</figcaption></figure>
-<p>经典的 <strong>Dragon 写回更新协议</strong> 包含四种状态（<strong>注意：协议本身没有 Invalid 状态</strong>，因为缓存行一旦载入绝不会被远端写操作失效，仅在首次加载前可视作不在缓存中）：</p>
+<h3 id="slide-50-伪共享机理与二维划分示意">Slide 50 · 伪共享机理与二维划分示意</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-50.jpg" alt="Slide 50：伪共享机理与二维划分示意" loading="lazy" /><figcaption>Slide 50：伪共享机理与二维划分示意</figcaption></figure>
+<p><strong>伪共享（False sharing）</strong>：</p>
 <ul>
-<li><strong>Exclusive-clean（E，独占洁净态）</strong>：仅当前缓存持有该行，主存数据最新；</li>
-<li><strong>Shared-clean（SC，共享洁净态）</strong>：多个缓存可能持有该行，主存数据<strong>可能最新，也可能过时</strong>（若所有共享者均处于 <code>SC</code> 态，则主存最新；若存在某个共享者处于 <code>SM</code> 态，则主存过时）；</li>
-<li><strong>Shared-modified（SM，共享已修改态）</strong>：多个缓存可能持有该行，主存数据过时。全系统对同一缓存行<strong>最多只有一个缓存处于 <code>SM</code> 态</strong>（其余共享者为 <code>SC</code> 态），该缓存是数据“所有者”，在缓存行被替换出缓存时必须写回主存；</li>
-<li><strong>Modified（M，独占已修改态）</strong>：仅当前缓存持有该行且为脏，主存过时，替换时必须写回主存。</li>
+<li><strong>定义</strong>：两个处理器写入的是<strong>完全不同的内存地址</strong>，但这些地址恰好映射到<strong>同一个缓存行</strong>的情形。</li>
+<li><strong>硬件效应</strong>：该缓存行在执行写操作的多个处理器缓存之间来回“<strong>打乒乓（ping-pongs）</strong>”，由缓存一致性协议引发海量额外通信流量。</li>
+<li><strong>通信本质</strong>：程序逻辑中完全不存在<strong>固有通信（inherent communication）</strong>，这部分开销百分之百属于<strong>人为通信（artifactual communication）</strong>。</li>
+<li><strong>编程启示</strong>：在面向缓存一致架构编写高性能并行程序时，伪共享是必须关注的重要性能因素。</li>
 </ul>
-<p>协议事件包括：</p>
+<p><strong>右侧图示解析</strong>：一个二维网格按竖直中线划分为左半区 <code>P1</code> 与右半区 <code>P2</code>（按行主序存储时，同行相邻元素在内存中连续）。图中蓝色矩形框出跨越 <code>P1</code>/<code>P2</code> 边界的一条水平<strong>缓存行（Cache line）</strong>，其左侧元素归 <code>P1</code> 写入、右侧元素归 <code>P2</code> 写入，从而在划分边界处自然引发伪共享。</p>
+<hr>
+<h3 id="slide-51-缓存行大小对缺失率的影响">Slide 51 · 缓存行大小对缺失率的影响</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-51.jpg" alt="Slide 51：缓存行大小对缺失率的影响" loading="lazy" /><figcaption>Slide 51：缓存行大小对缺失率的影响</figcaption></figure>
+<p><strong>缓存行大小对缺失率的影响（Impact of cache line size on miss rate）</strong></p>
+<p><strong>实验设置</strong>：对容量为 <strong>1 MB</strong> 的缓存进行仿真，横轴为缓存行大小（8、16、32、64、128、256 字节），纵轴为缺失率（Miss Rate %），柱状堆叠自下而上分解为五类缺失：<strong>冷缺失（Cold）</strong>、<strong>容量/冲突缺失（Capacity/Conflict）</strong>、<strong>真共享缺失（True sharing）</strong>、<strong>伪共享缺失（False sharing）</strong> 以及 <strong>权限升级（Upgrade）</strong>。</p>
+<p><em>原图注释</em>：因纵轴刻度差异悬殊，四款典型应用被拆分为左右两张子图展示（图源：Culler、Singh 与 Gupta）：</p>
 <ul>
-<li><strong>本地处理器操作</strong>：<code>PrRd</code>（读命中）、<code>PrWr</code>（写命中）、<code>PrRdMiss</code>（读缺失）、<code>PrWrMiss</code>（写缺失）；</li>
-<li><strong>总线事务</strong>：<code>BusRd</code>（总线读）、<code>flush</code>（提供缓存行数据）、<code>BusUpd</code>（总线广播更新新写入的数据字）。</li>
-</ul>
-<p><strong>Dragon 协议状态转换关系（Slide 58）</strong>：</p>
+<li><strong>左图（纵轴范围 0%–0.6%）</strong>：
 <ul>
-<li><strong>首次加载（缺失进入）</strong>：
-<ul>
-<li><code>PrRdMiss</code>：发出 <code>BusRd</code>。若无他核共享进入 <strong><code>E</code></strong>；若有他核共享进入 <strong><code>SC</code></strong>；</li>
-<li><code>PrWrMiss</code>：发出 <code>BusRd</code>。若无他核共享进入 <strong><code>M</code></strong>；若有他核共享，则在读入后追加发出 <code>BusUpd</code> 广播更新，并进入 <strong><code>SM</code></strong>。</li>
+<li><strong>Barnes-Hut</strong>：总缺失率极低（&lt; 0.1%），随着缓存行从 8B 增至 64B，真共享与总缺失率先下降，至 128B–256B 时伪共享占比轻微抬头。</li>
+<li><strong>Radiosity</strong>：总缺失率从 8B 时的约 0.21% 随行长增大降至 64B–256B 时的约 0.11%–0.12%；行长增大有效削减了冷缺失与真共享缺失，但伪共享缺失占比随之增加。</li>
 </ul>
 </li>
-<li><strong>处于 <code>E</code> 态</strong>：<code>PrRd / --</code> 留 <code>E</code>；<code>PrWr / --</code> 静默转 <strong><code>M</code></strong>；监听 <code>BusRd / --</code> 转 <strong><code>SC</code></strong>。</li>
-<li><strong>处于 <code>M</code> 态</strong>：<code>PrRd / --</code>、<code>PrWr / --</code> 留 <code>M</code>；监听 <code>BusRd / Flush</code> 转 <strong><code>SM</code></strong>。</li>
-<li><strong>处于 <code>SC</code> 态</strong>：<code>PrRd / --</code> 留 <code>SC</code>；监听 <code>BusRd / --</code> 留 <code>SC</code>；监听 <code>BusUpd / Update local line</code> 留 <code>SC</code>；本地 <code>PrWr / BusUpd</code>：若无他核共享转 <strong><code>M</code></strong>，若有他核共享转 <strong><code>SM</code></strong>。</li>
-<li><strong>处于 <code>SM</code> 态</strong>：<code>PrRd / --</code> 留 <code>SM</code>；监听 <code>BusRd / Flush</code> 留 <code>SM</code>；监听 <code>BusUpd / Update local line</code>（说明另一核写入成为新所有者）转 <strong><code>SC</code></strong>；本地 <code>PrWr / BusUpd</code>：若无他核共享转 <strong><code>M</code></strong>，若有他核共享留 <strong><code>SM</code></strong>。</li>
-<li><strong>替换说明</strong>：当处于 <code>SM</code> 或 <code>M</code> 态的缓存行被替换出缓存时，必须将其刷写回主存。</li>
+<li><strong>右图（纵轴范围 0%–12%）</strong>：
+<ul>
+<li><strong>Ocean Sim</strong>：总缺失率从 8B 时的约 2.5% 一路单调下降至 256B 时的约 0.55%，大缓存行带来的空间局部性收益远超微小的伪共享增长。</li>
+<li><strong>Radix Sort（基数排序）</strong>：呈现最戏剧化的 U 型反转——8B 时冷缺失与真共享缺失极高（总缺失率超 10%）；随行长增至 64B 时降至最低点（约 2.1%）；但继续增大至 128B（约 3.5%）与 256B（约 5.0%）时，<strong>伪共享缺失急剧暴涨</strong>并几乎主导全部缺失率！</li>
 </ul>
-<h3 id="失效协议-vs-更新协议实证对比slides-5961">失效协议 vs. 更新协议实证对比（Slides 59–61）</h3>
-<p>直观上看，如果其他处理器在写操作发生后很快又要读取同一数据，更新协议似乎更占优势；但在两种常见场景下，更新协议会付出惨重代价：</p>
+</li>
+</ul>
+<hr>
+<h3 id="slide-52-并行基数排序中的伪共享案例">Slide 52 · 并行基数排序中的伪共享案例</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-52.jpg" alt="Slide 52：并行基数排序中的伪共享案例" loading="lazy" /><figcaption>Slide 52：并行基数排序中的伪共享案例</figcaption></figure>
+<p><strong>$b$ 位整数的并行基数排序（Parallel radix sort of b-bit numbers）</strong></p>
+<p><strong>问题规模与位划分图示</strong>：</p>
+<ul>
+<li>对包含 $N$ 个 $b$ 位整数的数组排序；本例中取基数 $\text{radix} = 2^4 = 16$（即每组 $r = 4$ 位）。</li>
+<li>左侧位带图示将一个 $b$ 位数从最低有效位（LSB）到最高有效位切分为多个 $r$ 位分组：最右侧 $r$ 位作为第 <code>0</code> 轮迭代的排序键（sort key in iter 0），最左侧 $r$ 位作为第 $\lceil b/r \rceil - 1$ 轮迭代的排序键。</li>
+</ul>
+<p><strong>并行算法伪代码（右侧）</strong>：</p>
+<pre><code class="hljs language-text">For each group of r bits: (serial loop)
+    In parallel, on each processor:
+        Sort elements by r-bit value
+        Compute number of elements in each bin (2^r bins)
+    Aggregate per-processor counts to compute bin starts
+    Write elements to appropriate position
+</code></pre>
+<p><em>(中文说明：外层按每个 $r$ 位分组串行迭代；每轮中各处理器并行按当前 $r$ 位值对本地元素排序并统计落入 $2^r$ 个桶的元素计数；随后汇总各处理器计数以计算每个桶的全局起始偏移；最后将元素写回输出数组对应位置。)</em></p>
+<p><strong>底部散射写入图示与伪共享成因</strong>：</p>
+<ul>
+<li>输入数组（Input）均匀切分给 <code>P0</code>、<code>P1</code>、<code>P2</code>、<code>P3</code>；在最后一步写回输出数组（Output）时，图中以彩色箭头展示 <code>P2</code> 将其持有的不同桶元素分散写入输出数组中各个桶的对应区段。</li>
+<li>由于所有处理器同时向输出数组中相邻的桶区间（乃至同一桶内相邻的每处理器子区间）执行写操作，如果数组规模不大或桶内每个处理器分配的区间较短，不同处理器的写入极易落入<strong>同一个缓存行</strong>。</li>
+<li><strong>底部结论</strong>：
+<ul>
+<li>该步骤具有产生<strong>大量伪共享</strong>的潜力（Potential for lots of false sharing）；</li>
+<li>随着数组规模 $N$ 的增大，每个处理器在各个桶中占有的连续元素变多，<strong>伪共享程度随之下降</strong>（False sharing decreases with increasing array size）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-53-应对伪共享的工程建议">Slide 53 · 应对伪共享的工程建议</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-53.jpg" alt="Slide 53：应对伪共享的工程建议" loading="lazy" /><figcaption>Slide 53：应对伪共享的工程建议</figcaption></figure>
+<p><strong>关于伪共享的实践建议（False Sharing Advice）</strong>：</p>
+<ul>
+<li><strong>对于许多实际工作负载而言，伪共享仅占缓存缺失的一小部分</strong>：
+<ul>
+<li>回想性能分析工具的使用原则：应当在<strong>实测性能与理论预期出现显著偏差</strong>时，再深入排查伪共享；</li>
+<li>治理伪共享往往需要细致权衡（例如过度填充会降低缓存有效容量、损害空间局部性）。</li>
+</ul>
+</li>
+<li><strong>同步开销、固有通信、算法设计等因素在并行程序中依然占据举足轻重的地位</strong>，切忌本末倒置。</li>
+</ul>
+<hr>
+<h3 id="slide-54-本讲总结基于监听的缓存一致性">Slide 54 · 本讲总结——基于监听的缓存一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-54.jpg" alt="Slide 54：本讲总结——基于监听的缓存一致性" loading="lazy" /><figcaption>Slide 54：本讲总结——基于监听的缓存一致性</figcaption></figure>
+<p><strong>总结：基于监听的缓存一致性（Summary: snooping-based coherence）</strong>：</p>
+<ul>
+<li><strong>缓存一致性问题之所以存在</strong>，是因为“单一共享地址空间”的<strong>抽象</strong>并没有由单一物理存储单元来<strong>实现</strong>：
+<ul>
+<li>存储物理上分布在主存与各处理器本地缓存之中；</li>
+<li>为了追求高性能，数据会被复制到各个本地缓存里。</li>
+</ul>
+</li>
+<li><strong>基于监听的缓存一致性核心思想</strong>：每当发生可能影响一致性的缓存操作时，缓存控制器就向<strong>所有其他缓存控制器广播通知</strong>（broadcasts a notification to all other cache controllers）：
+<ul>
+<li><strong>对硬件架构师的挑战</strong>：最大限度降低一致性实现的硬件与流量开销；</li>
+<li><strong>对软件开发者的挑战</strong>：警惕由一致性协议引发的人为通信（例如<strong>伪共享</strong>）。</li>
+</ul>
+</li>
+<li><strong>可扩展性天花板</strong>：监听式实现的扩展能力受限于“向系统内所有缓存<strong>广播</strong>一致性消息”的能力！
+<ul>
+<li><strong>下讲预告</strong>：下一讲将探讨如何通过<strong>基于目录</strong>（directory-based）的方法扩展缓存一致性。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="九进阶拓展写更新协议与-gpu-缓存架构slides-5562">九、进阶拓展：写更新协议与 GPU 缓存架构（Slides 55–62）</h2>
+<h3 id="slide-55-拓展内容说明">Slide 55 · 拓展内容说明</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-55.jpg" alt="Slide 55：拓展内容说明" loading="lazy" /><figcaption>Slide 55：拓展内容说明</figcaption></figure>
+<p><strong>拓展材料（Bonus Material）</strong>：</p>
+<ul>
+<li>面向课程大作业与项目实践，<strong>不纳入考试范围</strong>（For projects, not exams）。</li>
+</ul>
+<hr>
+<h3 id="slide-56-基于更新的一致性协议简介">Slide 56 · 基于更新的一致性协议简介</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-56.jpg" alt="Slide 56：基于更新的一致性协议简介" loading="lazy" /><figcaption>Slide 56：基于更新的一致性协议简介</figcaption></figure>
+<p><strong>基于更新的一致性协议（Update-based coherence protocols）</strong>：</p>
+<ul>
+<li><strong>此前讨论的均是基于失效（invalidation-based）的协议</strong>：
+<ul>
+<li>核心思想：为了写入某缓存行，缓存必须先取得该行的<strong>独占</strong>（exclusive）访问权（其他缓存将其副本失效）；</li>
+<li>潜在缺点：
+<ul>
+<li>失效之后，其他缓存若再次访问必须重新加载<strong>整条缓存行</strong>（消耗带宽）；</li>
+<li>容易引发<strong>伪共享</strong>问题。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>基于失效的协议是当今最主流的工业设计</strong>：
+<ul>
+<li>你应当理解“基于失效”与“基于更新”两类缓存一致性的核心差异（课程不要求背诵下一页 Dragon 更新协议的细节）；</li>
+<li>不过，为保证知识体系完整，下面我们仍介绍一种经典的基于更新的协议。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-57-dragon-写回更新协议定义">Slide 57 · Dragon 写回更新协议定义</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-57.jpg" alt="Slide 57：Dragon 写回更新协议定义" loading="lazy" /><figcaption>Slide 57：Dragon 写回更新协议定义</figcaption></figure>
+<p><strong>Dragon 写回更新协议（Dragon write-back update protocol）</strong>：</p>
+<ul>
+<li><strong>四种状态</strong>（没有专门的 Invalid 状态，但可以把首次加载之前的空槽位视作无效）：
+<ul>
+<li><strong>独占干净（Exclusive-clean，E）</strong>：仅有唯一一个缓存持有该行，且主存数据是最新的；</li>
+<li><strong>共享干净</strong>（Shared-clean，SC）：多个缓存可能持有该行，主存数据<strong>可能是也可能不是</strong>（may or may not）＊＊ 最新的；</li>
+<li><strong>共享已修改（Shared-modified，SM）</strong>：多个缓存可能持有该行，主存数据<strong>不是</strong>最新的：
+<ul>
+<li>针对同一缓存行，全系统<strong>只能有一个缓存</strong>处于 <code>SM</code> 状态（其他共享缓存处于 <code>SC</code> 状态）；</li>
+<li>处于 <code>SM</code> 状态的缓存是该数据的“<strong>所有者（owner）</strong>”，在缓存行被替换逐出（eviction）时必须将最新数据写回主存；</li>
+</ul>
+</li>
+<li><strong>已修改（Modified，M）</strong>：仅有唯一一个缓存持有该行，该行是脏的，主存数据不是最新的：
+<ul>
+<li>该缓存是数据所有者，在替换时必须更新主存。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>处理器动作（Processor actions）</strong>：<code>PrRd</code>、<code>PrWr</code>、<code>PrRdMiss</code>、<code>PrWrMiss</code>。</li>
+<li><strong>总线事务（Bus transactions）</strong>：总线读（<code>BusRd</code>）、刷出供给（<code>flush</code>，provide line）、总线更新（<code>BusUpd</code>）。</li>
+</ul>
+<p><strong>底部脚注</strong>：＊＊ 为什么 <code>SC</code> 状态下主存“可能是也可能不是”最新的？因为如果所有持有该行的处理器都处于 <code>SC</code> 状态，主存<strong>就是</strong>最新的；但若存在另一个处理器将该行保持在 <code>SM</code> 状态，则主存数据<strong>不是</strong>最新的。</p>
+<hr>
+<h3 id="slide-58-dragon-写回更新协议状态转换图">Slide 58 · Dragon 写回更新协议状态转换图</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-58.jpg" alt="Slide 58：Dragon 写回更新协议状态转换图" loading="lazy" /><figcaption>Slide 58：Dragon 写回更新协议状态转换图</figcaption></figure>
+<p><strong>Dragon 写回更新协议状态转换图</strong></p>
+<p>该图展示了 <code>E</code>、<code>SC</code>、<code>SM</code>、<code>M</code> 四个状态之间的所有本地处理器触发转换（黑实线）与远端监听转换（蓝虚线），以及首次缺失载入该行时的入口箭头：</p>
+<p><strong>1. 缓存缺失载入入口（首次进入协议状态）</strong>：</p>
+<ul>
+<li><code>PrRdMiss / BusRd</code>（无其他共享者） $\rightarrow$ 进入 <strong>E</strong></li>
+<li><code>PrRdMiss / BusRd</code>（存在其他共享者） $\rightarrow$ 进入 <strong>SC</strong></li>
+<li><code>PrWrMiss / BusRd</code>（无其他共享者） $\rightarrow$ 进入 <strong>M</strong></li>
+<li><code>PrWrMiss / BusRd, BusUpd</code>（存在其他共享者） $\rightarrow$ 进入 <strong>SM</strong></li>
+</ul>
+<p><strong>2. 驻留状态间的完整转换表</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">当前状态</th>
+<th style="text-align:left">触发事件 / 执行动作</th>
+<th style="text-align:center">下一状态</th>
+<th style="text-align:left">触发来源与行为说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>E</strong>（exclusive-clean）</td>
+<td style="text-align:left"><code>PrRd / --</code></td>
+<td style="text-align:center"><strong>E</strong></td>
+<td style="text-align:left">本地读命中</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E</strong>（exclusive-clean）</td>
+<td style="text-align:left"><code>PrWr / --</code></td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写命中，静默升级为独占脏态 <strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>E</strong>（exclusive-clean）</td>
+<td style="text-align:left"><code>BusRd / --</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>SC</strong></td>
+<td style="text-align:left">远端读该行，降级为共享干净 <strong>SC</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SC</strong>（shared-clean）</td>
+<td style="text-align:left"><code>PrRd / --</code></td>
+<td style="text-align:center"><strong>SC</strong></td>
+<td style="text-align:left">本地读命中</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SC</strong>（shared-clean）</td>
+<td style="text-align:left"><code>BusUpd / Update local line</code>（蓝虚线自环）</td>
+<td style="text-align:center"><strong>SC</strong></td>
+<td style="text-align:left">监听到远端写更新，原地更新本地副本并保持 <strong>SC</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SC</strong>（shared-clean）</td>
+<td style="text-align:left"><code>PrWr / BusUpd</code>（存在其他共享者）</td>
+<td style="text-align:center"><strong>SM</strong></td>
+<td style="text-align:left">本地写命中：广播更新数据，并接管所有者身份转入 <strong>SM</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SC</strong>（shared-clean）</td>
+<td style="text-align:left"><code>PrWr / BusUpd</code>（无其他共享者）</td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写命中且已无其他共享者：广播后独占进入 <strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SM</strong>（shared-modified）</td>
+<td style="text-align:left"><code>PrRd / --</code></td>
+<td style="text-align:center"><strong>SM</strong></td>
+<td style="text-align:left">本地读命中</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SM</strong>（shared-modified）</td>
+<td style="text-align:left"><code>PrWr / BusUpd</code>（存在其他共享者）</td>
+<td style="text-align:center"><strong>SM</strong></td>
+<td style="text-align:left">本地写命中：广播更新所有共享副本，保持所有者 <strong>SM</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SM</strong>（shared-modified）</td>
+<td style="text-align:left"><code>PrWr / BusUpd</code>（无其他共享者）</td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地写命中且已无其他共享者：转为独占 <strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SM</strong>（shared-modified）</td>
+<td style="text-align:left"><code>BusRd / Flush</code>（蓝虚线自环）</td>
+<td style="text-align:center"><strong>SM</strong></td>
+<td style="text-align:left">远端读该行：由 <code>SM</code> 所有者提供最新行数据，自身保持 <strong>SM</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SM</strong>（shared-modified）</td>
+<td style="text-align:left"><code>BusUpd / Update local line</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>SC</strong></td>
+<td style="text-align:left">另一共享者发起写更新成为新所有者：更新本地副本并降级为 <strong>SC</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（modified）</td>
+<td style="text-align:left"><code>PrRd / --</code>、<code>PrWr / --</code></td>
+<td style="text-align:center"><strong>M</strong></td>
+<td style="text-align:left">本地读/写命中，静默完成</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M</strong>（modified）</td>
+<td style="text-align:left"><code>BusRd / Flush</code>（蓝虚线）</td>
+<td style="text-align:center"><strong>SM</strong></td>
+<td style="text-align:left">远端读该行：提供最新行数据，且转为共享所有者 <strong>SM</strong>（不写回主存）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>底部说明与思考题</strong>：</p>
+<ul>
+<li>图中未显式绘出：当发生缓存行替换（line replacement）时，若该行处于 <strong><code>SM</code></strong> 或 <strong><code>M</code></strong> 状态，缓存必须将其刷写回主存。</li>
+<li><em>思考（Note: there's no invalid state here: why?）</em>：为什么 Dragon 协议中没有“无效”状态？因为写更新协议在任何核写入时都直接通过 <code>BusUpd</code> 将新值推送给所有共享副本，<strong>从不主动失效</strong>其他缓存中的有效行，副本只有在自身容量/冲突替换时才离开缓存。</li>
+</ul>
+<hr>
+<h3 id="slide-59-失效协议与更新协议的权衡比较">Slide 59 · 失效协议与更新协议的权衡比较</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-59.jpg" alt="Slide 59：失效协议与更新协议的权衡比较" loading="lazy" /><figcaption>Slide 59：失效协议与更新协议的权衡比较</figcaption></figure>
+<p><strong>失效协议 vs. 更新协议（Invalidate vs. update-based protocols）</strong>：</p>
+<ul>
+<li><strong>哪一种更好？</strong></li>
+<li><strong>直觉上</strong>：如果共享数据的其他处理器在一次写操作发生后还会<strong>继续访问</strong>该数据，更新协议似乎更占优势（因为数据已提前送达其本地缓存，避免了后续缓存缺失）。</li>
+<li><strong>但更新协议在以下两类场景中会沦为纯粹的开销</strong>：
+<ul>
+<li>数据只是闲置在旧缓存中，<strong>再也不会被其他处理器读取</strong>（例如线程迁移或阶段性数据不再共享，却仍源源不断地广播无用更新）；</li>
+<li>应用程序在另一处理器下一次读取之前，对同一缓存行执行了<strong>多次连续写入</strong>（更新协议每次写都要广播，而失效协议只需首次失效，后续写入全部在本地静默吸收）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-60-失效与更新协议评测缺失率对比">Slide 60 · 失效与更新协议评测——缺失率对比</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-60.jpg" alt="Slide 60：失效与更新协议评测——缺失率对比" loading="lazy" /><figcaption>Slide 60：失效与更新协议评测——缺失率对比</figcaption></figure>
+<p><strong>失效 vs. 更新协议评测：缺失率（Invalidate vs. update evaluation: miss rate）</strong></p>
+<p><strong>实验配置</strong>：仿真 1 MB 缓存、64 字节缓存行，对比四款应用在失效协议（<code>Inv</code>）与更新协议（<code>Upd</code>）下的缺失率（图源：Culler、Singh 与 Gupta），柱状堆叠自下而上依次为 <code>Cold</code>、<code>Capacity/Conflict</code>、<code>True Sharing</code>、<code>False Sharing</code>：</p>
+<ul>
+<li><strong>左图（纵轴 0%–0.5%+）</strong>：
+<ul>
+<li><strong>LU</strong>：<code>Inv</code> 与 <code>Upd</code> 缺失率几乎持平（约 0.07%），基本全为真共享缺失。</li>
+<li><strong>Ocean Sim</strong>：<code>Inv</code> 总缺失率约 0.57%，而 <code>Upd</code> 降至约 0.44%——更新协议大幅削减了真共享缺失，但同时略微推高了容量/冲突缺失（因为不失效旧行导致陈旧行继续占着缓存槽位）。</li>
+<li><strong>Ray Trace</strong>：<code>Upd</code> 总缺失率（约 0.29%）略低于 <code>Inv</code>（约 0.32%）。</li>
+</ul>
+</li>
+<li><strong>右图（纵轴 0%–2.0%+）</strong>：
+<ul>
+<li><strong>Radix Sort</strong>：<code>Upd</code> 总缺失率（约 1.50%）明显低于 <code>Inv</code>（约 2.08%），主要得益于伪共享缺失大幅缩减。</li>
+</ul>
+</li>
+</ul>
+<p><strong>底部悬念设问</strong>：仅看缺失率，似乎每款应用上更新协议都更低或持平——<strong>“那么……更新协议真的更好吗？（So... is update better?）”</strong></p>
+<hr>
+<h3 id="slide-61-失效与更新协议评测互连流量对比">Slide 61 · 失效与更新协议评测——互连流量对比</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-61.jpg" alt="Slide 61：失效与更新协议评测——互连流量对比" loading="lazy" /><figcaption>Slide 61：失效与更新协议评测——互连流量对比</figcaption></figure>
+<p><strong>失效 vs. 更新协议评测：流量开销（Invalidate vs. update evaluation: traffic）</strong></p>
+<p><strong>实验配置</strong>：同样基于 1 MB 缓存、64 字节缓存行仿真，纵轴为<strong>升级/更新率（Upgrade/update rate %）</strong>，对比失效协议中的权限升级频率（<code>Inv</code>）与更新协议中的写更新广播频率（<code>Upd</code>）（图源：Culler、Singh 与 Gupta）：</p>
+<ul>
+<li><strong>左图（纵轴 0%–2.5%）</strong>：
+<ul>
+<li><strong>LU</strong>：两者均接近 0%。</li>
+<li><strong>Ocean Sim</strong>：<code>Inv</code> 升级率仅约 0.22%，而 <code>Upd</code> 更新率飙升至约 <strong>2.25%</strong>（高出一个数量级！）。</li>
+<li><strong>Ray Trace</strong>：<code>Inv</code> 约 0.07%，<code>Upd</code> 约 0.13%。</li>
+</ul>
+</li>
+<li><strong>右图（纵轴 0%–8%）</strong>：
+<ul>
+<li><strong>Radix Sort</strong>：<code>Inv</code> 升级率仅约 0.15%，而 <code>Upd</code> 更新率暴涨至约 <strong>7.8%</strong>（高出约 50 倍！）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>核心结论</strong>：</p>
+<ul>
+<li>当某核在另一核读取前执行多次写入时，更新协议会遭受<strong>灾难性的高互连流量</strong>冲击；</li>
+<li>因此，<strong>当前主流 AMD 与 Intel 处理器所实现的缓存一致性协议全部基于失效机制（invalidation based）</strong>。</li>
+</ul>
+<p><strong>底部脚注</strong>：＊＊ 图表对比的是基于失效协议中的“升级（upgrades）”频率与基于更新协议中的“更新（updates）”频率。</p>
+<hr>
+<h3 id="slide-62-nvidia-gpu-的非一致缓存架构">Slide 62 · NVIDIA GPU 的非一致缓存架构</h3>
+<figure class="book-figure"><img src="../assets/slides/10_cachecoherence/slide-62.jpg" alt="Slide 62：NVIDIA GPU 的非一致缓存架构" loading="lazy" /><figcaption>Slide 62：NVIDIA GPU 的非一致缓存架构</figcaption></figure>
+<p><strong>NVIDIA GPU 不实现缓存一致性（NVIDIA GPUs do not implement cache coherence）</strong></p>
+<ul>
+<li><strong>核心结构特点</strong>：
+<ul>
+<li><strong>非一致的 L1 缓存</strong>（每个流多处理器 <code>SMM</code> 各自私有 L1，互不维护一致性）；</li>
+<li><strong>单一、统一的共享 L2 缓存</strong>（Single, unified L2 cache）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>左侧硬件架构图</strong>：自上而下依次为多个独立的 <code>SMM Core</code>（各自紧邻一个私有 <code>L1 Cache</code>），所有 SMM 共享下方一整块 <code>Shared L2 Cache</code>，最底层通过总线连接片外显存 <code>Memory (DDR5 DRAM)</code>。</p>
+<p><strong>右侧 CUDA 编程语义与硬件行为细则</strong>：</p>
 <ol>
-<li>某缓存行早已不再被某处理器使用，却因未被替换而长期“静坐”在其缓存中，导致每次远端写入都白白向它推送更新；</li>
-<li>写者在下一次跨核读取发生前，对同一缓存行连续执行大量写操作（每次写入都触发 <code>BusUpd</code> 广播）。</li>
-</ol>
-<p>依据 Culler、Singh 与 Gupta 在 1 MB 缓存、64 B 缓存行上的四应用仿真对比（Ray Trace、Radix Sort、LU、Ocean Sim）：</p>
+<li><strong>原子操作绕过 L1</strong>：CUDA 全局内存原子操作会“<strong>绕过（bypass）</strong>”L1 缓存，直接在共享 L2 上执行，因此原子操作总能观察到最新数据：<pre><code class="hljs language-c"><span class="hljs-comment">// this is a read-modify-write performed atomically on the</span>
+<span class="hljs-comment">// contents of a line in the L2 cache</span>
+atomicAdd(&amp;x, <span class="hljs-number">1</span>);
+</code></pre>
+</li>
+<li><strong>默认写直达至 L2</strong>：L1 缓存默认采用对 L2 <strong>写直达</strong>（write-through to L2）策略。</li>
+<li><strong><code>volatile</code> 限定符绕过 L1</strong>：在 CUDA 中使用 <code>volatile</code> 限定符会促使编译器生成绕过 L1 缓存的加载指令（参见 PTX 中的 <code>ld.cg</code> 指令，即 Cache at Global level / L2）。</li>
+<li><strong>核函数启动间的 L1 清空</strong>：NVIDIA 图形驱动会在任意两次核函数（kernel）启动之间<strong>清空 L1 缓存</strong>，以确保前一个核函数的写操作对下一个核函数可见。试想如果驱动在两次核函数启动之间<strong>没有</strong>清空 L1 会发生什么：
 <ul>
-<li><strong>缺失率视角（Slide 60）</strong>：更新协议显著压低了真共享与伪共享缺失率（因为其他核始终保持有效副本）；</li>
-<li><strong>总线流量视角（Slide 61，对比失效协议的 Upgrade 率与更新协议的 Update 率）</strong>：更新协议在多次连续写入场景下的更新广播频率远高于失效协议的升级频率，造成严重的总线带宽拥塞。</li>
+<li><strong>Kernel launch 1</strong>：
+<ul>
+<li><code>SMM core 0</code> 读取 <code>x</code>（于是 <code>x</code> 驻留在其私有 L1 中）；</li>
+<li><code>SMM core 1</code> 写入 <code>x</code>（更新后的数据写直达至共享 L2 中）。</li>
 </ul>
-<p>综合权衡之下，<strong>当前所有主流 AMD 与 Intel 处理器均采用基于失效的缓存一致性协议</strong>。</p>
-<h3 id="nvidia-gpu-的非一致-l1-缓存架构slide-62">NVIDIA GPU 的非一致 L1 缓存架构（Slide 62）</h3>
-<figure class="book-figure"><img src="../assets/images/10_cachecoherence_s62.png" alt="NVIDIA GPU 缓存架构：各 SMM 拥有非一致的私有 L1 缓存并共享统一 L2 缓存，通过 L2 原子操作、volatile/ld.cg 旁路与核函数间 L1 刷新维持正确性" loading="lazy" /><figcaption>NVIDIA GPU 缓存架构：各 SMM 拥有非一致的私有 L1 缓存并共享统一 L2 缓存，通过 L2 原子操作、volatile/ld.cg 旁路与核函数间 L1 刷新维持正确性</figcaption></figure>
-<p>如上图（Slide 62）所示，NVIDIA GPU 不在多流式多处理器（SMM）之间实现 L1 硬件缓存一致性，而是采用<strong>“非一致私有 L1（每 SMM 一个）+ 单一统一共享 L2 缓存 + DDR5 DRAM”</strong>的层次设计：</p>
+</li>
+<li><strong>Kernel launch 2</strong>：
 <ul>
-<li><strong>L1 默认对 L2 写直达（Write-Through to L2）</strong>；</li>
-<li><strong>CUDA 全局内存原子操作自动旁路 L1 缓存</strong>：例如 <code>atomicAdd(&amp;x, 1);</code> 是在<strong>共享 L2 缓存</strong>的缓存行上以原子方式完成读-改-写（RMW），从而保证跨 SMM 的原子操作永远观察到最新数据；</li>
-<li><strong><code>volatile</code> 限定符强制旁路 L1</strong>：在 CUDA 中使用 <code>volatile</code> 会指示编译器生成旁路 L1 的加载指令（参见 PTX 指令 <code>ld.cg</code>）；</li>
-<li><strong>核函数启动边界的驱动级 L1 刷新</strong>：NVIDIA 图形驱动会在任意两次核函数启动（Kernel Launch）之间清空所有 L1 缓存，以确保前一个核函数的写结果对下一个核函数可见。假设驱动不这么做，就会出现典型陈旧读故障：
-<ul>
-<li><strong>Kernel Launch 1</strong>：SMM Core 0 读取 <code>x</code>（<code>x</code> 驻留在 SMM 0 的 L1 中）；随后 SMM Core 1 写入 <code>x</code>（新值写穿进入共享 L2）；</li>
-<li><strong>Kernel Launch 2</strong>：SMM Core 0 再次读取 <code>x</code> $\rightarrow$ <strong>L1 缓存命中，读到过期旧数据！</strong></li>
+<li><code>SMM core 0</code> 再次读取 <code>x</code>（<strong>缓存命中！处理器观察到了陈旧数据！</strong>，图中红字强调）。</li>
 </ul>
 </li>
 </ul>
-<p>更多硬件缓存修饰符细节可参阅 NVIDIA PTX 手册（<em>Parallel Thread Execution ISA Version 4.1</em> 第 8.7.6.1 节 “Cache Operators”）。</p>
+</li>
+</ol>
+<p><strong>底部延伸阅读</strong>：如对更多细节感兴趣，请参阅《NVIDIA PTX Manual》中的 “Cache Operators” 章节（Parallel Thread Execution ISA Version 4.1 第 8.7.6.1 节）。</p>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -1017,7 +1962,7 @@ PerThreadState myPerThreadCounter[NUM_THREADS];
         <a class="pager-card next" href="../11_directorycoherence/"><span class="pager-dir">下一节 (Lec 11) →</span><span class="pager-title">L11 目录缓存一致性协议</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程目标与单核缓存设计回顾">课程目标与单核缓存设计回顾</a></li><li class="toc-h3"><a href="#缓存策略回顾">缓存策略回顾</a></li><li class="toc-h3"><a href="#单核写分配写回缓存的写缺失流程">单核写分配写回缓存的写缺失流程</a></li><li class="toc-h2"><a href="#共享内存多处理器与缓存一致性问题">共享内存多处理器与缓存一致性问题</a></li><li class="toc-h3"><a href="#写回缓存导致不一致的典型追踪">写回缓存导致不一致的典型追踪</a></li><li class="toc-h3"><a href="#现实多核-cpu-缓存层次示例intel-cpu">现实多核 CPU 缓存层次示例（Intel CPU）</a></li><li class="toc-h3"><a href="#单-cpu-系统中的一致性问题io-与-dma">单 CPU 系统中的一致性问题：I/O 与 DMA</a></li><li class="toc-h2"><a href="#内存一致性的形式化定义与核心不变量">内存一致性的形式化定义与核心不变量</a></li><li class="toc-h3"><a href="#定义一按内存地址的假想串行序per-location-serial-order">定义一：按内存地址的假想串行序（Per-Location Serial Order）</a></li><li class="toc-h3"><a href="#定义二内存一致性的三条等价性质">定义二：内存一致性的三条等价性质</a></li><li class="toc-h3"><a href="#硬件实现一致性的两大核心不变量swmr-与-data-value-invariant">硬件实现一致性的两大核心不变量（SWMR 与 Data-Value Invariant）</a></li><li class="toc-h3"><a href="#实现一致性的技术路线">实现一致性的技术路线</a></li><li class="toc-h2"><a href="#共享缓存总线监听机制与写直达失效协议">共享缓存、总线监听机制与写直达失效协议</a></li><li class="toc-h3"><a href="#共享缓存最简单的一致性方案及其局限">共享缓存：最简单的一致性方案及其局限</a></li><li class="toc-h3"><a href="#监听式缓存一致性snooping核心思想">监听式缓存一致性（Snooping）核心思想</a></li><li class="toc-h3"><a href="#最简实现写直达失效协议write-through-invalidation">最简实现：写直达失效协议（Write-Through Invalidation）</a></li><li class="toc-h3"><a href="#写直达失效协议的状态转换图">写直达失效协议的状态转换图</a></li><li class="toc-h3"><a href="#写直达策略的带宽瓶颈">写直达策略的带宽瓶颈</a></li><li class="toc-h2"><a href="#msi-写回失效协议与正确性证明">MSI 写回失效协议与正确性证明</a></li><li class="toc-h3"><a href="#写回缓存下的独占所有权语义">写回缓存下的“独占所有权”语义</a></li><li class="toc-h3"><a href="#msi-协议构成要素">MSI 协议构成要素</a></li><li class="toc-h3"><a href="#msi-状态转换完整规则slide-30">MSI 状态转换完整规则（Slide 30）</a></li><li class="toc-h3"><a href="#msi-协议完整执行追踪示例slides-3132">MSI 协议完整执行追踪示例（Slides 31–32）</a></li><li class="toc-h3"><a href="#msi-核心要点总结与一致性证明">MSI 核心要点总结与一致性证明</a></li><li class="toc-h2"><a href="#mesimesif-与-moesi-协议演进">MESI、MESIF 与 MOESI 协议演进</a></li><li class="toc-h3"><a href="#mesi-协议用-e-态消除私有读-改-写的冗余总线事务">MESI 协议：用 E 态消除私有读-改-写的冗余总线事务</a></li><li class="toc-h3"><a href="#底层供数选择缓存直传与主存供数">底层供数选择：缓存直传与主存供数</a></li><li class="toc-h3"><a href="#mesifintel与-moesiamd五态优化协议">MESIF（Intel）与 MOESI（AMD）五态优化协议</a></li><li class="toc-h3"><a href="#六种一致性状态的属性对比与权限强弱排序slide-40">六种一致性状态的属性对比与权限强弱排序（Slide 40）</a></li><li class="toc-h2"><a href="#多级缓存层次结构与包含性维护">多级缓存层次结构与包含性维护</a></li><li class="toc-h3"><a href="#包含性inclusion的定义与作用">包含性（Inclusion）的定义与作用</a></li><li class="toc-h3"><a href="#反例l2-容量大于-l1-就能自动保证包含性吗">反例：L2 容量大于 L1 就能自动保证包含性吗？</a></li><li class="toc-h3"><a href="#硬件维护包含性的两大机制">硬件维护包含性的两大机制</a></li><li class="toc-h3"><a href="#实现一致性的硬件代价与-gpu-架构取舍slide-46">实现一致性的硬件代价与 GPU 架构取舍（Slide 46）</a></li><li class="toc-h2"><a href="#缓存一致性对程序员的影响伪共享与缓存行大小权衡">缓存一致性对程序员的影响：伪共享与缓存行大小权衡</a></li><li class="toc-h3"><a href="#伪共享代码示例与-12-核实测对比slides-4849">伪共享代码示例与 12 核实测对比（Slides 48–49）</a></li><li class="toc-h3"><a href="#伪共享的本质纯人为通信artifactual-communication">伪共享的本质：纯人为通信（Artifactual Communication）</a></li><li class="toc-h3"><a href="#缓存行大小对不同缺失类型的影响slide-51">缓存行大小对不同缺失类型的影响（Slide 51）</a></li><li class="toc-h3"><a href="#案例解析并行基数排序parallel-radix-sort中的伪共享">案例解析：并行基数排序（Parallel Radix Sort）中的伪共享</a></li><li class="toc-h3"><a href="#关于伪共享的工程实践建议slide-53">关于伪共享的工程实践建议（Slide 53）</a></li><li class="toc-h3"><a href="#监听式缓存一致性总结slide-54">监听式缓存一致性总结（Slide 54）</a></li><li class="toc-h2"><a href="#进阶扩展写更新协议dragon失效与更新对比及-nvidia-gpu-缓存模型">进阶扩展：写更新协议（Dragon）、失效与更新对比及 NVIDIA GPU 缓存模型</a></li><li class="toc-h3"><a href="#基于更新的一致性协议update-based-coherence">基于更新的一致性协议（Update-Based Coherence）</a></li><li class="toc-h3"><a href="#dragon-写回更新协议slides-5758">Dragon 写回更新协议（Slides 57–58）</a></li><li class="toc-h3"><a href="#失效协议-vs-更新协议实证对比slides-5961">失效协议 vs. 更新协议实证对比（Slides 59–61）</a></li><li class="toc-h3"><a href="#nvidia-gpu-的非一致-l1-缓存架构slide-62">NVIDIA GPU 的非一致 L1 缓存架构（Slide 62）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程导言与单核缓存设计回顾slides-0105">一、课程导言与单核缓存设计回顾（Slides 01–05）</a></li><li class="toc-h3"><a href="#slide-01-课程封面基于监听的缓存一致性">Slide 01 · 课程封面——基于监听的缓存一致性</a></li><li class="toc-h3"><a href="#slide-02-课程日程提醒">Slide 02 · 课程日程提醒</a></li><li class="toc-h3"><a href="#slide-03-学习目标">Slide 03 · 学习目标</a></li><li class="toc-h3"><a href="#slide-04-缓存设计回顾">Slide 04 · 缓存设计回顾</a></li><li class="toc-h3"><a href="#slide-05-单核写分配写回缓存的写缺失行为回顾">Slide 05 · 单核写分配、写回缓存的写缺失行为回顾</a></li><li class="toc-h2"><a href="#二共享内存多处理器与缓存一致性问题slides-0612">二、共享内存多处理器与缓存一致性问题（Slides 06–12）</a></li><li class="toc-h3"><a href="#slide-06-共享内存多处理器模型">Slide 06 · 共享内存多处理器模型</a></li><li class="toc-h3"><a href="#slide-07-缓存一致性问题与不一致追踪示例">Slide 07 · 缓存一致性问题与不一致追踪示例</a></li><li class="toc-h3"><a href="#slide-08-缓存一致性并非互斥问题">Slide 08 · 缓存一致性并非互斥问题</a></li><li class="toc-h3"><a href="#slide-09-内存一致性问题的本质">Slide 09 · 内存一致性问题的本质</a></li><li class="toc-h3"><a href="#slide-10-intel-cpu2024-年前的缓存层次结构">Slide 10 · Intel CPU（2024 年前）的缓存层次结构</a></li><li class="toc-h3"><a href="#slide-11-对共享内存行为的直觉预期">Slide 11 · 对共享内存行为的直觉预期</a></li><li class="toc-h3"><a href="#slide-12-单-cpu-系统中的一致性问题io-与-dma">Slide 12 · 单 CPU 系统中的一致性问题（I/O 与 DMA）</a></li><li class="toc-h2"><a href="#三缓存一致性的形式化定义与实现路径slides-1318">三、缓存一致性的形式化定义与实现路径（Slides 13–18）</a></li><li class="toc-h3"><a href="#slide-13-直觉预期面临的歧义问题">Slide 13 · 直觉预期面临的歧义问题</a></li><li class="toc-h3"><a href="#slide-14-定义一按内存地址的假想串行序">Slide 14 · 定义一——按内存地址的假想串行序</a></li><li class="toc-h3"><a href="#slide-15-定义二一致性的三条等价条件">Slide 15 · 定义二——一致性的三条等价条件</a></li><li class="toc-h3"><a href="#slide-16-写串行化与违例反例">Slide 16 · 写串行化与违例反例</a></li><li class="toc-h3"><a href="#slide-17-一致性的实现方案概览">Slide 17 · 一致性的实现方案概览</a></li><li class="toc-h3"><a href="#slide-18-课堂检查点-1">Slide 18 · 课堂检查点 1</a></li><li class="toc-h2"><a href="#四监听式缓存一致性与写直达失效协议slides-1925">四、监听式缓存一致性与写直达失效协议（Slides 19–25）</a></li><li class="toc-h3"><a href="#slide-19-共享缓存天然实现一致性">Slide 19 · 共享缓存——天然实现一致性</a></li><li class="toc-h3"><a href="#slide-20-基于监听的缓存一致性机制">Slide 20 · 基于监听的缓存一致性机制</a></li><li class="toc-h3"><a href="#slide-21-极简写直达失效一致性实现">Slide 21 · 极简写直达失效一致性实现</a></li><li class="toc-h3"><a href="#slide-22-澄清说明缓存控制器的协同逻辑">Slide 22 · 澄清说明——缓存控制器的协同逻辑</a></li><li class="toc-h3"><a href="#slide-23-写直达失效协议状态转换图">Slide 23 · 写直达失效协议状态转换图</a></li><li class="toc-h3"><a href="#slide-24-写直达失效协议的互连要求与简化假设">Slide 24 · 写直达失效协议的互连要求与简化假设</a></li><li class="toc-h3"><a href="#slide-25-写直达策略的低效性与写回缓存的动机">Slide 25 · 写直达策略的低效性与写回缓存的动机</a></li><li class="toc-h2"><a href="#五写回式失效协议msi-协议详解slides-2635">五、写回式失效协议：MSI 协议详解（Slides 26–35）</a></li><li class="toc-h3"><a href="#slide-26-回顾缓存行状态位">Slide 26 · 回顾缓存行状态位</a></li><li class="toc-h3"><a href="#slide-27-写回缓存中的独占所有权语义">Slide 27 · 写回缓存中的独占所有权语义</a></li><li class="toc-h3"><a href="#slide-28-基于失效的写回协议核心思想">Slide 28 · 基于失效的写回协议核心思想</a></li><li class="toc-h3"><a href="#slide-29-msi-写回失效协议定义">Slide 29 · MSI 写回失效协议定义</a></li><li class="toc-h3"><a href="#slide-30-msi-状态转换图">Slide 30 · MSI 状态转换图</a></li><li class="toc-h3"><a href="#slide-31-msi-协议执行示例题目表">Slide 31 · MSI 协议执行示例（题目表）</a></li><li class="toc-h3"><a href="#slide-32-msi-协议执行示例完整状态追踪">Slide 32 · MSI 协议执行示例（完整状态追踪）</a></li><li class="toc-h3"><a href="#slide-33-msi-协议总结">Slide 33 · MSI 协议总结</a></li><li class="toc-h3"><a href="#slide-34-msi-协议是否满足一致性定义">Slide 34 · MSI 协议是否满足一致性定义</a></li><li class="toc-h3"><a href="#slide-35-课堂检查点-2">Slide 35 · 课堂检查点 2</a></li><li class="toc-h2"><a href="#六协议演进mesimesif-与-moesislides-3640">六、协议演进：MESI、MESIF 与 MOESI（Slides 36–40）</a></li><li class="toc-h3"><a href="#slide-36-mesi-失效协议的动机与-e-状态">Slide 36 · MESI 失效协议的动机与 E 状态</a></li><li class="toc-h3"><a href="#slide-37-mesi-状态转换图">Slide 37 · MESI 状态转换图</a></li><li class="toc-h3"><a href="#slide-38-底层实现抉择谁来响应缓存缺失">Slide 38 · 底层实现抉择——谁来响应缓存缺失</a></li><li class="toc-h3"><a href="#slide-39-提升效率与复杂度mesif-与-moesi-协议">Slide 39 · 提升效率与复杂度——MESIF 与 MOESI 协议</a></li><li class="toc-h3"><a href="#slide-40-一致性状态属性分类与权限强度排序">Slide 40 · 一致性状态属性分类与权限强度排序</a></li><li class="toc-h2"><a href="#七多级缓存层次与包含性维护slides-4146">七、多级缓存层次与包含性维护（Slides 41–46）</a></li><li class="toc-h3"><a href="#slide-41-现实架构多级缓存层次结构">Slide 41 · 现实架构——多级缓存层次结构</a></li><li class="toc-h3"><a href="#slide-42-缓存的包含性inclusion属性">Slide 42 · 缓存的包含性（Inclusion）属性</a></li><li class="toc-h3"><a href="#slide-43-l2-容量大于-l1-就能自动保持包含性吗">Slide 43 · L2 容量大于 L1 就能自动保持包含性吗</a></li><li class="toc-h3"><a href="#slide-44-维护包含性处理失效传播">Slide 44 · 维护包含性——处理失效传播</a></li><li class="toc-h3"><a href="#slide-45-维护包含性处理-l1-写命中与脏数据回溯">Slide 45 · 维护包含性——处理 L1 写命中与脏数据回溯</a></li><li class="toc-h3"><a href="#slide-46-实现缓存一致性的硬件开销与架构取舍">Slide 46 · 实现缓存一致性的硬件开销与架构取舍</a></li><li class="toc-h2"><a href="#八缓存一致性对程序员的影响与伪共享slides-4754">八、缓存一致性对程序员的影响与伪共享（Slides 47–54）</a></li><li class="toc-h3"><a href="#slide-47-专题引入缓存一致性对程序员的影响">Slide 47 · 专题引入——缓存一致性对程序员的影响</a></li><li class="toc-h3"><a href="#slide-48-伪共享引发的人为通信">Slide 48 · 伪共享引发的人为通信</a></li><li class="toc-h3"><a href="#slide-49-伪共享实测演示">Slide 49 · 伪共享实测演示</a></li><li class="toc-h3"><a href="#slide-50-伪共享机理与二维划分示意">Slide 50 · 伪共享机理与二维划分示意</a></li><li class="toc-h3"><a href="#slide-51-缓存行大小对缺失率的影响">Slide 51 · 缓存行大小对缺失率的影响</a></li><li class="toc-h3"><a href="#slide-52-并行基数排序中的伪共享案例">Slide 52 · 并行基数排序中的伪共享案例</a></li><li class="toc-h3"><a href="#slide-53-应对伪共享的工程建议">Slide 53 · 应对伪共享的工程建议</a></li><li class="toc-h3"><a href="#slide-54-本讲总结基于监听的缓存一致性">Slide 54 · 本讲总结——基于监听的缓存一致性</a></li><li class="toc-h2"><a href="#九进阶拓展写更新协议与-gpu-缓存架构slides-5562">九、进阶拓展：写更新协议与 GPU 缓存架构（Slides 55–62）</a></li><li class="toc-h3"><a href="#slide-55-拓展内容说明">Slide 55 · 拓展内容说明</a></li><li class="toc-h3"><a href="#slide-56-基于更新的一致性协议简介">Slide 56 · 基于更新的一致性协议简介</a></li><li class="toc-h3"><a href="#slide-57-dragon-写回更新协议定义">Slide 57 · Dragon 写回更新协议定义</a></li><li class="toc-h3"><a href="#slide-58-dragon-写回更新协议状态转换图">Slide 58 · Dragon 写回更新协议状态转换图</a></li><li class="toc-h3"><a href="#slide-59-失效协议与更新协议的权衡比较">Slide 59 · 失效协议与更新协议的权衡比较</a></li><li class="toc-h3"><a href="#slide-60-失效与更新协议评测缺失率对比">Slide 60 · 失效与更新协议评测——缺失率对比</a></li><li class="toc-h3"><a href="#slide-61-失效与更新协议评测互连流量对比">Slide 61 · 失效与更新协议评测——互连流量对比</a></li><li class="toc-h3"><a href="#slide-62-nvidia-gpu-的非一致缓存架构">Slide 62 · NVIDIA GPU 的非一致缓存架构</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

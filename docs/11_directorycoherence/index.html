@@ -75,361 +75,776 @@
           <a href="../guide/11_directorycoherence/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲对应 CMU 15-418 / 15-618（Fall 2026）<code>11_directorycoherence.pdf</code>（共 45 页课件），系统阐述大规模共享内存多核与分布式共享内存（DSM）系统中<strong>基于目录（Directory-Based）的缓存一致性协议</strong>。本讲围绕以下三个核心问题展开：</p>
-<ol>
-<li><strong>是什么限制了基于监听（Snooping-Based）缓存一致性方案的可扩展性？</strong></li>
-<li><strong>基于目录的方案如何规避广播瓶颈，并维持全局缓存一致性？</strong></li>
-<li><strong>如何降低目录数据结构的存储开销与协议通信延迟？这些优化各自带来什么代价？</strong></li>
-</ol>
+      <article class="prose"><p>本讲对应 CMU 15-418 / 15-618（Fall 2026）<code>11_directorycoherence.pdf</code>（课件内标注为 Lecture 13，共 45 页），系统讲授大规模共享内存多核系统与分布式共享内存（DSM）体系中的<strong>基于目录的缓存一致性协议</strong>（Directory-Based Cache Coherence），涵盖监听协议的可扩展性瓶颈、分布式目录架构与读写事务流程、真实并行负载下的共享者分布特征、目录存储空间优化（有限指针与稀疏目录）、协议消息数与关键路径优化（干预转发与请求转发），以及现代 Intel 处理器的工业级实现案例。</p>
 <hr>
-<h2 id="一监听协议的可扩展性瓶颈与-cc-numa-体系背景">一、监听协议的可扩展性瓶颈与 cc-NUMA 体系背景</h2>
-<h3 id="11-监听协议的广播开销回顾">1.1 监听协议的广播开销回顾</h3>
-<p>上一讲介绍的监听（Snooping）缓存一致性协议依赖于将一致性消息<strong>广播（Broadcast）</strong>至片上互连网络中的所有处理器。每当任意一个私有缓存发生缓存缺失（Cache Miss）时，触发该缺失的缓存都必须与系统中的<strong>所有其他缓存</strong>进行通信，以查询该缓存行在其他核心中的状态并触发相应的状态迁移。</p>
-<p>在监听协议的讨论中，我们重点关注了“需要通信什么信息”以及“各缓存如何响应状态转换”，而没有深入讨论如何在互连网络上实现广播——最典型的物理实现是采用<strong>共享总线（Shared Bus）</strong>。然而，随着处理器核数 $P$ 的增长，基于广播的监听机制很快撞上扩展墙：</p>
+<h2 id="一课程导览与监听协议的扩展性瓶颈">一、课程导览与监听协议的扩展性瓶颈</h2>
+<h3 id="slide-01-课程标题基于目录的缓存一致性">Slide 01 · 课程标题：基于目录的缓存一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-01.jpg" alt="Slide 01：课程标题——基于目录的缓存一致性" loading="lazy" /><figcaption>Slide 01：课程标题——基于目录的缓存一致性</figcaption></figure>
 <ul>
-<li><strong>总线与互连带宽瓶颈</strong>：每个处理器都会以一定速率产生缓存缺失，系统总缺失流量与核数 $P$ 成正比，而每一次广播消息又需要触达全部其他 $P - 1$ 个核心。</li>
-<li><strong>监听标签查询（Snoop Tag Lookup）呈 $O(P^2)$ 扩张</strong>：全系统单位时间内所有核心接收到的广播请求总数与 $P$ 成正比，而每个广播请求都要在其余 $P - 1$ 个缓存的标签阵列（Tag Array）中执行一次监听查表，因此全系统的监听标签查询总吞吐量按 $O(P^2)$ 增长，迅速耗尽缓存标签端口带宽与功耗预算。</li>
-<li><strong>物理互连限制</strong>：共享总线在高核数下电容负载过大、仲裁延迟剧增，无法维持高主频。</li>
+<li><strong>课程名称</strong>：Parallel Computer Architecture and Programming（并行计算机体系结构与编程）</li>
+<li><strong>课程编号与学期</strong>：CMU 15-418 / 15-618，Fall 2026</li>
+<li><strong>讲次与主题</strong>：第 13 讲（Lecture 13）——<strong>基于目录的缓存一致性</strong>（Directory-Based Cache Coherence）</li>
 </ul>
-<h3 id="12-cc-numa-与分布式共享内存dsm">1.2 cc-NUMA 与分布式共享内存（DSM）</h3>
-<p>在大型多处理器系统（如匹兹堡超算中心的 <strong>PSC Blacklight</strong>）中，体系结构通常采用<strong>非均匀内存访问（NUMA, Non-Uniform Memory Access）</strong>组织方式：将内存划分为多个区域并就近部署在各个处理器节点旁。这种设计在应用具备数据局部性时能够提供极高的聚合内存带宽与更低的本地访存延迟。</p>
-<p>然而，如果缓存一致性协议本身不可扩展，NUMA 带来的架构红利就会化为乌有：设想某个处理器访问紧邻自身的本地内存（本来是极低延迟的本地操作），但为了维护一致性却不得不向全系统所有其他处理器广播一条监听消息——这彻底破坏了可扩展性。</p>
-<p>相关核心术语定义如下：</p>
-<ul>
-<li><strong>cc-NUMA（Cache-Coherent Non-Uniform Memory Access）</strong>：缓存一致的非均匀内存访问系统，既支持硬件维护的全局缓存一致性，又具有因内存物理分布而产生的非均匀访存延迟。</li>
-<li><strong>分布式共享内存系统（DSM, Distributed Shared Memory）</strong>：通过物理上分布式的存储器实现逻辑上统一、缓存一致的共享地址空间体系结构。</li>
-</ul>
-<h3 id="13-一种过渡方案层次化监听hierarchical-snoop">1.3 一种过渡方案：层次化监听（Hierarchical Snoop）</h3>
-<p>为了突破单一共享总线的规模限制，一种直观的思路是构建<strong>层次化监听（Hierarchical Snoop）</strong>体系：将处理器划分为若干小组，在每一层级（组内互连与组间互连）均采用监听一致性协议。主存既可以统一挂载在顶层根互连上，也可以按组就近分布式挂载在各组处理器旁。</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">维度</th>
-<th style="text-align:left">层次化监听（Hierarchical Snoop）特性分析</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>优势</strong></td>
-<td style="text-align:left">构建相对简单——硬件设计者本身就已经在多级缓存（L1/L2/L3）中处理过类似的层次化监听与过滤问题</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>劣势 1：根节点瓶颈</strong></td>
-<td style="text-align:left">树形互连网络的根节点必须转发大量跨组监听流量，极易成为全局带宽与性能瓶颈</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>劣势 2：高通信延迟</strong></td>
-<td style="text-align:left">跨组通信必须沿树向上经由根节点再向下逐层转发，延迟显著高于节点间的直接点对点通信</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>劣势 3：拓扑受限</strong></td>
-<td style="text-align:left">强依赖树状层次结构，无法适用于更通用、高对分带宽的互连网络拓扑（如 2D Mesh 网格、Hypercube 超立方体等）</td>
-</tr>
-</tbody>
-</table></div>
 <hr>
-<h2 id="二基于目录directory-based的缓存一致性架构">二、基于目录（Directory-Based）的缓存一致性架构</h2>
-<h3 id="21-核心思想从广播查询到按需点对点通信">2.1 核心思想：从“广播查询”到“按需点对点通信”</h3>
-<p>监听协议通过广播消息来探测某个缓存行在其他所有缓存中的状态；而<strong>目录协议（Directory-Based Coherence）</strong>采用完全不同的思路：将每个缓存行在全系统中的共享状态集中记录在一个专门的数据结构——<strong>目录（Directory）</strong>中，从而避免广播。</p>
-<p>目录架构的核心机制包含三点：</p>
-<ol>
-<li>每个内存缓存行对应一条<strong>目录表项（Directory Entry）</strong>，记录该缓存行在系统中所有缓存里的存在与脏/净状态。</li>
-<li>当某缓存发生缺失时，仅需向目录发起查询以获取必要的状态信息。</li>
-<li>缓存一致性完全通过<strong>按需（Need-to-Know Basis）的点对点（Point-to-Point）消息</strong>维护，不再依赖底层互连网络的广播原语。</li>
-</ol>
-<h3 id="22-简单集中式目录结构">2.2 简单集中式目录结构</h3>
-<p>在最基础的集中式目录模型中，所有处理器及其本地缓存通过<strong>可扩展互连网络（Scalable Interconnect）</strong>连接到主存与目录。主存中的每一条缓存行在目录中都对应唯一一条表项，包含两类位字段：</p>
+<h3 id="slide-02-本讲学习目标">Slide 02 · 本讲学习目标</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-02.jpg" alt="Slide 02：本讲你应该掌握的核心问题" loading="lazy" /><figcaption>Slide 02：本讲你应该掌握的核心问题</figcaption></figure>
+<p><strong>今日要点：你应该掌握的内容</strong>（Today: what you should know）</p>
 <ul>
-<li><strong>$P$ 个存在位（Presence Bits）</strong>：系统共有 $P$ 个处理器节点，第 $i$ 位为 <code>1</code> 表示处理器 $P_i$ 的本地缓存中当前持有该缓存行的副本；为 <code>0</code> 表示未持有。</li>
-<li><strong>1 个脏位（Dirty Bit）</strong>：置为 <code>1</code> 时表示该缓存行处于“脏（Dirty / Modified）”状态，即某个处理器缓存中保存着该行最新且已修改的独占副本，主存中的数据已过时；置为 <code>0</code> 时表示主存中的数据是最新的（Clean）。</li>
+<li><strong>是什么限制了基于监听的缓存一致性方案的可扩展性？</strong></li>
+<li><strong>基于目录的方案如何规避这些问题？</strong></li>
+<li><strong>如何降低目录数据结构的存储开销？</strong>（以及需要付出什么代价？）</li>
 </ul>
-<h3 id="23-分布式目录distributed-directory">2.3 分布式目录（Distributed Directory）</h3>
-<p>若将整个目录与主存都集中在单一节点，该节点同样会成为高并发下的热点瓶颈。因此，大规模 cc-NUMA 系统采用<strong>分布式目录</strong>：将目录切分，并使每个目录分片与其所描述的物理内存区域<strong>共置（Co-located）</strong>在同一节点上。</p>
-<p>由此引入两个关键节点角色：</p>
+<hr>
+<h3 id="slide-03-缓存一致性的实现回顾">Slide 03 · 缓存一致性的实现回顾</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-03.jpg" alt="Slide 03：监听协议依赖片上互连广播的一致性实现回顾" loading="lazy" /><figcaption>Slide 03：监听协议依赖片上互连广播的一致性实现回顾</figcaption></figure>
+<p><strong>实现缓存一致性</strong>（Implementing cache coherence）</p>
 <ul>
-<li><strong>宿主节点（Home Node）</strong>：物理内存持有该缓存行原始数据（及其对应目录表项）的节点。例如，若黄色缓存行映射在节点 0 的内存中，则节点 0 是黄色行的宿主节点；蓝色缓存行映射在节点 1 的内存中，则节点 1 是蓝色行的宿主节点。宿主节点编号通常由物理地址的特定位域静态映射确定。</li>
-<li><strong>请求节点（Requesting Node）</strong>：包含发起访存缺失请求的处理器所在的节点。</li>
+<li>上一讲介绍的监听（Snooping）缓存一致性协议依赖于通过芯片互连网络将一致性信息<strong>广播</strong>（broadcasting）给所有处理器。</li>
+<li><strong>核心痛点</strong>：每当发生一次缓存缺失（Cache Miss）时，触发缺失的缓存都必须与<strong>所有其他缓存</strong>进行通信！</li>
+<li>我们在上一讲讨论了为了实现一致性协议需要通信哪些信息、以及各缓存需要采取哪些状态迁移操作。</li>
+<li>我们当时并没有讨论如何在互连网络上实现广播（一个典型例子是使用<strong>共享总线</strong>作为互连网络）。</li>
 </ul>
+<p><strong>图示说明</strong>：右侧展示了经典的对称共享内存架构——4 个带有本地缓存（Local Cache）的处理器（Processor）全部挂载在同一条水平互连（Interconnect，如共享总线）上，主存（Memory）与 I/O 模块同样挂接在该互连下方。任意处理器的缺失请求都必须经由该公共互连广播给其余全部处理器。</p>
+<hr>
+<h3 id="slide-04-问题将缓存一致性扩展到大型机器">Slide 04 · 问题：将缓存一致性扩展到大型机器</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-04.jpg" alt="Slide 04：NUMA 架构与将缓存一致性扩展到大型机器面临的问题" loading="lazy" /><figcaption>Slide 04：NUMA 架构与将缓存一致性扩展到大型机器面临的问题</figcaption></figure>
+<p><strong>问题：将缓存一致性扩展到大型机器</strong>（Problem: scaling cache coherence to large machines）</p>
+<ul>
+<li>回顾<strong>非均匀内存访问</strong>（NUMA, Non-Uniform Memory Access）共享内存系统（例如匹兹堡超算中心的 PSC Blacklight）。</li>
+<li><strong>核心思路</strong>：将内存区域就近布置在处理器旁边可以提升系统可扩展性——这样既能获得更高的聚合带宽，又能降低访存延迟（尤其是在应用程序具备良好局部性时）。</li>
+<li><strong>关键矛盾</strong>：但是……如果缓存一致性协议本身无法同步扩展，NUMA 系统的访存效率几乎毫无用处！</li>
+<li><strong>典型困境</strong>：设想这样一种情形——处理器访问紧邻自身的本地内存（这很好……），但为了保证缓存一致性，它仍然必须向所有其他处理器广播自己正在执行此次访问（这很糟糕……）。</li>
+<li><strong>相关术语</strong>：
+<ul>
+<li><strong>cc-NUMA</strong> = “cache-coherent, non-uniform memory access”（缓存一致的非均匀内存访问）</li>
+<li><strong>分布式共享内存系统</strong>（DSM, Distributed Shared Memory System）：提供缓存一致、统一的共享地址空间，但在底层体系结构上由物理分布式的存储器实现。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：上方架构图展示了 4 个处理器节点，每个处理器（内置 Local Cache）的本地链路上都直接挂载了一块就近的本地主存（Memory），各节点再共同连接到下方的全局互连网络（Interconnect）。这与上一页的集中式主存形成鲜明对比。</p>
+<hr>
+<h3 id="slide-05-一种可能方案层次化监听架构示例">Slide 05 · 一种可能方案：层次化监听（架构示例）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-05.jpg" alt="Slide 05：层次化监听架构的集中式内存与本地化内存两种变体" loading="lazy" /><figcaption>Slide 05：层次化监听架构的集中式内存与本地化内存两种变体</figcaption></figure>
+<p><strong>一种可能的解决方案：层次化监听</strong>（One possible solution: hierarchical snooping）</p>
+<ul>
+<li><strong>基本做法</strong>：在互连结构的每一个层级上都使用监听一致性协议。</li>
+<li><strong>上方架构图（集中式内存）</strong>：8 个处理器（均带有本地缓存）被分为左右两组，每组 4 个处理器连接到各自的组内互连（Interconnect）；两条组内互连再共同接入下方的顶层根互连（Interconnect），由根互连统一挂载一整块集中式主存（Memory）。</li>
+<li><strong>下方架构图（本地化内存变体）</strong>：另一种示例——将内存按处理器分组就近本地化部署，而非集中放置。左右两组各 4 个处理器的组内互连上各自直接挂载一块本地主存（Memory），而两组互连之间仍通过一条公共上层互连相连以传递跨组一致性事务。</li>
+</ul>
+<hr>
+<h3 id="slide-06-层次化监听的优缺点分析">Slide 06 · 层次化监听的优缺点分析</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-06.jpg" alt="Slide 06：层次化监听方案的优势、劣势与非树形网络拓扑示意" loading="lazy" /><figcaption>Slide 06：层次化监听方案的优势、劣势与非树形网络拓扑示意</figcaption></figure>
+<p><strong>一种可能的解决方案：层次化监听</strong>（One possible solution: hierarchical snooping）</p>
+<ul>
+<li>在每个层级均使用监听一致性协议（上方重复展示了两层树状监听互连与集中式内存的结构图）。</li>
+<li><strong>优势</strong>（Advantages）：
+<ul>
+<li><strong>构建相对简单</strong>：硬件设计本身就已经因为多级缓存（Multi-Level Caches）而必须处理类似的层次化监听与过滤问题。</li>
+</ul>
+</li>
+<li><strong>劣势</strong>（Disadvantages）：
+<ul>
+<li><strong>网络根节点容易成为瓶颈</strong>：大量跨组监听流量必须汇聚并流经根互连，迅速耗尽根部带宽。</li>
+<li><strong>通信延迟高于直接通信</strong>：跨组节点之间的消息必须沿树形路径绕行根节点逐层转发，延迟明显增加。</li>
+<li><strong>不适用于更通用的网络拓扑</strong>：难以直接推广到网格（Meshes）、超立方体（Cubes）等非树状的高带宽互连拓扑。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：右下角绘制了一幅 16 节点四维超立方体（Hypercube）互连网络拓扑图，用以直观说明大规模并行机器常采用的通用点对点网络并不具备天然的树状广播层级。</p>
+<hr>
+<h2 id="二基于目录的缓存一致性架构与分布式目录">二、基于目录的缓存一致性架构与分布式目录</h2>
+<h3 id="slide-07-使用目录实现可扩展缓存一致性">Slide 07 · 使用目录实现可扩展缓存一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-07.jpg" alt="Slide 07：基于目录的缓存一致性核心设计思想" loading="lazy" /><figcaption>Slide 07：基于目录的缓存一致性核心设计思想</figcaption></figure>
+<p><strong>使用目录实现可扩展的缓存一致性</strong>（Scalable cache coherence using directories）</p>
+<ul>
+<li>监听方案通过<strong>广播</strong>（broadcast）一致性消息来探明某个缓存行在其他所有缓存中的状态。</li>
+<li><strong>替代思路</strong>：将缓存行的状态信息集中记录在一个地方——称为<strong>目录</strong>（directory），从而彻底避免广播：
+<ul>
+<li>每条缓存行对应的目录表项（Directory Entry）包含该缓存行在系统中所有缓存里的状态信息。</li>
+<li>各缓存在需要时主动向目录查询状态信息。</li>
+<li>缓存一致性完全通过缓存之间<strong>按需通知</strong>（“need to know” basis）的<strong>点对点消息</strong>（point-to-point messages）来维护，不再依赖广播机制。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-08-一个极简的目录结构">Slide 08 · 一个极简的目录结构</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-08.jpg" alt="Slide 08：极简目录结构——每条主存缓存行对应一个脏位与 P 个存在位" loading="lazy" /><figcaption>Slide 08：极简目录结构——每条主存缓存行对应一个脏位与 P 个存在位</figcaption></figure>
+<p><strong>一个非常简单的目录</strong>（A very simple directory）</p>
+<p><strong>图示与字段详解</strong>：图中展示了一个节点接入可扩展互连网络（Scalable Interconnect）的纵剖视图——上方是处理器（Processor）及其本地缓存（Local Cache），中间垂直总线侧挂目录（Directory）与主存（Memory）：</p>
+<ul>
+<li><strong>主存与目录的一一对应关系</strong>：
+<ul>
+<li>主存按缓存行（One cache line of memory）划分；</li>
+<li>目录为主存中的<strong>每一条缓存行维护一条目录表项</strong>（One directory entry per cache line of memory）。</li>
+</ul>
+</li>
+<li><strong>每条目录表项包含两类关键状态位</strong>：
+<ul>
+<li><strong>脏位</strong>（Dirty bit，表项最左侧的 1 个比特框）：指示该缓存行当前是否在某个处理器的缓存中处于脏（Dirty，已修改）状态。</li>
+<li><strong>$P$ 个存在位</strong>（$P$ presence bits，表项右侧连续排列的比特向量，图中以 8 位为例）：指示编号为 $P$ 的处理器当前是否在自己的本地缓存中持有该缓存行的副本。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-09-分布式目录架构">Slide 09 · 分布式目录架构</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-09.jpg" alt="Slide 09：与物理内存共置的分布式目录架构及宿主节点与请求节点定义" loading="lazy" /><figcaption>Slide 09：与物理内存共置的分布式目录架构及宿主节点与请求节点定义</figcaption></figure>
+<p><strong>分布式目录</strong>（A distributed directory）</p>
+<ul>
+<li><strong>示例</strong>：目录分片与其所描述的物理内存区域<strong>共置</strong>（co-located）在同一个节点上。</li>
+<li><strong>核心术语定义</strong>：
+<ul>
+<li><strong>宿主节点</strong>（Home node）：物理内存持有该缓存行对应数据的节点。
+<ul>
+<li>示例：节点 0（Node 0）是黄色缓存行的宿主节点，节点 1（Node 1）是蓝色缓存行的宿主节点。</li>
+</ul>
+</li>
+<li><strong>请求节点</strong>（Requesting node）：包含正在请求该缓存行的处理器所在的节点。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：图中画出了通过可扩展互连网络（Scalable Interconnect）相连的 3 个完整节点（Processor 0、Processor 1、Processor 2）。每个节点内部都配有自己的本地缓存、主存分片以及对应的目录分片（每条目录表项含 1 个脏位和 3 个存在位，分别对应 P0、P1、P2）。节点 0 主存最底部的缓存行标为黄色/橙色，节点 1 主存最底部的缓存行标为蓝色。</p>
 <hr>
 <h2 id="三目录协议的基本事务流程">三、目录协议的基本事务流程</h2>
-<p>下面以包含 3 个节点（$P_0$、$P_1$、$P_2$）的分布式目录系统为例，假设蓝色缓存行的<strong>宿主节点为 $P_1$</strong>，追踪三种最基础的一致性事务流程。</p>
-<h3 id="31-示例-1干净缓存行的读缺失read-miss-to-clean-line">3.1 示例 1：干净缓存行的读缺失（Read Miss to Clean Line）</h3>
-<p><strong>初始场景</strong>：处理器 $P_0$ 读取蓝色缓存行发生读缺失；此时该行在宿主节点 $P_1$ 的目录中<strong>脏位为 0（Clean）</strong>。</p>
+<h3 id="slide-10-示例-1干净缓存行的读缺失发起请求">Slide 10 · 示例 1：干净缓存行的读缺失（发起请求）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-10.jpg" alt="Slide 10：示例 1 步骤 1——处理器 0 读取干净的蓝色缓存行时向宿主节点 1 发送读缺失消息" loading="lazy" /><figcaption>Slide 10：示例 1 步骤 1——处理器 0 读取干净的蓝色缓存行时向宿主节点 1 发送读缺失消息</figcaption></figure>
+<p><strong>示例 1：干净缓存行的读缺失</strong>（Example 1: read miss to clean line）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0（Processor 0）从主存读取蓝色缓存行，且该行当前不是脏的（line is not dirty）。</li>
+<li><strong>执行步骤</strong>：
+<ul>
+<li>向所请求缓存行的宿主节点（节点 1）发送读缺失消息（Read miss message）。</li>
+<li>宿主目录（Home directory）查阅该缓存行对应的目录表项。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：蓝色缓存行位于节点 1 的主存中，节点 1 目录对应表项的脏位与 3 个存在位全为空（未置位）。红色箭头 <code>1. Request: read miss msg</code> 从处理器 0 的本地缓存出发，穿过可扩展互连网络到达处理器 1 的目录。</p>
+<hr>
+<h3 id="slide-11-示例-1干净缓存行的读缺失目录查表与数据返回">Slide 11 · 示例 1：干净缓存行的读缺失（目录查表与数据返回）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-11.jpg" alt="Slide 11：示例 1 步骤 2——宿主节点确认脏位为 0 后返回主存数据并置位 P0 存在位" loading="lazy" /><figcaption>Slide 11：示例 1 步骤 2——宿主节点确认脏位为 0 后返回主存数据并置位 P0 存在位</figcaption></figure>
+<p><strong>示例 1：干净缓存行的读缺失</strong>（Example 1: read miss to clean line）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 从主存读取蓝色缓存行，该行不是脏的。</li>
+<li><strong>完整流程</strong>：
+<ul>
+<li>向所请求缓存行的宿主节点发送读缺失消息。</li>
+<li>宿主目录查阅该缓存行的表项：
+<ul>
+<li>如果该缓存行的<strong>脏位为关闭</strong>（OFF），则直接从本地主存取出数据内容返回给请求者，并将 <code>presence[0]</code> 置为真（true），以记录该缓存行当前已被处理器 0 缓存。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：在步骤 1 的基础上新增返回箭头 <code>2. Response (line of data from memory)</code>，从节点 1 经由可扩展互连返回处理器 0 的本地缓存。此时蓝色缓存行已载入处理器 0 的本地缓存中，同时节点 1 目录表项中代表处理器 0 的第 1 个存在位（<code>presence[0]</code>）变为红色（置 1），脏位保持为 0。全过程仅涉及节点 0 与节点 1 之间的点对点通信，节点 2 完全不受打扰。</p>
+<hr>
+<h3 id="slide-12-示例-2脏缓存行的读缺失宿主返回拥有者标识">Slide 12 · 示例 2：脏缓存行的读缺失（宿主返回拥有者标识）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-12.jpg" alt="Slide 12：示例 2 步骤 1 与 2——蓝色行在 P2 中为脏，宿主节点 1 回复拥有者标识 P2" loading="lazy" /><figcaption>Slide 12：示例 2 步骤 1 与 2——蓝色行在 P2 中为脏，宿主节点 1 回复拥有者标识 P2</figcaption></figure>
+<p><strong>示例 2：脏缓存行的读缺失</strong>（Example 2: read miss to dirty line）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取蓝色缓存行，但该行当前处于脏状态（最新数据内容位于处理器 2 的缓存中）。</li>
+<li><strong>执行步骤</strong>：
+<ul>
+<li>如果目录中的<strong>脏位为开启</strong>（ON），说明主存数据已过时，最新数据必须由另一个处理器（持有该行最新副本的拥有者）提供。</li>
+<li>宿主节点必须告知请求节点去哪里获取数据：
+<ul>
+<li>宿主节点回复一条消息，提供该缓存行当前拥有者的身份标识（即“去 P2 那里拿”）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：蓝色缓存行目前仅存在于处理器 2 的本地缓存中（节点 1 主存中的副本已过时未着色）。节点 1 的目录表项中，<strong>脏位</strong>和第 3 个存在位 <code>presence[2]</code> 均为红色（置 1）。图中展示了前两步消息：</p>
 <ol>
-<li><strong>请求（Request）</strong>：请求节点 $P_0$ 根据地址解析出宿主节点为 $P_1$，通过可扩展互连网络向 $P_1$ 发送读缺失消息（<code>Read Miss</code>）。</li>
-<li><strong>目录查表与响应（Response）</strong>：$P_1$ 的目录检查蓝色行的表项，发现脏位为 <code>OFF</code>（干净），说明 $P_1$ 本地主存中的数据是最新的。于是 $P_1$ 从主存读取该缓存行数据并返回给 $P_0$，同时在目录表项中将 $P_0$ 对应的存在位置为 <code>1</code>（记录 $P_0$ 已缓存该行）。</li>
-</ol>
-<p>该过程仅需 <strong>2 次点对点网络消息（2-Hop）</strong>，完全不打扰节点 $P_2$。</p>
-<h3 id="32-示例-2脏缓存行的读缺失read-miss-to-dirty-line">3.2 示例 2：脏缓存行的读缺失（Read Miss to Dirty Line）</h3>
-<p><strong>初始场景</strong>：处理器 $P_0$ 读取蓝色缓存行发生读缺失；此时该行在 $P_1$ 的目录中<strong>脏位为 1（Dirty）</strong>，存在位指向拥有者（Owner）节点 $P_2$（即 $P_2$ 的本地缓存持有最新修改后的副本，而 $P_1$ 主存中的数据已过期）。</p>
-<p>基础目录协议的执行步骤如下：</p>
-<ol>
-<li><strong>读缺失请求</strong>：$P_0$ 向宿主节点 $P_1$ 发送 <code>Read Miss</code> 消息。$P_1$ 查表发现脏位为 <code>ON</code>，得知必须从当前拥有者处获取最新数据。</li>
-<li><strong>返回拥有者标识</strong>：宿主节点 $P_1$ 向请求节点 $P_0$ 回复消息，告知拥有者身份（<code>Owner ID = P2</code>，意即“请向 $P_2$ 获取数据”）。</li>
-<li><strong>向拥有者请求数据</strong>：请求节点 $P_0$ 向拥有者节点 $P_2$ 发送点对点数据请求（<code>Request: data</code>）。</li>
-<li><strong>拥有者降级并发送数据</strong>：拥有者 $P_2$ 将其本地缓存中该行的状态从 Modified 降级为 <strong>SHARED（只读共享）</strong>，并将最新缓存行数据发送回请求节点 $P_0$（<code>Response: data</code>）。</li>
-<li><strong>写回主存并更新目录</strong>：与此同时，拥有者 $P_2$ 还必须向宿主节点 $P_1$ 发送数据与目录修订消息（<code>Response: data + dir revision</code>）。宿主节点 $P_1$ 收到后清除该行的脏位，更新存在位（将 $P_0$ 与 $P_2$ 均标记为共享者），并将最新数据写回本地主存。</li>
-</ol>
-<figure class="book-figure"><img src="../assets/images/11_directorycoherence_s14.png" alt="基础目录协议下脏缓存行读缺失（Read Miss to Dirty Line）的 5 步点对点消息流：P0 向宿主 P1 发起读缺失，P1 返回拥有者 P2，P0 再向 P2 请求数据，P2 降级为 Shared 并并行向 P0 返回数据、向 P1 写回数据与更新目录" loading="lazy" /><figcaption>基础目录协议下脏缓存行读缺失（Read Miss to Dirty Line）的 5 步点对点消息流：P0 向宿主 P1 发起读缺失，P1 返回拥有者 P2，P0 再向 P2 请求数据，P2 降级为 Shared 并并行向 P0 返回数据、向 P1 写回数据与更新目录</figcaption></figure>
-<h3 id="33-示例-3共享干净行的写缺失与显式失效确认write-miss">3.3 示例 3：共享干净行的写缺失与显式失效确认（Write Miss）</h3>
-<p><strong>初始场景</strong>：处理器 $P_0$ 对蓝色缓存行执行写操作发生写缺失；该行目前处于干净状态（Dirty = 0），但同时缓存在 $P_1$ 和 $P_2$ 的本地缓存中（目录中 $P_1$、$P_2$ 对应的存在位为 <code>1</code>）。</p>
-<p>执行步骤如下：</p>
-<ol>
-<li><strong>写缺失请求</strong>：$P_0$ 向宿主节点 $P_1$ 发送写缺失消息（<code>Write Miss</code>）。</li>
-<li><strong>返回共享者列表与数据</strong>：宿主节点 $P_1$ 查表后向 $P_0$ 返回所有当前共享者的 ID 列表（$P_1$、$P_2$）以及缓存行数据（<code>Response: sharer ids + data</code>），同时更新目录表项：将脏位置为 <code>1</code>，并将存在位清零后仅置位 $P_0$。</li>
-<li><strong>发送点对点失效请求</strong>：请求节点 $P_0$ 根据共享者列表，向每一个共享者（$P_1$ 与 $P_2$）分别发送点对点失效消息（<code>Request: invalidate</code>，共 2 条消息）。</li>
-<li><strong>收集显式确认（Explicit Ack Collection）</strong>：$P_2$ 与 $P_1$ 收到失效消息后，各自将本地缓存中的蓝色行置为无效（Invalid），并分别向 $P_0$ 返回失效确认消息（<code>4a. Response: ack from P2</code>、<code>4b. Response: ack from P1</code>）。</li>
-<li><strong>完成写入</strong>：<strong>只有当 $P_0$ 收齐全部共享者的失效确认（Ack）之后</strong>，才能真正提交本次写操作并使新值对外可见，从而保证跨无序互连网络的写原子性与串行化。</li>
+<li><code>1. Request: read miss msg</code>（处理器 0 发往节点 1 目录）；</li>
+<li><code>2. Response: owner id</code>（节点 1 目录回复处理器 0，告知拥有者为 P2）。</li>
 </ol>
 <hr>
-<h2 id="四目录协议的优势与共享者分布实证分析">四、目录协议的优势与共享者分布实证分析</h2>
-<h3 id="41-读写场景下的通信复杂度分析">4.1 读/写场景下的通信复杂度分析</h3>
+<h3 id="slide-13-示例-2脏缓存行的读缺失向拥有者请求数据并降级">Slide 13 · 示例 2：脏缓存行的读缺失（向拥有者请求数据并降级）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-13.jpg" alt="Slide 13：示例 2 步骤 3 与 4——请求节点 0 向拥有者 P2 请求数据，P2 降级为 SHARED 并返回数据" loading="lazy" /><figcaption>Slide 13：示例 2 步骤 3 与 4——请求节点 0 向拥有者 P2 请求数据，P2 降级为 SHARED 并返回数据</figcaption></figure>
+<p><strong>示例 2：脏缓存行的读缺失</strong>（Example 2: read miss to dirty line）</p>
 <ul>
-<li><strong>在读操作场景下</strong>：目录能够精确告知请求节点数据所在位置——若缓存行干净则直接取自宿主节点，若缓存行脏则取自当前拥有者。无论哪种情况，获取数据都仅需少量点对点通信，开销与处理器总数 $P$ 无关。</li>
-<li><strong>在写操作场景下</strong>：目录协议相比广播监听的优势取决于<strong>写发生时该行的实际共享者数量</strong>。在极端最坏情况下，如果全系统所有缓存都持有该行副本，写操作就必须向所有缓存发送失效消息（此时通信量退化为与监听协议广播相当）。</li>
-</ul>
-<h3 id="42-真实并行负载中的缓存失效模式64-处理器系统实证">4.2 真实并行负载中的缓存失效模式（64 处理器系统实证）</h3>
-<p>在真实的 64 处理器并行计算负载（<strong>Ocean</strong>、<strong>LU</strong>、<strong>Barnes-Hut</strong>）中，统计每次写操作发生时该缓存行拥有的共享者数量直方图，可以发现显著的集中趋势：</p>
-<figure class="book-figure"><img src="../assets/images/11_directorycoherence_s20.png" alt="64 处理器系统上 Ocean、LU 与 Barnes-Hut 三个典型并行基准测试在写操作时刻的缓存行共享者数量直方图：绝大多数写操作仅涉及 1 至 3 个共享者" loading="lazy" /><figcaption>64 处理器系统上 Ocean、LU 与 Barnes-Hut 三个典型并行基准测试在写操作时刻的缓存行共享者数量直方图：绝大多数写操作仅涉及 1 至 3 个共享者</figcaption></figure>
-<p>具体实证数据如下：</p>
-<ul>
-<li><strong>Ocean（流体动力学网格求解）</strong>：写时刻仅有 1 个共享者的情况占 <strong>80.98%</strong>，2 个共享者占 <strong>15.06%</strong>，3 个共享者占 <strong>3.04%</strong>，4 个共享者占 <strong>0.49%</strong>；超过 <strong>99%</strong> 的写操作只需失效不超过 3 个缓存。</li>
-<li><strong>LU（稠密矩阵分解）</strong>：写时刻有 0 个共享者的占 <strong>8.75%</strong>，1 个共享者的占 <strong>91.22%</strong>，几乎没有中间分布，仅在 60–63 个共享者处有 <strong>0.22%</strong> 的极少量全局同步写。</li>
-<li><strong>Barnes-Hut（N-Body 层次树模拟）</strong>：1 个共享者占 <strong>48.35%</strong>，2 个占 <strong>22.87%</strong>，3 个占 <strong>10.56%</strong>，4 个占 <strong>5.33%</strong>，其余呈快速衰减长尾分布。</li>
-</ul>
-<p>更关键的是，进一步扩展核数 $P$ 的研究表明：<strong>写时刻期望的共享者数量通常仅随处理器数量 $P$ 极其缓慢地增长</strong>，这对目录协议的可扩展性极为有利。</p>
-<h3 id="43-为什么写操作时的共享者通常很少">4.3 为什么写操作时的共享者通常很少？</h3>
-<p>并行程序中的典型数据访存模式解释了上述实证结果：</p>
+<li><strong>场景</strong>：处理器 0 读取位于处理器 2 缓存中的脏蓝色缓存行。</li>
+<li><strong>执行步骤（1–4）</strong>：
 <ol>
-<li><strong>“几乎只读（Mostly-Read）”对象</strong>：例如 Barnes-Hut 树中的根节点，虽然同时被大量处理器共享，但写操作极少发生，因此对整体性能影响微乎其微。</li>
-<li><strong>迁移型（Migratory）对象</strong>：由一个处理器读写一段时间后迁移给下一个处理器读写，任意时刻的共享者极少，且数量不随核数 $P$ 增长。</li>
-<li><strong>高频读写对象</strong>：例如共享任务队列（Shared Task Queue），虽然失效频繁，但由于两次失效的时间间隔极短，大量读者根本来不及在间隔期内累积，因此共享者数量始终很低。</li>
-<li><strong>低竞争锁（Low-Contention Locks）</strong>：失效不频繁，不构成性能瓶颈。</li>
-<li><strong>高竞争锁（High-Contention Locks）</strong>：少数具有挑战性的场景，锁释放时可能存在大量正在自旋读取的处理器（需结合第 16 讲的可扩展锁算法如 MCS 队列锁加以解决）。</li>
+<li>若脏位为开启（ON），则数据必须由另一个处理器提供。</li>
+<li>宿主节点回复包含缓存行拥有者身份的消息。</li>
+<li>请求节点向拥有者发起数据请求。</li>
+<li>拥有者将其本地缓存中该行的状态更改为 <strong>SHARED</strong>（只读共享），并向请求节点回复数据。</li>
 </ol>
-<p>由此得出两条重要推论：</p>
-<ul>
-<li><strong>推论 1</strong>：目录协议在真实负载下能极大削减一致性通信流量，无需依赖广播机制“通知每一个核心”。</li>
-<li><strong>推论 2</strong>：绝大多数行仅有极少数共享者，这一特性直接启发了后续的<strong>目录存储压缩优化方案</strong>。</li>
+</li>
 </ul>
-<h3 id="44-课堂检查点-1lecture-checkpoint-1">4.4 课堂检查点 1（Lecture Checkpoint 1）</h3>
-<p>本阶段需要清晰回答以下三个基础问题：</p>
-<ol>
-<li><strong>为什么基于监听的一致性实现存在可扩展性问题？</strong>（广播导致全系统互连带宽随 $P$ 饱和、监听标签查找次数呈 $O(P^2)$ 扩张，且共享总线物理上难以扩展到高核数与一般拓扑。）</li>
-<li><strong>目录跟踪哪些信息？跟踪粒度是什么？</strong>（以<strong>缓存行（Cache Line）</strong>为粒度，跟踪每条缓存行在各节点缓存中的存在状态（Presence/Sharers）以及脏/净（Dirty/Owner）状态。）</li>
-<li><strong>基于目录的协议如何服务读缺失与写缺失？</strong>（读缺失查宿主目录，干净则宿主直返，脏则从拥有者获取并降级写回；写缺失查宿主目录获取数据与共享者列表，向各共享者点对点发失效消息并收齐全部 Ack 后提交写。）</li>
-</ol>
+<p><strong>图示说明</strong>：在步骤 1、2 之后新增两条跨节点箭头：</p>
+<ul>
+<li><code>3. Request: data</code>：从处理器 0 经由互连发往处理器 2 的本地缓存；</li>
+<li><code>4. Response: data</code>：处理器 2 将最新蓝色缓存行发回处理器 0 的本地缓存。此时处理器 0 和处理器 2 的本地缓存中均已持有蓝色缓存行，但节点 1 的主存和目录尚未更新。</li>
+</ul>
 <hr>
-<h2 id="五目录存储开销与空间优化技术">五、目录存储开销与空间优化技术</h2>
-<h3 id="51-全位向量full-bit-vector目录的存储开销">5.1 全位向量（Full Bit-Vector）目录的存储开销</h3>
-<p>在基础的<strong>全位向量（Full Bit-Vector）</strong>目录表示中，主存中的每一条缓存行都分配一个长度为 $P$ 的存在位向量（外加脏位等少量状态位）。设 $P$ 为节点数量，$M$ 为主存中的缓存行总数，则目录总存储空间与 $P \times M$ 成正比。</p>
-<p>假设缓存行大小为典型的 <strong>64 字节（512 bits）</strong>，不计额外状态位，仅存在位向量占主存总容量的比例为 $P / 512$：</p>
+<h3 id="slide-14-示例-2脏缓存行的读缺失拥有者同步写回宿主并更新目录">Slide 14 · 示例 2：脏缓存行的读缺失（拥有者同步写回宿主并更新目录）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-14.jpg" alt="Slide 14：示例 2 步骤 5——拥有者 P2 同时向宿主节点 1 写回数据并修订目录，清除脏位并更新存在位" loading="lazy" /><figcaption>Slide 14：示例 2 步骤 5——拥有者 P2 同时向宿主节点 1 写回数据并修订目录，清除脏位并更新存在位</figcaption></figure>
+<p><strong>示例 2：脏缓存行的读缺失</strong>（Example 2: read miss to dirty line）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于处理器 2 缓存中的脏蓝色缓存行。</li>
+<li><strong>完整执行步骤（1–5）</strong>：
+<ol>
+<li>若脏位为开启（ON），则数据必须由另一个处理器提供。</li>
+<li>宿主节点回复包含缓存行拥有者身份的消息。</li>
+<li>请求节点向拥有者发起数据请求。</li>
+<li>拥有者向请求节点回复数据，并将自己缓存中该行的状态更改为 <strong>SHARED</strong>（只读共享）。</li>
+<li>拥有者同时也向宿主节点发送响应；宿主节点收到后清除脏位、更新存在位，并用最新数据更新主存。</li>
+</ol>
+</li>
+</ul>
+<p><strong>图示说明</strong>：图中新增第 5 条箭头 <code>5. Response: data+dir revision</code>，由处理器 2 发往宿主节点 1。操作完成后：节点 1 主存中的蓝色缓存行更新为最新（恢复蓝色）；节点 1 目录表项中脏位清零（白色），而 <code>presence[0]</code> 与 <code>presence[2]</code> 同时变为红色（置 1），表示 P0 与 P2 共同以只读方式共享该行。</p>
+<hr>
+<h3 id="slide-15-示例-3共享干净行的写缺失发起写缺失请求">Slide 15 · 示例 3：共享干净行的写缺失（发起写缺失请求）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-15.jpg" alt="Slide 15：示例 3 步骤 1——处理器 0 对驻留在 P1 与 P2 缓存中的干净行发起写缺失请求" loading="lazy" /><figcaption>Slide 15：示例 3 步骤 1——处理器 0 对驻留在 P1 与 P2 缓存中的干净行发起写缺失请求</figcaption></figure>
+<p><strong>示例 3：写缺失</strong>（Example 3: write miss）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 对内存中的蓝色缓存行执行写操作；该行当前为干净状态（Clean），但同时驻留在处理器 1（P1）和处理器 2（P2）的本地缓存中。</li>
+</ul>
+<p><strong>图示说明</strong>：初始状态下，蓝色缓存行存在于节点 1 的主存、处理器 1 的本地缓存以及处理器 2 的本地缓存中；节点 1 目录对应表项中脏位为 0（白色），<code>presence[1]</code> 与 <code>presence[2]</code> 为红色（置 1）。红色箭头 <code>1. Request: write miss msg</code> 从处理器 0 的本地缓存发往宿主节点 1 的目录。</p>
+<hr>
+<h3 id="slide-16-示例-3共享干净行的写缺失宿主返回共享者列表与数据">Slide 16 · 示例 3：共享干净行的写缺失（宿主返回共享者列表与数据）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-16.jpg" alt="Slide 16：示例 3 步骤 2——宿主节点 1 回复共享者列表与数据，同时将目录更新为脏且仅 P0 存在" loading="lazy" /><figcaption>Slide 16：示例 3 步骤 2——宿主节点 1 回复共享者列表与数据，同时将目录更新为脏且仅 P0 存在</figcaption></figure>
+<p><strong>示例 3：写缺失</strong>（Example 3: write miss）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 写入干净但同时驻留在 P1 和 P2 缓存中的蓝色缓存行。</li>
+</ul>
+<p><strong>图示说明</strong>：图中新增返回箭头 <code>2. Response: sharer ids + data</code>，宿主节点 1 向处理器 0 回复当前所有共享者的编号列表（P1、P2）以及缓存行数据。此时蓝色缓存行载入处理器 0 的本地缓存；同时节点 1 立即更新其目录表项——将<strong>脏位</strong>置为红色（1），将 <code>presence[0]</code> 置为红色（1），并清除 <code>presence[1]</code> 与 <code>presence[2]</code>（节点 1 主存的蓝色标记消失，表明主存副本即将过时）。注意此时 P1 和 P2 的本地缓存中仍残留旧的蓝色副本，必须进行失效处理。</p>
+<hr>
+<h3 id="slide-17-示例-3共享干净行的写缺失向各共享者发送失效消息">Slide 17 · 示例 3：共享干净行的写缺失（向各共享者发送失效消息）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-17.jpg" alt="Slide 17：示例 3 步骤 3——处理器 0 根据共享者列表向 P1 与 P2 发送点对点失效请求" loading="lazy" /><figcaption>Slide 17：示例 3 步骤 3——处理器 0 根据共享者列表向 P1 与 P2 发送点对点失效请求</figcaption></figure>
+<p><strong>示例 3：写缺失</strong>（Example 3: write miss）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 写入干净但原本驻留在 P1 和 P2 缓存中的蓝色缓存行。</li>
+</ul>
+<p><strong>图示说明</strong>：图中新增分支箭头 <code>3. Request: invalidate (2 msgs)</code>，处理器 0 依据宿主返回的共享者列表，向处理器 1 和处理器 2 分别发送点对点失效请求（共 2 条消息）。收到失效消息后，处理器 1 和处理器 2 将各自本地缓存中的蓝色缓存行置为无效（图中两处本地缓存的蓝色条均已移除），仅处理器 0 保留有效副本。</p>
+<hr>
+<h3 id="slide-18-示例-3共享干净行的写缺失收集确认并完成写入">Slide 18 · 示例 3：共享干净行的写缺失（收集确认并完成写入）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-18.jpg" alt="Slide 18：示例 3 步骤 4a 与 4b——收集来自 P2 与 P1 的失效确认后处理器 0 方可执行写入" loading="lazy" /><figcaption>Slide 18：示例 3 步骤 4a 与 4b——收集来自 P2 与 P1 的失效确认后处理器 0 方可执行写入</figcaption></figure>
+<p><strong>示例 3：写缺失</strong>（Example 3: write miss）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 写入原本驻留在 P1 和 P2 缓存中的蓝色缓存行。</li>
+<li><strong>关键同步条件</strong>：在收到<strong>全部两条失效确认消息</strong>（both invalidation acks）之后，处理器 0 才能够真正执行此次写操作（After receiving both invalidation acks, P0 can perform write）。</li>
+</ul>
+<p><strong>图示说明</strong>：图中新增两条从共享者返回请求者的确认箭头：</p>
+<ul>
+<li><code>4a. Response: ack from P2</code>（处理器 2 返回给处理器 0）；</li>
+<li><code>4b. Response: ack from P1</code>（处理器 1 返回给处理器 0）。
+在无序互连网络中，显式收集全部共享者的失效确认（Ack）是确保所有旧副本均已被清除、维护全局写原子性与一致性的必要保障。</li>
+</ul>
+<hr>
+<h2 id="四目录协议的优势实证共享模式与检查点">四、目录协议的优势、实证共享模式与检查点</h2>
+<h3 id="slide-19-目录方案的核心优势">Slide 19 · 目录方案的核心优势</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-19.jpg" alt="Slide 19：目录协议在读操作与写操作下的通信优势分析" loading="lazy" /><figcaption>Slide 19：目录协议在读操作与写操作下的通信优势分析</figcaption></figure>
+<p><strong>目录的优势</strong>（Advantage of directories）</p>
+<ul>
+<li><strong>在读操作上</strong>，目录能够精确地告知请求节点应该从哪里获取该缓存行：
+<ul>
+<li>若缓存行是干净的，则从<strong>宿主节点</strong>（home node）获取；</li>
+<li>若缓存行是脏的，则从<strong>拥有者节点</strong>（owning node）获取；</li>
+<li>无论哪种情况，获取数据都只需要<strong>点对点通信</strong>（point-to-point communication）。</li>
+</ul>
+</li>
+<li><strong>在写操作上</strong>，目录的优势取决于该缓存行当前的<strong>共享者数量</strong>（number of sharers）：
+<ul>
+<li>在最坏的极限情况下，如果系统中所有缓存都共享该数据，则必须与所有缓存进行通信（此时退化为与监听协议中的广播相当）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-20-真实负载中的缓存失效模式64-处理器系统">Slide 20 · 真实负载中的缓存失效模式（64 处理器系统）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-20.jpg" alt="Slide 20：64 处理器系统上 Ocean、LU 与 Barnes-Hut 写操作时刻共享者数量的实证直方图" loading="lazy" /><figcaption>Slide 20：64 处理器系统上 Ocean、LU 与 Barnes-Hut 写操作时刻共享者数量的实证直方图</figcaption></figure>
+<p><strong>缓存失效模式：64 处理器系统实证</strong>（Cache invalidation patterns: 64 processor system）</p>
+<p><strong>右侧要点说明</strong>：</p>
+<ul>
+<li>左侧三幅图绘制了<strong>发生写操作时，被写缓存行的共享者数量直方图</strong>。</li>
+<li>总体而言，通常只有极少数处理器共享同一缓存行（也就是说，写操作发生时只需通知极少数处理器）。</li>
+<li>图中未直接展示但同样重要的规律是：<strong>共享者的期望数量通常仅随处理器总数 $P$ 缓慢增长</strong>（这非常有利于可扩展性！）。</li>
+</ul>
+<p><strong>左侧三幅直方图实证数据详解</strong>（横轴为写操作发生时的共享者数量区间 <code>0, 1, 2, ..., 7, 8–11, ..., 60–63</code>，纵轴为百分比 <code>%</code>）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:center">系统节点数 $P$</th>
-<th style="text-align:center">每行存在位宽</th>
-<th style="text-align:center">相对 64B（512-bit）主存容量的存储开销比例</th>
+<th style="text-align:left">基准负载</th>
+<th style="text-align:center">0 个共享者</th>
+<th style="text-align:center">1 个共享者</th>
+<th style="text-align:center">2 个共享者</th>
+<th style="text-align:center">3 个共享者</th>
+<th style="text-align:center">4 个共享者</th>
+<th style="text-align:center">5–7 个共享者</th>
+<th style="text-align:center">8–59 个共享者</th>
+<th style="text-align:center">60–63 个共享者</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:center">$P = 64$</td>
-<td style="text-align:center">64 bits</td>
-<td style="text-align:center"><strong>12.5%</strong>（约 12%）</td>
+<td style="text-align:left"><strong>Ocean</strong></td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center"><strong>80.98%</strong></td>
+<td style="text-align:center">15.06%</td>
+<td style="text-align:center">3.04%</td>
+<td style="text-align:center">0.49%</td>
+<td style="text-align:center">0.34% / 0.03% / 0%</td>
+<td style="text-align:center">仅 8–11 占 0.03%，其余为 0%</td>
+<td style="text-align:center">0.02%</td>
 </tr>
 <tr>
-<td style="text-align:center">$P = 256$</td>
-<td style="text-align:center">256 bits</td>
-<td style="text-align:center"><strong>50%</strong></td>
+<td style="text-align:left"><strong>LU</strong></td>
+<td style="text-align:center">8.75%</td>
+<td style="text-align:center"><strong>91.22%</strong></td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">0.22%</td>
 </tr>
 <tr>
-<td style="text-align:center">$P = 512$</td>
-<td style="text-align:center">512 bits</td>
-<td style="text-align:center"><strong>100%</strong>（目录与主存等大）</td>
-</tr>
-<tr>
-<td style="text-align:center">$P = 1024$</td>
-<td style="text-align:center">1024 bits</td>
-<td style="text-align:center"><strong>200%</strong>（目录容量为主存的两倍）</td>
+<td style="text-align:left"><strong>Barnes-Hut</strong></td>
+<td style="text-align:center">1.27%</td>
+<td style="text-align:center"><strong>48.35%</strong></td>
+<td style="text-align:center">22.87%</td>
+<td style="text-align:center">10.56%</td>
+<td style="text-align:center">5.33%</td>
+<td style="text-align:center">2.87% / 1.88% / 1.4%</td>
+<td style="text-align:center">8–11 占 2.5%、12–15 占 1.06%、16–43 逐级衰减至 0.07%，44–59 为 0%</td>
+<td style="text-align:center">0.33%</td>
 </tr>
 </tbody>
 </table></div>
-<p>可见，当节点数扩展至数百甚至上千时，全位向量目录的存储开销将迅速变得无法承受。</p>
-<h3 id="52-基于全位向量的直接改进">5.2 基于全位向量的直接改进</h3>
-<p>针对 $O(P \times M)$ 乘积中的两个因子，有两种最直接的缩减手段：</p>
-<ol>
-<li><strong>增大缓存行大小（缩减 $M$）</strong>：例如将缓存行从 64B 增大到 128B 或 256B，可使行数 $M$ 减半或缩至四分之一。
-<ul>
-<li><strong>潜在问题</strong>：结合上一讲关于缓存行大小的实证曲线，过大的缓存行会严重加剧<strong>伪共享（False Sharing）</strong>与无效传输流量，反而拉低并行性能。</li>
-</ul>
-</li>
-<li><strong>将多个处理器分组为单一目录“节点”（缩减 $P$）</strong>：每个目录存在位不再对应单个处理器，而是对应一个包含多个核心的处理器簇/节点（Node）。
-<ul>
-<li><strong>层次化混合协议</strong>：节点内部各处理器之间采用监听协议维护一致性，跨节点之间采用目录协议维护一致性，从而将目录维度 $P$ 缩减为节点数而非核心数。</li>
-</ul>
-</li>
-</ol>
-<p>除上述两种基础手段外，体系结构设计中还有两类更根本的替代方案：<strong>有限指针方案（Limited Pointer Schemes）</strong>与<strong>稀疏目录（Sparse Directories）</strong>。</p>
-<h3 id="53-有限指针方案limited-pointer-schemes缩减-p-维度">5.3 有限指针方案（Limited Pointer Schemes，缩减 $P$ 维度）</h3>
-<p>基于“绝大多数缓存行在同一时刻仅被少数几个缓存共享”的负载观测，无需为全部 $P$ 个节点各保留 1 位，而只需在每条目录表项中存储<strong>有限个（$i$ 个）节点指针</strong>，直接列出当前持有该行有效副本的节点编号。</p>
-<ul>
-<li><strong>空间收益示例</strong>：在 $P = 1024$ 处理器系统中，全位向量需要每行 $1024\text{ bits}$；而用节点指针表示时，每个指针仅需 $\log_2(1024) = 10\text{ bits}$。即便用相同的 $1024\text{ bits}$ 也能存储约 100 个指针，而 Ocean 等真实负载的直方图表明，实际只需要极少数指针（例如 2 到 8 个）就能覆盖绝大多数情况。</li>
-</ul>
-<h4>指针溢出（Overflow）管理策略</h4>
-<p>当某个缓存行的实际共享者数量超过目录表项所能容纳的指针上限 $i$ 时，硬件必须保证正确性。常见的溢出处理策略包括（采用经典的 Agarwal <code>Dir_i</code> 记法）：</p>
-<ol>
-<li><strong>广播回退（Fallback to Broadcast，记为 $\text{Dir}_i\text{B}$）</strong>：若底层机器支持广播机制，则在目录项中设置一个溢出/广播标志位；一旦发生写操作，协议退化为向全系统广播失效消息。</li>
-<li><strong>禁止广播与替换淘汰（No-Broadcast / Replacement，记为 $\text{Dir}_i\text{NB}$）</strong>：若底层互连不支持广播，则严格限制共享者总数不得超过 $i$。当第 $i+1$ 个请求者到来发生溢出时，硬件挑选一个已有的旧共享者，向其发送失效消息将其逐出，并用新共享者的指针替换该槽位。</li>
-<li><strong>粗粒度位向量回退（Coarse Vector Fallback，记为 $\text{Dir}_i\text{CV}$）</strong>：溢出后，将原本存储 $i$ 个指针的同一块位存储空间重新解释为<strong>粗粒度位向量（Coarse Bit-Vector）</strong>，其中每 1 位代表由 $K$ 个节点组成的一组。当该行发生写操作时，向所有置位比特所对应的全部 $K$ 个节点发送失效消息（允许适度过度失效以保证正确性）。</li>
-</ol>
-<h4>体系结构核心原则：为常见情况优化（Optimizing for the Common Case）</h4>
-<p>有限指针方案是计算机体系结构“针对常见情况优化”思想的典范，其四步方法论如下：</p>
-<ol>
-<li><strong>基于负载驱动的观察</strong>：在绝大多数时刻，单条缓存行的共享者数量极少。</li>
-<li><strong>使常见情况简单且快速</strong>：对前 $N$ 个共享者直接采用紧凑的指针数组，提供低存储开销与精准点对点失效。</li>
-<li><strong>正确处理罕见情况</strong>：溢出时切换至更慢、更复杂的回退机制，确保程序语义完全正确。</li>
-<li><strong>分摊额外代价</strong>：由于溢出极少发生，复杂回退机制带来的额外开销在整体运行时间中完全可以接受。</li>
-</ol>
-<h3 id="54-稀疏目录与链表式目录sparse-directories缩减-m-维度">5.4 稀疏目录与链表式目录（Sparse Directories，缩减 $M$ 维度）</h3>
-<p>有限指针解决了大 $P$ 带来的表项宽度膨胀问题，但另一个更根本的问题随之浮现：<strong>我们真的有必要为主存中的每一条缓存行都维护一份共享者列表吗？</strong></p>
-<p><strong>关键洞察</strong>：主存中绝大部分数据在任意时刻并<strong>未驻留在任何处理器的缓存中</strong>，而一致性协议只需要维护当前处于缓存中的那些行的共享信息。例如，假设每个节点拥有 1 MB 私有缓存与 1 GB 本地主存，则缓存容量仅占主存的 $0.1\%$，意味着<strong>高达 $99.9\%$ 的目录表项在绝大多数时间里都是空的</strong>！</p>
-<h4>分布式链表式稀疏目录（Chained / Linked-List Sparse Directory）</h4>
-<p>针对这一洞察，课件展示了一种经典的链表式稀疏目录架构（类似 IEEE SCI 标准）：</p>
-<ul>
-<li><strong>宿主节点目录精简</strong>：宿主节点的内存目录中，每条缓存行<strong>仅维护一个指向链表头部的指针</strong>（指向最近读取该行的一个节点），不再保存完整共享者列表。</li>
-<li><strong>缓存内嵌双向指针</strong>：指向共享链表中前驱与后继节点的指针（<code>prev ptr</code> 与 <code>next ptr</code>）作为附加元数据，直接与缓存行数据、标签（Tag）、脏位一同存储在各个处理器的 SRAM 缓存中。</li>
-<li><strong>协议操作流程</strong>：
-<ul>
-<li><strong>读缺失（Read Miss）</strong>：将请求节点插入该缓存行共享链表的头部（更新宿主头指针及原头节点的 <code>prev ptr</code>）。</li>
-<li><strong>写缺失（Write Miss）</strong>：沿链表从头到尾逐跳传播失效消息。</li>
-<li><strong>缓存淘汰（Evict）</strong>：执行双向链表节点删除操作，修补前后相邻节点的 <code>prev/next</code> 指针。</li>
-</ul>
-</li>
-</ul>
-<h4>扩展特性与性能权衡</h4>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">维度</th>
-<th style="text-align:left">链表式稀疏目录特性分析</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>优势（Good）</strong></td>
-<td style="text-align:left">① 主存侧目录开销极低（每行仅需 1 个头指针）；<br>② 额外目录存储总量仅与<strong>缓存容量</strong>成正比（存于 SRAM 中），而非主存容量；<br>③ 写操作产生的总网络消息数仍仅与实际共享者数量成正比。</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>劣势（Bad）</strong></td>
-<td style="text-align:left">① <strong>写延迟与共享者数量成线性正比</strong>——因为失效必须沿链表<strong>串行（Serial）</strong>传播，而全位向量方案虽然发送相同数量的失效消息，但可以向所有共享者<strong>并行（Parallel）</strong>发出（见第 32 页对比）；<br>② 硬件实现复杂度显著升高（双向链表并发插入、删除与失效交错时的竞态极难处理）。</td>
-</tr>
-</tbody>
-</table></div>
+<p>从数据可见，Ocean 超过 99% 的写操作仅需失效 1 至 3 个共享者；LU 几乎全部集中在 0 或 1 个共享者；即便层次树访存更不规则的 Barnes-Hut，超过 88% 的写操作也只有不超过 4 个共享者。</p>
 <hr>
-<h2 id="六协议延迟与消息数优化4-hop-与-3-hop-转发">六、协议延迟与消息数优化：4-Hop 与 3-Hop 转发</h2>
-<p>优化基于目录的一致性协议有两大主线：其一是上述<strong>降低目录存储开销</strong>（有限指针、稀疏目录）；其二是<strong>减少协议执行所需的网络消息总数（流量）与关键路径跳数（延迟）</strong>。</p>
-<h3 id="61-复盘基础脏行读缺失5-事务与-4-跳关键路径">6.1 复盘基础脏行读缺失：5 事务与 4 跳关键路径</h3>
-<p>回顾示例 2（$P_0$ 读取由 $P_1$ 托管、但当前脏驻留于 $P_2$ 的蓝色缓存行）：</p>
+<h3 id="slide-21-为什么写操作时通常只有少数共享者">Slide 21 · 为什么写操作时通常只有少数共享者</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-21.jpg" alt="Slide 21：并行程序典型访存模式分析及对目录设计的两条核心启示" loading="lazy" /><figcaption>Slide 21：并行程序典型访存模式分析及对目录设计的两条核心启示</figcaption></figure>
+<p><strong>通常情况下，写操作时仅有极少数共享者</strong>（In general, only a few sharers during a write）</p>
 <ul>
-<li>事务 1：$P_0 \rightarrow P_1$（读缺失请求）</li>
-<li>事务 2：$P_1 \rightarrow P_0$（回复拥有者 ID = $P_2$）</li>
-<li>事务 3：$P_0 \rightarrow P_2$（向 $P_2$ 请求数据）</li>
-<li>事务 4：$P_2 \rightarrow P_0$（向 $P_0$ 返回数据）</li>
-<li>事务 5：$P_2 \rightarrow P_1$（向 $P_1$ 写回数据与目录修订）</li>
-</ul>
-<p>其中，<strong>关键路径（Critical Path）</strong>定义为“完成一次操作所必须串行执行的依赖操作序列”。基础协议共产生 <strong>5 次网络事务</strong>，由于事务 4 与事务 5 可并行发出，因此有 <strong>4 次事务位于关键路径上（4-Hop）</strong>。</p>
-<h3 id="62-优化一干预转发intervention-forwarding4-事务-4-hop">6.2 优化一：干预转发（Intervention Forwarding，4 事务 / 4-Hop）</h3>
-<p>为了消除 $P_1 \rightarrow P_0 \rightarrow P_2$ 的绕路询问，改为由宿主节点直接向拥有者发起干预请求：</p>
-<ol>
-<li><strong>读缺失请求</strong>：$P_0 \rightarrow P_1$（<code>Request: read miss msg</code>）。</li>
-<li><strong>干预读请求</strong>：宿主节点 $P_1$ 直接向拥有者 $P_2$ 发送干预请求（<code>Request: intervention read</code>），向 $P_2$ 索取最新数据。</li>
-<li><strong>拥有者写回宿主</strong>：拥有者 $P_2$ 降级为 Shared，并将数据与目录修订返回给宿主节点 $P_1$（<code>Response: data + dir revision</code>）。</li>
-<li><strong>宿主更新并回复请求者</strong>：宿主节点 $P_1$ 更新目录与主存，并将数据返回给请求节点 $P_0$（<code>Response: data</code>）。</li>
-</ol>
-<p><strong>效果分析</strong>：总网络事务数从 5 次降至 <strong>4 次</strong>（节省了互连流量），但全部 4 次事务严格首尾相接，<strong>关键路径仍为 4 跳（4-Hop）</strong>。能否进一步缩短关键路径？</p>
-<h3 id="63-优化二请求转发request-forwarding4-事务-3-hop">6.3 优化二：请求转发（Request Forwarding，4 事务 / 3-Hop）</h3>
-<p>进一步优化让拥有者跳过宿主中转，直接把数据发给请求者：</p>
-<ol>
-<li><strong>读缺失请求</strong>：$P_0 \rightarrow P_1$（<code>Request: read miss msg</code>）。</li>
-<li><strong>转发请求给拥有者</strong>：宿主节点 $P_1$ 将请求转发给拥有者 $P_2$（<code>Request: send data to requestor</code>），同时携带请求者身份 $P_0$。</li>
-<li><strong>拥有者并行响应（事务 3 与 4 并行）</strong>：拥有者 $P_2$ 降级为 Shared，并<strong>同时发出两条响应消息</strong>：
+<li><strong>典型访存模式</strong>（Access patterns）：
 <ul>
-<li>一条直接将数据发给请求节点 $P_0$（使 $P_0$ 立即解除停顿继续执行）；</li>
-<li>另一条将数据与修订通知发回宿主节点 $P_1$，用于更新主存和目录状态。</li>
+<li><strong>“几乎只读”对象</strong>（“Mostly-read” objects）：虽然存在大量共享者，但写操作极少发生，因此对整体性能影响微乎其微（例如 Barnes-Hut 算法中的树根节点）。</li>
+<li><strong>迁移型对象</strong>（Migratory objects）：由一个处理器读写一段时间，随后转移给另一个处理器继续读写，如此往复；其共享者极少，且共享者数量不随处理器总数增长。</li>
+<li><strong>频繁读写对象</strong>（Frequently read/written objects）：虽然失效频繁，但由于两次失效之间的时间窗口极短，大量读者根本来不及累积，因此共享者数量始终很低（例如共享任务队列）。</li>
+<li><strong>低竞争锁</strong>（Low-contention locks）：失效不频繁，不构成性能问题。</li>
+<li><strong>高竞争锁</strong>（High-contention locks）：可能带来挑战，因为在锁释放的瞬间往往存在大量正在等待的读者（共享者）。</li>
 </ul>
 </li>
+<li><strong>启示 1</strong>：目录在限制一致性通信流量方面非常有效——系统不需要通过广播机制去“通知每一个核心”。</li>
+<li><strong>启示 2</strong>：这一现象启发了优化目录实现的方法，能够大幅<strong>降低目录的存储开销</strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-22-课堂检查点-1lecture-checkpoint-1">Slide 22 · 课堂检查点 1（Lecture Checkpoint 1）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-22.jpg" alt="Slide 22：课堂检查点 1——回顾监听瓶颈、目录状态粒度与读写缺失流程" loading="lazy" /><figcaption>Slide 22：课堂检查点 1——回顾监听瓶颈、目录状态粒度与读写缺失流程</figcaption></figure>
+<p><strong>课堂检查点 1</strong>（Lecture Checkpoint 1）</p>
+<p>在进入目录优化之前，请确认你能够清晰回答以下三个问题：</p>
+<ol>
+<li><strong>为什么基于监听的缓存一致性实现会面临可扩展性问题？</strong></li>
+<li><strong>目录追踪哪些信息？追踪的粒度是什么？</strong></li>
+<li><strong>在使用目录的系统中，服务一次读缺失（Read Miss）或写缺失（Write Miss）分别需要哪些步骤？</strong></li>
 </ol>
-<p><strong>效果分析</strong>：总网络事务数保持为 <strong>4 次</strong>，但关键路径缩短为仅 <strong>3 跳（3-Hop）</strong>（$P_0 \rightarrow P_1 \rightarrow P_2 \rightarrow P_0$），大幅降低了远程脏行缺失延迟！</p>
-<p><strong>重要的硬件架构警示</strong>：采用请求转发后，系统<strong>不再是纯粹的请求/响应（Request/Response）模型</strong>——$P_0$ 将请求发给了 $P_1$，但最终却从 $P_2$ 收到响应。这对片上与片间互连网络的流控、虚通道（Virtual Channels）划分与协议死锁防患提出了更高要求。</p>
+<hr>
+<h2 id="五目录存储开销分析与空间优化技术">五、目录存储开销分析与空间优化技术</h2>
+<h3 id="slide-23-全位向量目录表示与存储开销">Slide 23 · 全位向量目录表示与存储开销</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-23.jpg" alt="Slide 23：全位向量目录的 P × M 存储结构与随节点数攀升的容量开销" loading="lazy" /><figcaption>Slide 23：全位向量目录的 P × M 存储结构与随节点数攀升的容量开销</figcaption></figure>
+<p><strong>全位向量目录表示法</strong>（Full bit vector directory representation）</p>
+<ul>
+<li><strong>回顾</strong>：每个节点分配 1 个存在位（presence bit）。</li>
+<li><strong>存储空间正比于 $P \times M$</strong>：
+<ul>
+<li>$P$ = 系统中的节点数量（例如处理器数量）；</li>
+<li>$M$ = 主存中的缓存行总数。</li>
+</ul>
+</li>
+<li><strong>存储开销随 $P$ 线性攀升</strong>：
+<ul>
+<li>假设缓存行大小为 64 字节（即 512 bits）：</li>
+<li>64 个节点（$P = 64$）$\rightarrow$ 12% 额外开销（精确值为 $64 / 512 = 12.5\%$）；</li>
+<li>256 个节点（$P = 256$）$\rightarrow$ 50% 额外开销；</li>
+<li>1024 个节点（$P = 1024$）$\rightarrow$ 200% 额外开销（目录本身已是主存容量的两倍）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：右侧绘制了一个 $M$ 行 $\times$ $P$ 列的二维矩阵，直观呈现全位向量目录的二维尺寸——纵向每一行对应主存的一条缓存行（共 $M$ 行），横向每一列对应一个节点的存在位（共 $P$ 列）。</p>
+<hr>
+<h3 id="slide-24-降低目录存储开销的优化思路">Slide 24 · 降低目录存储开销的优化思路</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-24.jpg" alt="Slide 24：全位向量基础改进思路与有限指针、稀疏目录两种替代方案总览" loading="lazy" /><figcaption>Slide 24：全位向量基础改进思路与有限指针、稀疏目录两种替代方案总览</figcaption></figure>
+<p><strong>降低目录的存储开销</strong>（Reducing storage overhead of directory）</p>
+<ul>
+<li><strong>基于全位向量方案的直接优化</strong>：
+<ul>
+<li><strong>增大缓存行大小（缩减 $M$ 项）</strong>：
+<ul>
+<li>思考：这种做法会带来什么潜在问题？（请回想上一讲中关于缓存行大小对缺失率与流量影响的曲线——过大的缓存行会引发严重的<strong>伪共享</strong>与冗余带宽消耗。）</li>
+</ul>
+</li>
+<li><strong>将多个处理器分组为一个单一的目录“节点”（缩减 $P$ 项）</strong>：
+<ul>
+<li>目录只需为每个“节点”保留 1 个存在位，而非为每个处理器保留 1 位。</li>
+<li><strong>层次化设计</strong>：可以在单个节点内部采用监听协议维护处理器间的一致性，而在跨节点之间采用目录协议。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>接下来我们将重点讨论两种替代方案</strong>：
+<ul>
+<li><strong>有限指针方案</strong>（Limited pointer schemes，缩减 $P$ 维度）</li>
+<li><strong>稀疏目录</strong>（Sparse directories，缩减 $M$ 维度）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-25-有限指针方案limited-pointer-schemes">Slide 25 · 有限指针方案（Limited Pointer Schemes）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-25.jpg" alt="Slide 25：有限指针目录方案——以少量节点指针替代全位向量" loading="lazy" /><figcaption>Slide 25：有限指针目录方案——以少量节点指针替代全位向量</figcaption></figure>
+<p><strong>有限指针方案</strong>（Limited pointer schemes）</p>
+<ul>
+<li>由于数据在同一时刻预计只会存在于极少数缓存中，因此在每条目录表项中仅存储<strong>有限数量的指针</strong>就应当足够了（我们只需要一份当前持有该行有效副本的节点列表！）。</li>
+<li><strong>数量级示例：1024 处理器系统</strong>
+<ul>
+<li>全位向量方案每条缓存行需要 $1024\text{ bits}$。</li>
+<li>若改用节点编号指针，每个指针只需 $\log_2(1024) = 10\text{ bits}$，同样 $1024\text{ bits}$ 空间即可存储约 100 个指向持有节点的指针。</li>
+<li>而在实际应用中，前面的负载评估表明我们所需的指针数量远远小于 100 个。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：下方再次给出了 Ocean 在 64 处理器系统上的共享者数量直方图（1 个共享者占 80.98%，2 个占 15.06%，3 个占 3.04%），并在图中央叠加了一条宽度为 $P$ 的目录项示意图——其中仅前 4 个槽位被深蓝灰色填充，直观表明只需保留极少数指针槽位即可覆盖绝大多数写共享场景。</p>
+<hr>
+<h3 id="slide-26-有限指针方案中的溢出管理策略">Slide 26 · 有限指针方案中的溢出管理策略</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-26.jpg" alt="Slide 26：有限指针方案中处理共享者数量溢出的三种典型策略" loading="lazy" /><figcaption>Slide 26：有限指针方案中处理共享者数量溢出的三种典型策略</figcaption></figure>
+<p><strong>管理有限指针方案中的溢出</strong>（Managing overflow in limited pointer schemes）</p>
+<p><em>存在多种可行方案</em>（Many possible approaches）：</p>
+<ul>
+<li><strong>回退到广播</strong>（Fallback to broadcast，前提是机器具备广播机制）：
+<ul>
+<li>当共享者数量超过最大指针容量上限时，该行退化为使用广播机制处理一致性。</li>
+</ul>
+</li>
+<li><strong>如果机器上没有广播机制</strong>：
+<ul>
+<li>严格不允许共享者数量超过最大上限；</li>
+<li>一旦发生溢出，最新的共享者替换掉某一个已有的共享者（必须向该旧共享者的缓存发送失效消息将其逐出）。</li>
+</ul>
+</li>
+<li><strong>粗粒度位向量回退</strong>（Coarse vector fallback）：
+<ul>
+<li>溢出后，将该表项的存储空间重新解释并切回位向量表示；</li>
+<li>其中每一个比特对应 $K$ 个节点构成的小组；</li>
+<li>发生写操作时，向所有置位比特所对应的全部 $K$ 个节点发送失效消息。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-27-体系结构原则针对常见情况优化">Slide 27 · 体系结构原则：针对常见情况优化</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-27.jpg" alt="Slide 27：有限指针方案体现的计算机体系结构四步“针对常见情况优化”方法论" loading="lazy" /><figcaption>Slide 27：有限指针方案体现的计算机体系结构四步“针对常见情况优化”方法论</figcaption></figure>
+<p><strong>针对常见情况优化</strong>（Optimizing for the common case）</p>
+<p>有限指针方案是深入理解并巧妙贯彻“针对常见情况优化”这一体系结构设计原则的绝佳范例：</p>
+<ol>
+<li><strong>基于负载驱动的观察</strong>：通常情况下，单条缓存行的共享者数量很少。</li>
+<li><strong>使常见情况简单而快速</strong>：为前 $N$ 个共享者直接采用紧凑的指针数组表示。</li>
+<li><strong>罕见情况依然被正确处理</strong>：只是退回到更慢、更复杂的回退机制（程序依然能够完全正确运行！）。</li>
+<li><strong>复杂机制的额外开销可以承受</strong>：因为溢出这类罕见情况极少发生，均摊代价微乎其微。</li>
+</ol>
+<hr>
+<h3 id="slide-28-有限指针方案小结与进一步设问">Slide 28 · 有限指针方案小结与进一步设问</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-28.jpg" alt="Slide 28：有限指针方案小结与向缩减 M 维度的过渡设问" loading="lazy" /><figcaption>Slide 28：有限指针方案小结与向缩减 M 维度的过渡设问</figcaption></figure>
+<p><strong>有限指针方案：小结</strong>（Limited pointer schemes: summary）</p>
+<ul>
+<li>有限指针方案通过采用紧凑的共享者列表表示法，有效降低了由大核数 $P$ 引起的目录存储开销。</li>
+<li><strong>进一步思考</strong>：但我们真的有必要为主存中的<strong>每一条缓存行大小的数据块</strong>都维护一份共享者列表吗？（右侧再次给出 $M \times P$ 的目录矩阵图，引导视线从横向的 $P$ 维度转向纵向的 $M$ 维度。）</li>
+</ul>
+<hr>
+<h3 id="slide-29-限制目录规模稀疏目录的核心观察">Slide 29 · 限制目录规模：稀疏目录的核心观察</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-29.jpg" alt="Slide 29：稀疏目录的核心观察——99.9% 的目录表项在绝大多数时间里都是空的" loading="lazy" /><figcaption>Slide 29：稀疏目录的核心观察——99.9% 的目录表项在绝大多数时间里都是空的</figcaption></figure>
+<p><strong>限制目录规模：稀疏目录</strong>（Limiting size of directory: sparse directories）</p>
+<ul>
+<li><strong>关键观察</strong>：主存中的绝大部分数据并<strong>未驻留在缓存中</strong>；而为了执行缓存一致性协议，系统<strong>只需要维护当前处于缓存中的那些行的共享信息</strong>。
+<ul>
+<li>绝大多数目录表项在绝大多数时间里都是空的；</li>
+<li>举例：若每个节点配备 1 MB 缓存与 1 GB 内存 $\rightarrow$ <strong>99.9% 的目录表项都是空的</strong>！</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-30-链表式稀疏目录的工作机制">Slide 30 · 链表式稀疏目录的工作机制</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-30.jpg" alt="Slide 30：分布式双向链表稀疏目录的结构与读缺失、写缺失及淘汰操作" loading="lazy" /><figcaption>Slide 30：分布式双向链表稀疏目录的结构与读缺失、写缺失及淘汰操作</figcaption></figure>
+<p><strong>稀疏目录</strong>（Sparse directories）</p>
+<ul>
+<li>宿主节点上的目录只为每条缓存行维护<strong>一个指针</strong>，指向缓存了该行的某一个节点（不再保存完整的共享者列表）。</li>
+<li>指向共享者链表中下一个节点的指针，作为附加元数据直接保存在缓存行自身之中（就像缓存行的标签 Tag、脏位等元数据一样）。</li>
+<li><strong>核心协议操作</strong>：
+<ul>
+<li><strong>读缺失时</strong>（On read miss）：将请求节点插入该共享链表的头部。</li>
+<li><strong>写缺失时</strong>（On write miss）：沿着链表逐跳向下传播失效消息。</li>
+<li><strong>缓存淘汰时</strong>（On evict）：需要修补链表（执行双向链表的节点删除操作）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：左侧 <code>Directory (home node for line)</code> 纵向有 $M$ 条目录项，但每条仅存 1 个头指针，图中红色箭头从某表项指向节点 0 处理器缓存（<code>Processor cache: node 0 (last reader)</code>）中的蓝色缓存行。每个缓存行包含 <code>prev ptr</code>、<code>next ptr</code> 与 <code>line data</code> 三个字段：</p>
+<ul>
+<li>节点 0（链表头，最近一次读取者）：<code>prev ptr</code> 为空（斜线表示），<code>next ptr</code> 指向节点 1 缓存中的蓝色行；</li>
+<li>节点 1（链表中间节点）：<code>prev ptr</code> 指回节点 0，<code>next ptr</code> 指向节点 2 缓存中的蓝色行；</li>
+<li>节点 2（链表尾，注：原课件此处同样标注为 <code>(last reader)</code>，实际对应链表末端节点）：<code>prev ptr</code> 指回节点 1，<code>next ptr</code> 为空（斜线表示）。</li>
+</ul>
+<hr>
+<h3 id="slide-31-稀疏目录的可扩展性权衡">Slide 31 · 稀疏目录的可扩展性权衡</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-31.jpg" alt="Slide 31：链表式稀疏目录在存储开销、带宽流量与写延迟、复杂度之间的优缺点权衡" loading="lazy" /><figcaption>Slide 31：链表式稀疏目录在存储开销、带宽流量与写延迟、复杂度之间的优缺点权衡</figcaption></figure>
+<p><strong>稀疏目录：可扩展性特征</strong>（Sparse directories: scaling properties）</p>
+<ul>
+<li><strong>优势</strong>（Good）：
+<ul>
+<li><strong>主存侧存储开销低</strong>：每条主存缓存行仅需保留一个指向链表头的指针。</li>
+<li><strong>额外的目录存储空间仅与缓存容量成正比</strong>：共享者链表指针存储在处理器的 SRAM 缓存中，而不随 DRAM 主存膨胀。</li>
+<li><strong>写操作通信流量仍与共享者数量成正比</strong>：发送的失效消息总数依然精准限定在共享者集合内。</li>
+</ul>
+</li>
+<li><strong>劣势</strong>（Bad）：
+<ul>
+<li><strong>写操作的延迟与共享者数量成正比</strong>：因为缓存行的失效过程必须沿着链表<strong>串行</strong>（serial）逐跳完成。</li>
+<li><strong>硬件实现复杂度更高</strong>：维护分布式双向链表在并发插入、淘汰与失效交错时的状态机极为复杂。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：左下角复用了上一页的双向链表结构图（标注节点 0、节点 1、节点 2），用以直观对照“串行沿链失效”的延迟来源。</p>
+<hr>
+<h3 id="slide-32-回顾对比全位向量方案中的并行失效">Slide 32 · 回顾对比：全位向量方案中的并行失效</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-32.jpg" alt="Slide 32：回顾全位向量目录写缺失——失效消息可并行发送给所有共享者" loading="lazy" /><figcaption>Slide 32：回顾全位向量目录写缺失——失效消息可并行发送给所有共享者</figcaption></figure>
+<p><strong>回顾：全位向量方案中的写缺失</strong>（Recall: write miss in full bit vector scheme）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 写入干净但驻留在 P1 和 P2 缓存中的蓝色缓存行。</li>
+<li><strong>核心对比结论</strong>：原始的全位向量方案与稀疏目录方案发送的<strong>失效消息总数相同</strong>，但全位向量方案能够将失效消息<strong>并行地</strong>（in parallel）同时发送给所有共享处理器！</li>
+</ul>
+<p><strong>图示说明</strong>：图中重现了示例 3 的写缺失消息流（<code>1. Request: write miss msg</code>、<code>2. Response: sharer ids + data</code>），并将 <code>3. Request: invalidate (2 msgs)</code> 的分支箭头刻意加粗，突出处理器 0 一次性同步向 P1 与 P2 发出失效请求，从而将写失效延迟从链表式的 $O(\text{共享者数})$ 降至近似常数跳数。</p>
+<hr>
+<h2 id="六协议通信优化减少消息数与缩短关键路径">六、协议通信优化：减少消息数与缩短关键路径</h2>
+<h3 id="slide-33-优化基于目录的缓存一致性两大方向">Slide 33 · 优化基于目录的缓存一致性：两大方向</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-33.jpg" alt="Slide 33：目录一致性优化的两大主线——降低存储开销与减少协议消息数" loading="lazy" /><figcaption>Slide 33：目录一致性优化的两大主线——降低存储开销与减少协议消息数</figcaption></figure>
+<p><strong>优化基于目录的缓存一致性</strong>（Optimizing directory-based coherence）</p>
+<ul>
+<li><strong>方向一：降低目录数据结构的存储开销</strong>（前文已讨论）
+<ul>
+<li>有限指针方案（Limited pointer schemes）</li>
+<li>稀疏目录（Sparse directories）</li>
+</ul>
+</li>
+<li><strong>方向二：减少实现一致性协议所发送的消息数量</strong>（接下来重点展开）</li>
+</ul>
+<hr>
+<h3 id="slide-34-回顾脏缓存行读缺失初始请求">Slide 34 · 回顾：脏缓存行读缺失（初始请求）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-34.jpg" alt="Slide 34：回顾基础协议下脏缓存行读缺失的初始状态与第 1 步请求" loading="lazy" /><figcaption>Slide 34：回顾基础协议下脏缓存行读缺失的初始状态与第 1 步请求</figcaption></figure>
+<p><strong>回顾：脏缓存行的读缺失</strong>（Recall: read miss to dirty line）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 从主存读取蓝色缓存行，该行当前为脏状态（最新副本位于处理器 2 的缓存中）。</li>
+</ul>
+<p><strong>图示说明</strong>：重新定格在事务起点——蓝色缓存行位于 P2 的本地缓存中，宿主节点 1 的目录项脏位与 <code>presence[2]</code> 均为红色（1），处理器 0 向节点 1 目录发出 <code>1. Request: read miss msg</code>。以此为基准，下面将逐步对比基础协议与两种转发优化方案。</p>
+<hr>
+<h3 id="slide-35-回顾脏缓存行读缺失总事务数与关键路径分析">Slide 35 · 回顾：脏缓存行读缺失（总事务数与关键路径分析）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-35.jpg" alt="Slide 35：基础目录协议脏行读缺失的 5 次网络事务与 4 跳关键路径分析" loading="lazy" /><figcaption>Slide 35：基础目录协议脏行读缺失的 5 次网络事务与 4 跳关键路径分析</figcaption></figure>
+<p><strong>回顾：脏缓存行的读缺失</strong>（Recall: read miss to dirty line）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行（注：图中展示的是操作全部完成后的系统最终状态）。</li>
+<li><strong>性能定量分析</strong>：
+<ul>
+<li>总计产生 <strong>5 次网络事务</strong>（Five network transactions in total）。</li>
+<li>其中有 <strong>4 次事务位于“关键路径”上</strong>（事务 4 和事务 5 可以并行执行）。</li>
+<li><strong>关键路径</strong>（Critical path）定义：为了完成一次操作所必须串行执行的相互依赖的操作序列。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：图中汇总了基础协议的全部 5 条消息流：<code>1. Request: read miss msg</code>（P0 $\rightarrow$ P1）、<code>2. Response: owner id</code>（P1 $\rightarrow$ P0）、<code>3. Request: data</code>（P0 $\rightarrow$ P2）、<code>4. Response: data</code>（P2 $\rightarrow$ P0）与 <code>5. Response: data+dir revision</code>（P2 $\rightarrow$ P1）。由于事务 4 与 5 由 P2 同时发出，因此关键路径为 $1 \rightarrow 2 \rightarrow 3 \rightarrow 4$，共 4 跳（4-Hop）。</p>
+<hr>
+<h3 id="slide-36-干预转发步骤-1发起读缺失请求">Slide 36 · 干预转发（步骤 1：发起读缺失请求）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-36.jpg" alt="Slide 36：干预转发步骤 1——处理器 0 向宿主节点 1 发送读缺失请求" loading="lazy" /><figcaption>Slide 36：干预转发步骤 1——处理器 0 向宿主节点 1 发送读缺失请求</figcaption></figure>
+<p><strong>干预转发</strong>（Intervention forwarding）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行。</li>
+</ul>
+<p><strong>图示说明</strong>：展示干预转发协议的第 1 步——处理器 0 向宿主节点 1 的目录发送 <code>1. Request: read miss msg</code>。节点 1 查表发现脏位为 1 且拥有者为 P2。与基础协议不同，接下来节点 1 不再把拥有者 ID 退回给 P0 让 P0 自行去问，而是由宿主节点亲自出面干预。</p>
+<hr>
+<h3 id="slide-37-干预转发步骤-23宿主干预拥有者并收回数据">Slide 37 · 干预转发（步骤 2–3：宿主干预拥有者并收回数据）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-37.jpg" alt="Slide 37：干预转发步骤 2 与 3——宿主节点 1 直接向拥有者 P2 发起干预读，P2 写回数据与目录修订" loading="lazy" /><figcaption>Slide 37：干预转发步骤 2 与 3——宿主节点 1 直接向拥有者 P2 发起干预读，P2 写回数据与目录修订</figcaption></figure>
+<p><strong>干预转发</strong>（Intervention forwarding）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行。</li>
+<li><strong>执行步骤（2–3）</strong>：
+<ul>
+<li><strong>步骤 2</strong>：宿主节点（节点 1）直接向拥有者节点（处理器 2）请求数据（<code>2. Request: intervention read</code>）。</li>
+<li><strong>步骤 3</strong>：拥有者节点（处理器 2）将本地副本降级为共享状态，并向宿主节点回复数据与目录修订信息（<code>3. Response: data+dir revision</code>）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：图中节点 1 的主存已接收到蓝色缓存行并完成更新（恢复蓝色），目录表项的脏位也已清零（白色），当前保留 <code>presence[2]</code> 为红色（1）。</p>
+<hr>
+<h3 id="slide-38-干预转发步骤-4宿主更新并返回数据及性能分析">Slide 38 · 干预转发（步骤 4：宿主更新并返回数据及性能分析）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-38.jpg" alt="Slide 38：干预转发步骤 4——宿主节点 1 更新目录并向 P0 返回数据，共 4 次事务但仍为 4 跳关键路径" loading="lazy" /><figcaption>Slide 38：干预转发步骤 4——宿主节点 1 更新目录并向 P0 返回数据，共 4 次事务但仍为 4 跳关键路径</figcaption></figure>
+<p><strong>干预转发</strong>（Intervention forwarding）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行。</li>
+<li><strong>执行步骤（4）</strong>：
+<ul>
+<li><strong>步骤 4</strong>：宿主节点更新目录表项（置位 <code>presence[0]</code>），并将数据返回给请求节点（<code>4. Response: data</code>）。</li>
+</ul>
+</li>
+<li><strong>性能分析与追问</strong>：
+<ul>
+<li>总计仅需 <strong>4 次网络事务</strong>（相比基础协议减少了互连流量）。</li>
+<li><strong>但全部 4 次事务都位于“关键路径”上</strong>（$1 \rightarrow 2 \rightarrow 3 \rightarrow 4$ 严格串行）。<strong>我们还能做得更好吗？</strong></li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：步骤 4 完成后，蓝色缓存行已出现在处理器 0 的本地缓存中，节点 1 目录表项中 <code>presence[0]</code> 与 <code>presence[2]</code> 均为红色（1），脏位为 0。</p>
+<hr>
+<h3 id="slide-39-请求转发步骤-1发起读缺失请求">Slide 39 · 请求转发（步骤 1：发起读缺失请求）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-39.jpg" alt="Slide 39：请求转发步骤 1——处理器 0 向宿主节点 1 发送读缺失请求" loading="lazy" /><figcaption>Slide 39：请求转发步骤 1——处理器 0 向宿主节点 1 发送读缺失请求</figcaption></figure>
+<p><strong>请求转发</strong>（Request forwarding）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行。</li>
+</ul>
+<p><strong>图示说明</strong>：展示进一步缩短关键路径的<strong>请求转发</strong>协议第 1 步——处理器 0 向宿主节点 1 的目录发送 <code>1. Request: read miss msg</code>。此时蓝色缓存行仍在 P2 本地缓存中，节点 1 目录脏位与 <code>presence[2]</code> 均为红色（1）。</p>
+<hr>
+<h3 id="slide-40-请求转发步骤-2宿主将请求转发给拥有者">Slide 40 · 请求转发（步骤 2：宿主将请求转发给拥有者）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-40.jpg" alt="Slide 40：请求转发步骤 2——宿主节点 1 直接转发请求指令给拥有者 P2，要求其将数据发给请求者 P0" loading="lazy" /><figcaption>Slide 40：请求转发步骤 2——宿主节点 1 直接转发请求指令给拥有者 P2，要求其将数据发给请求者 P0</figcaption></figure>
+<p><strong>请求转发</strong>（Request forwarding）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行。</li>
+</ul>
+<p><strong>图示说明</strong>：图中新增箭头 <code>2. Request: send data to requestor</code>，宿主节点 1 不再要求拥有者先把数据发回自己再中转，而是直接将请求者身份（P0）连同指令转发给拥有者处理器 2，指示 P2 直接将数据发送给请求者 P0（图中节点 1 目录同时更新状态，清除了脏位并将 <code>presence[0]</code> 与 <code>presence[2]</code> 置红）。</p>
+<hr>
+<h3 id="slide-41-请求转发步骤-34拥有者并行响应与-3-hop-关键路径">Slide 41 · 请求转发（步骤 3–4：拥有者并行响应与 3-Hop 关键路径）</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-41.jpg" alt="Slide 41：请求转发步骤 3 与 4——拥有者 P2 并行向 P0 与宿主 P1 发送数据，关键路径缩短至 3 跳" loading="lazy" /><figcaption>Slide 41：请求转发步骤 3 与 4——拥有者 P2 并行向 P0 与宿主 P1 发送数据，关键路径缩短至 3 跳</figcaption></figure>
+<p><strong>请求转发</strong>（Request forwarding）</p>
+<ul>
+<li><strong>场景</strong>：处理器 0 读取位于 P2 缓存中的脏蓝色缓存行。</li>
+<li><strong>执行结果与架构权衡</strong>：
+<ul>
+<li>总计仍是 <strong>4 次网络事务</strong>（Four network transactions in total）。</li>
+<li>但<strong>仅有 3 次事务位于关键路径上</strong>（事务 3 和事务 4 可以并行执行）——处理器 0 仅经历 $P_0 \rightarrow P_1 \rightarrow P_2 \rightarrow P_0$ 的 <strong>3 跳</strong>（3-Hop）延迟即可拿到数据继续执行！</li>
+<li><strong>重要注意</strong>：采用请求转发后，系统<strong>不再是纯粹的请求/响应（Request/Response）模型</strong>——因为处理器 0 将请求发给了处理器 1，但最终却从处理器 2 收到了响应。这会给片上网络路由、虚通道管理与协议死锁避免带来额外的设计考量。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：图中分支箭头 <code>3/4. Response: data (2 msgs: sent to both home node and requestor)</code> 从处理器 2 的本地缓存同时发往处理器 0 的本地缓存和宿主节点 1 的主存。至此，P0 缓存、P2 缓存与 P1 主存均拥有最新蓝色缓存行，且 P1 目录项中脏位为 0、<code>presence[0]</code> 与 <code>presence[2]</code> 为 1。</p>
+<p>下表汇总三种脏行读缺失协议的性能对比：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">脏行读缺失协议方案</th>
-<th style="text-align:center">总网络消息数（流量）</th>
+<th style="text-align:center">总网络事务数（流量）</th>
 <th style="text-align:center">关键路径跳数（延迟）</th>
 <th style="text-align:left">通信模型特征</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>基础严格请求-响应协议</strong></td>
-<td style="text-align:center">5 条</td>
-<td style="text-align:center">4-Hop（事务 4、5 并行）</td>
-<td style="text-align:left">纯 Request/Response</td>
+<td style="text-align:left"><strong>基础目录协议</strong></td>
+<td style="text-align:center">5 次</td>
+<td style="text-align:center">4 跳（事务 4、5 并行）</td>
+<td style="text-align:left">纯请求/响应</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>干预转发（Intervention Forwarding）</strong></td>
-<td style="text-align:center">4 条</td>
-<td style="text-align:center">4-Hop（全部串行）</td>
-<td style="text-align:left">嵌套 Request/Response</td>
+<td style="text-align:left"><strong>干预转发</strong>（Intervention Forwarding）</td>
+<td style="text-align:center">4 次</td>
+<td style="text-align:center">4 跳（全部串行）</td>
+<td style="text-align:left">嵌套请求/响应</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>请求转发（Request Forwarding）</strong></td>
-<td style="text-align:center">4 条</td>
-<td style="text-align:center"><strong>3-Hop</strong>（事务 3、4 并行）</td>
-<td style="text-align:left"><strong>非纯 Request/Response（三角转发）</strong></td>
+<td style="text-align:left"><strong>请求转发</strong>（Request Forwarding）</td>
+<td style="text-align:center">4 次</td>
+<td style="text-align:center"><strong>3 跳</strong>（事务 3、4 并行）</td>
+<td style="text-align:left"><strong>非纯请求/响应（三角转发）</strong></td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="七现代工业界目录一致性架构剖析intel-cpu-案例">七、现代工业界目录一致性架构剖析：Intel CPU 案例</h2>
-<h3 id="71-现代-intel-处理器中的两级目录缓存snoop-filter">7.1 现代 Intel 处理器中的两级目录缓存（Snoop Filter）</h3>
-<p>现代服务器级系统动辄配备数 TB（Terabytes）级 DRAM 主存，若在片上或内存中维护全量目录，存储规模过于庞大。因此，现代 Intel 处理器普遍采用片上分布式<strong>目录缓存（Directory Caches / Snoop Filter）</strong>，仅追踪当前驻留在私有缓存中的缓存行，并构建<strong>两级层次化过滤结构</strong>：</p>
+<h2 id="七现代工业界案例与全讲总结">七、现代工业界案例与全讲总结</h2>
+<h3 id="slide-42-intel-cpu-中的目录一致性实现">Slide 42 · Intel CPU 中的目录一致性实现</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-42.jpg" alt="Slide 42：现代 Intel Xeon 与 Core Ultra 处理器中的分布式目录缓存与两级层次化一致性架构" loading="lazy" /><figcaption>Slide 42：现代 Intel Xeon 与 Core Ultra 处理器中的分布式目录缓存与两级层次化一致性架构</figcaption></figure>
+<p><strong>Intel CPU 中的目录一致性</strong>（Directory Coherence in Intel CPUs）</p>
 <ul>
-<li><strong>核心层过滤</strong>：L2 缓存作为 L0/L1 缓存的监听过滤器。</li>
-<li><strong>Intel Xeon（服务器处理器）</strong>：各核私有 L2 缓存挂载在二维<strong>片上网络网格（NoC Mesh）</strong>上，跨插槽（Remote Sockets）通过 <strong>UPI（Ultra Path Interconnect）</strong> 链路维持一致性。</li>
-<li><strong>Intel Core Ultra（客户端/异构处理器）</strong>：各核私有 L2 缓存（对应性能核 P-cores 或能效核簇 Clusters of E-cores）挂载在<strong>片上环形互连（NoC Ring）</strong>上，同时集成 GPU、NPU 等其他异构计算模块（Tiles）共同参与一致性域。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/11_directorycoherence_s42.png" alt="现代 Intel CPU（Xeon 与 Core Ultra）的目录一致性架构：利用分布式片上目录缓存（Snoop Filter）解决 TB 级内存目录规模问题，并基于 L2 过滤与 Mesh/Ring/UPI 构建两级层次化一致性体系" loading="lazy" /><figcaption>现代 Intel CPU（Xeon 与 Core Ultra）的目录一致性架构：利用分布式片上目录缓存（Snoop Filter）解决 TB 级内存目录规模问题，并基于 L2 过滤与 Mesh/Ring/UPI 构建两级层次化一致性体系</figcaption></figure>
-<h3 id="72-intel-core-i7利用包容性共享-l3-作为片上目录">7.2 Intel Core i7：利用包容性共享 L3 作为片上目录</h3>
-<p>以经典的四核 Intel Core i7 为例，处理器包含 4 个核心，每个核心拥有私有 L1 数据缓存和 L2 缓存，通过<strong>环形互连（Ring Interconnect，而非总线）</strong>连接到按核心分体（One Bank per Core）的<strong>共享 L3 缓存</strong>：</p>
+<li><strong>片上采用“目录缓存”（监听过滤器，Snoop Filter）进行分布式追踪</strong>：
 <ul>
-<li><strong>L3 充当片上集中式目录</strong>：共享 L3 缓存为所有驻留在 L3 中的缓存行维护目录信息（Core Valid Bits），记录哪些私有 L2 缓存持有该行副本。</li>
-<li><strong>包容性（Inclusion Property）的关键作用</strong>：由于 L3 对 L2 严格满足包容性，<strong>任何存在于私有 L2 中的缓存行必然同时存在于共享 L3 中</strong>，这就保证了 L3 目录必然为每一个被 L2 缓存的行提供对应的目录表项。</li>
-<li><strong>流量削减效果</strong>：当发生片上缺失时，不再向环上所有 L2 广播监听流量，而是依据 L3 目录仅向实际持有该行的 L2 发送一致性消息。</li>
-<li><strong>目录维度</strong>：$P = 4$（4 个核心的 L2），$M = \text{L3 缓存行总数}$（远小于主存总行数，极大压缩了存储规模）。</li>
-</ul>
-<h3 id="73-多路multi-socketintel-系统中的层次化目录">7.3 多路（Multi-Socket）Intel 系统中的层次化目录</h3>
-<p>在双路或多路 Intel 服务器系统中，每个处理器插槽（Socket）内部有 4 个核心（私有 L1/L2）、共享 L3 缓存、缓存代理（Cache Agent）、宿主代理（Home Agent）以及连接本地 DRAM 的内存控制器（Memory Controller）；多个插槽之间通过 <strong>QuickPath Interconnect（QPI）</strong> 高速点对点链路互联：</p>
-<ul>
-<li><strong>片内一致性</strong>：由共享 L3 缓存目录负责，大幅降低单颗芯片内部各核心之间的一致性流量。</li>
-<li><strong>跨插槽一致性</strong>：本地 DRAM 中维护面向多路插槽的<strong>内存目录（In-Memory Directory）</strong>，并由宿主代理/内存控制器内部的 <strong>16 KB 目录缓存（Dir Cache）</strong> 进行高速缓存，从而精准过滤并减少跨 QPI 链路及跨核心的全局一致性流量。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/11_directorycoherence_s45.png" alt="多路（Multi-Socket）Intel 服务器系统的两级目录一致性架构：片内通过共享 L3 目录降低核间流量，跨插槽通过 QPI 互连、宿主代理（Home Agent）内置 16 KB 目录缓存及 DRAM 内存目录协同削减跨路一致性通信" loading="lazy" /><figcaption>多路（Multi-Socket）Intel 服务器系统的两级目录一致性架构：片内通过共享 L3 目录降低核间流量，跨插槽通过 QPI 互连、宿主代理（Home Agent）内置 16 KB 目录缓存及 DRAM 内存目录协同削减跨路一致性通信</figcaption></figure>
-<hr>
-<h2 id="八本讲总结">八、本讲总结</h2>
-<ol>
-<li><strong>核心洞察</strong>：广播在处理器规模扩张时无法扩展，但幸运的是维护缓存一致性并不需要广播——在真实并行负载中，写操作发生时同时持有某缓存行副本的处理器数量通常极少。</li>
-<li><strong>目录机制</strong>：将共享者列表存储在“目录”中，按需查表并发送点对点消息，替代全系统广播监听。</li>
-<li><strong>存储开销优化</strong>：
-<ul>
-<li>采用处理器簇层次化分组或适度调整缓存行大小；</li>
-<li><strong>有限指针方案</strong>：利用大多数处理器并未共享某一行（稀疏于 $P$ 维度）的特性；</li>
-<li><strong>稀疏目录 / 目录缓存方案</strong>：利用主存中绝大多数行并未驻留在缓存中（稀疏于 $M$ 维度）的特性。</li>
+<li>因为现代系统动辄配备数 TB（Terabytes）级主存，为全部物理内存维护全量目录实在过于庞大。</li>
 </ul>
 </li>
-<li><strong>通信性能优化</strong>：通过干预转发（4-Hop）与请求转发（3-Hop）等协议变换，同时压缩网络消息总数（带宽流量）与依赖链上的关键路径跳数（访存延迟）。</li>
+<li><strong>两级层次化结构</strong>（2-level Hierarchy）：
+<ul>
+<li><strong>L2 缓存作为 L0/L1 缓存的过滤器</strong>（L2 filters for L0/L1 caches）。</li>
+<li><strong>Xeon（至强服务器系列）</strong>：
+<ul>
+<li>各核 L2 缓存挂接在二维<strong>片上网络网格</strong>（NoC Mesh）上；</li>
+<li>远程插槽（Remote sockets）之间通过 <strong>UPI（Ultra Path Interconnect）</strong> 链路维持一致性。</li>
+</ul>
+</li>
+<li><strong>Core Ultra（酷睿 Ultra 客户端/异构系列）</strong>：
+<ul>
+<li>L2 缓存挂接在<strong>片上环形互连</strong>（NoC Ring）上；
+<ul>
+<li>挂接单元可以是性能核（P-cores），也可以是能效核簇（clusters of E-cores）；</li>
+</ul>
+</li>
+<li>同时涵盖其他异构计算模块（Other Tiles）：GPU、NPU 等。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-43-总结基于目录的缓存一致性">Slide 43 · 总结：基于目录的缓存一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-43.jpg" alt="Slide 43：全讲总结——基于目录的缓存一致性核心洞察、存储优化与通信优化" loading="lazy" /><figcaption>Slide 43：全讲总结——基于目录的缓存一致性核心洞察、存储优化与通信优化</figcaption></figure>
+<p><strong>总结：基于目录的缓存一致性</strong>（Summary: directory-based coherence）</p>
+<ul>
+<li><strong>首要观察</strong>：广播机制不具备可扩展性，但幸运的是维护缓存一致性并不需要广播——因为在大多数情况下，同时持有某条缓存行副本的缓存数量非常少。</li>
+<li><strong>核心机制</strong>：不再采用全网监听，而是将共享者列表存储在“目录”中，并在必要时按需查询该列表。</li>
+<li><strong>挑战一：降低目录的存储开销</strong>
+<ul>
+<li>采用处理器层次化分组，或增大缓存行大小；</li>
+<li><strong>有限指针方案</strong>：利用“大多数处理器并未共享该缓存行”的事实（压缩 $P$ 维度）；</li>
+<li><strong>稀疏目录方案</strong>：利用“绝大多数主存行当前并未驻留在缓存中”的事实（压缩 $M$ 维度）。</li>
+</ul>
+</li>
+<li><strong>挑战二：优化通信性能</strong>
+<ul>
+<li>减少实现一致性操作所需发送的消息总数（降低<strong>带宽流量</strong>），并缩短消息依赖链的<strong>关键路径</strong>（降低<strong>访存延迟</strong>）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-44-案例剖析intel-core-i7-的片上-l3-目录一致性">Slide 44 · 案例剖析：Intel Core i7 的片上 L3 目录一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-44.jpg" alt="Slide 44：四核 Intel Core i7 利用包容性共享 L3 缓存与环形互连实现片上目录一致性" loading="lazy" /><figcaption>Slide 44：四核 Intel Core i7 利用包容性共享 L3 缓存与环形互连实现片上目录一致性</figcaption></figure>
+<p><strong>Intel Core i7 CPU 中的目录一致性</strong>（Directory coherence in Intel Core i7 CPU）</p>
+<ul>
+<li><strong>共享 L3 缓存充当片上集中式目录</strong>：为驻留在 L3 缓存中的所有缓存行提供目录信息。
+<ul>
+<li><em>（注意<strong>包容性</strong>（inclusion property）的重要性：因为 L3 包容 L2，所以任何存在于私有 L2 缓存中的行都必然在 L3 中有一条对应的目录表项。）</em></li>
+</ul>
+</li>
+<li><strong>目录维护持有该行的 L2 缓存列表</strong>。</li>
+<li><strong>精准点对点通信替代广播</strong>：不再向所有 L2 广播一致性流量，而是仅向实际包含该缓存行的 L2 发送一致性消息。
+<ul>
+<li><em>（Core i7 的片上互连是一条<strong>环形互连</strong>（ring），而不是共享总线。）</em></li>
+</ul>
+</li>
+<li><strong>目录规模维度</strong>：
+<ul>
+<li>$P = 4$（对应 4 个核心的私有 L2 缓存）；</li>
+<li>$M =$ L3 缓存中的缓存行总数（远小于主存总行数，本质上属于片上稀疏目录）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>图示说明</strong>：左侧架构图自下而上依次展示了 4 个 <code>Core</code>、4 个私有 <code>L1 Data Cache</code>、4 个私有 <code>L2 Cache</code>，它们共同接入中间的 <code>Ring Interconnect</code>（环形互连），上方连接到按每核一个存储体（One bank per core）划为 4 段的 <code>Shared L3 Cache</code>。</p>
+<hr>
+<h3 id="slide-45-案例剖析多路-intel-服务器系统的层次化目录一致性">Slide 45 · 案例剖析：多路 Intel 服务器系统的层次化目录一致性</h3>
+<figure class="book-figure"><img src="../assets/slides/11_directorycoherence/slide-45.jpg" alt="Slide 45：多路 Intel 服务器系统结合片上 L3 目录与 QPI、宿主代理 16KB 目录缓存及内存目录的两级一致性架构" loading="lazy" /><figcaption>Slide 45：多路 Intel 服务器系统结合片上 L3 目录与 QPI、宿主代理 16KB 目录缓存及内存目录的两级一致性架构</figcaption></figure>
+<p><strong>多路 Intel 系统中的缓存一致性</strong>（Coherence in multi-socket Intel systems）</p>
+<ul>
+<li><strong>片上 L3 目录</strong>用于削减单芯片内部的一致性流量（如上一页所述）。</li>
+<li><strong>内存目录</strong>（In-memory directory，并由宿主代理/内存控制器内部的目录缓存进行高速缓存）用于削减多路处理器核心之间的一致性流量。</li>
+</ul>
+<p><strong>图示说明</strong>：左侧绘制了一套双路（2-Socket）Intel 服务器系统的完整层次化目录架构。左右两个插槽结构对称，自下而上依次包含：</p>
+<ol>
+<li>4 个核心（<code>Core</code>）$\leftrightarrow$ 4 个私有 <code>L1</code> $\leftrightarrow$ 4 个私有 <code>L2</code>；</li>
+<li>片上环形互连 $\leftrightarrow$ 4 存储体共享 <code>L3 Cache</code>；</li>
+<li><code>Cache Agent</code>（缓存代理），其上方经由跨插槽高速点对点链路 <strong>QuickPath Interconnect（QPI）</strong> 实现双路互连；</li>
+<li><code>Home Agent</code>（宿主代理），内部集成容量为 <strong>16 KB 的目录缓存</strong>（<code>Dir cache (16KB)</code>）；</li>
+<li><code>Memory Controller</code>（内存控制器），向上连接至各自本地的 DRAM 主存（<code>to DRAM... (with in memory directory)</code>，即主存中保存完整的内存目录）。
+通过“片上 L3 目录 + 片间 QPI/宿主代理目录缓存/内存目录”的两级协同，多路服务器系统在无需全系统广播的前提下实现了高可扩展的硬件缓存一致性。</li>
 </ol>
 </article>
       
@@ -438,7 +853,7 @@
         <a class="pager-card next" href="../12_snoopimpl/"><span class="pager-dir">下一节 (Lec 12) →</span><span class="pager-title">L12 监听协议硬件实现</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一监听协议的可扩展性瓶颈与-cc-numa-体系背景">一、监听协议的可扩展性瓶颈与 cc-NUMA 体系背景</a></li><li class="toc-h3"><a href="#11-监听协议的广播开销回顾">1.1 监听协议的广播开销回顾</a></li><li class="toc-h3"><a href="#12-cc-numa-与分布式共享内存dsm">1.2 cc-NUMA 与分布式共享内存（DSM）</a></li><li class="toc-h3"><a href="#13-一种过渡方案层次化监听hierarchical-snoop">1.3 一种过渡方案：层次化监听（Hierarchical Snoop）</a></li><li class="toc-h2"><a href="#二基于目录directory-based的缓存一致性架构">二、基于目录（Directory-Based）的缓存一致性架构</a></li><li class="toc-h3"><a href="#21-核心思想从广播查询到按需点对点通信">2.1 核心思想：从“广播查询”到“按需点对点通信”</a></li><li class="toc-h3"><a href="#22-简单集中式目录结构">2.2 简单集中式目录结构</a></li><li class="toc-h3"><a href="#23-分布式目录distributed-directory">2.3 分布式目录（Distributed Directory）</a></li><li class="toc-h2"><a href="#三目录协议的基本事务流程">三、目录协议的基本事务流程</a></li><li class="toc-h3"><a href="#31-示例-1干净缓存行的读缺失read-miss-to-clean-line">3.1 示例 1：干净缓存行的读缺失（Read Miss to Clean Line）</a></li><li class="toc-h3"><a href="#32-示例-2脏缓存行的读缺失read-miss-to-dirty-line">3.2 示例 2：脏缓存行的读缺失（Read Miss to Dirty Line）</a></li><li class="toc-h3"><a href="#33-示例-3共享干净行的写缺失与显式失效确认write-miss">3.3 示例 3：共享干净行的写缺失与显式失效确认（Write Miss）</a></li><li class="toc-h2"><a href="#四目录协议的优势与共享者分布实证分析">四、目录协议的优势与共享者分布实证分析</a></li><li class="toc-h3"><a href="#41-读写场景下的通信复杂度分析">4.1 读/写场景下的通信复杂度分析</a></li><li class="toc-h3"><a href="#42-真实并行负载中的缓存失效模式64-处理器系统实证">4.2 真实并行负载中的缓存失效模式（64 处理器系统实证）</a></li><li class="toc-h3"><a href="#43-为什么写操作时的共享者通常很少">4.3 为什么写操作时的共享者通常很少？</a></li><li class="toc-h3"><a href="#44-课堂检查点-1lecture-checkpoint-1">4.4 课堂检查点 1（Lecture Checkpoint 1）</a></li><li class="toc-h2"><a href="#五目录存储开销与空间优化技术">五、目录存储开销与空间优化技术</a></li><li class="toc-h3"><a href="#51-全位向量full-bit-vector目录的存储开销">5.1 全位向量（Full Bit-Vector）目录的存储开销</a></li><li class="toc-h3"><a href="#52-基于全位向量的直接改进">5.2 基于全位向量的直接改进</a></li><li class="toc-h3"><a href="#53-有限指针方案limited-pointer-schemes缩减-p-维度">5.3 有限指针方案（Limited Pointer Schemes，缩减 $P$ 维度）</a></li><li class="toc-h3"><a href="#54-稀疏目录与链表式目录sparse-directories缩减-m-维度">5.4 稀疏目录与链表式目录（Sparse Directories，缩减 $M$ 维度）</a></li><li class="toc-h2"><a href="#六协议延迟与消息数优化4-hop-与-3-hop-转发">六、协议延迟与消息数优化：4-Hop 与 3-Hop 转发</a></li><li class="toc-h3"><a href="#61-复盘基础脏行读缺失5-事务与-4-跳关键路径">6.1 复盘基础脏行读缺失：5 事务与 4 跳关键路径</a></li><li class="toc-h3"><a href="#62-优化一干预转发intervention-forwarding4-事务-4-hop">6.2 优化一：干预转发（Intervention Forwarding，4 事务 / 4-Hop）</a></li><li class="toc-h3"><a href="#63-优化二请求转发request-forwarding4-事务-3-hop">6.3 优化二：请求转发（Request Forwarding，4 事务 / 3-Hop）</a></li><li class="toc-h2"><a href="#七现代工业界目录一致性架构剖析intel-cpu-案例">七、现代工业界目录一致性架构剖析：Intel CPU 案例</a></li><li class="toc-h3"><a href="#71-现代-intel-处理器中的两级目录缓存snoop-filter">7.1 现代 Intel 处理器中的两级目录缓存（Snoop Filter）</a></li><li class="toc-h3"><a href="#72-intel-core-i7利用包容性共享-l3-作为片上目录">7.2 Intel Core i7：利用包容性共享 L3 作为片上目录</a></li><li class="toc-h3"><a href="#73-多路multi-socketintel-系统中的层次化目录">7.3 多路（Multi-Socket）Intel 系统中的层次化目录</a></li><li class="toc-h2"><a href="#八本讲总结">八、本讲总结</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程导览与监听协议的扩展性瓶颈">一、课程导览与监听协议的扩展性瓶颈</a></li><li class="toc-h3"><a href="#slide-01-课程标题基于目录的缓存一致性">Slide 01 · 课程标题：基于目录的缓存一致性</a></li><li class="toc-h3"><a href="#slide-02-本讲学习目标">Slide 02 · 本讲学习目标</a></li><li class="toc-h3"><a href="#slide-03-缓存一致性的实现回顾">Slide 03 · 缓存一致性的实现回顾</a></li><li class="toc-h3"><a href="#slide-04-问题将缓存一致性扩展到大型机器">Slide 04 · 问题：将缓存一致性扩展到大型机器</a></li><li class="toc-h3"><a href="#slide-05-一种可能方案层次化监听架构示例">Slide 05 · 一种可能方案：层次化监听（架构示例）</a></li><li class="toc-h3"><a href="#slide-06-层次化监听的优缺点分析">Slide 06 · 层次化监听的优缺点分析</a></li><li class="toc-h2"><a href="#二基于目录的缓存一致性架构与分布式目录">二、基于目录的缓存一致性架构与分布式目录</a></li><li class="toc-h3"><a href="#slide-07-使用目录实现可扩展缓存一致性">Slide 07 · 使用目录实现可扩展缓存一致性</a></li><li class="toc-h3"><a href="#slide-08-一个极简的目录结构">Slide 08 · 一个极简的目录结构</a></li><li class="toc-h3"><a href="#slide-09-分布式目录架构">Slide 09 · 分布式目录架构</a></li><li class="toc-h2"><a href="#三目录协议的基本事务流程">三、目录协议的基本事务流程</a></li><li class="toc-h3"><a href="#slide-10-示例-1干净缓存行的读缺失发起请求">Slide 10 · 示例 1：干净缓存行的读缺失（发起请求）</a></li><li class="toc-h3"><a href="#slide-11-示例-1干净缓存行的读缺失目录查表与数据返回">Slide 11 · 示例 1：干净缓存行的读缺失（目录查表与数据返回）</a></li><li class="toc-h3"><a href="#slide-12-示例-2脏缓存行的读缺失宿主返回拥有者标识">Slide 12 · 示例 2：脏缓存行的读缺失（宿主返回拥有者标识）</a></li><li class="toc-h3"><a href="#slide-13-示例-2脏缓存行的读缺失向拥有者请求数据并降级">Slide 13 · 示例 2：脏缓存行的读缺失（向拥有者请求数据并降级）</a></li><li class="toc-h3"><a href="#slide-14-示例-2脏缓存行的读缺失拥有者同步写回宿主并更新目录">Slide 14 · 示例 2：脏缓存行的读缺失（拥有者同步写回宿主并更新目录）</a></li><li class="toc-h3"><a href="#slide-15-示例-3共享干净行的写缺失发起写缺失请求">Slide 15 · 示例 3：共享干净行的写缺失（发起写缺失请求）</a></li><li class="toc-h3"><a href="#slide-16-示例-3共享干净行的写缺失宿主返回共享者列表与数据">Slide 16 · 示例 3：共享干净行的写缺失（宿主返回共享者列表与数据）</a></li><li class="toc-h3"><a href="#slide-17-示例-3共享干净行的写缺失向各共享者发送失效消息">Slide 17 · 示例 3：共享干净行的写缺失（向各共享者发送失效消息）</a></li><li class="toc-h3"><a href="#slide-18-示例-3共享干净行的写缺失收集确认并完成写入">Slide 18 · 示例 3：共享干净行的写缺失（收集确认并完成写入）</a></li><li class="toc-h2"><a href="#四目录协议的优势实证共享模式与检查点">四、目录协议的优势、实证共享模式与检查点</a></li><li class="toc-h3"><a href="#slide-19-目录方案的核心优势">Slide 19 · 目录方案的核心优势</a></li><li class="toc-h3"><a href="#slide-20-真实负载中的缓存失效模式64-处理器系统">Slide 20 · 真实负载中的缓存失效模式（64 处理器系统）</a></li><li class="toc-h3"><a href="#slide-21-为什么写操作时通常只有少数共享者">Slide 21 · 为什么写操作时通常只有少数共享者</a></li><li class="toc-h3"><a href="#slide-22-课堂检查点-1lecture-checkpoint-1">Slide 22 · 课堂检查点 1（Lecture Checkpoint 1）</a></li><li class="toc-h2"><a href="#五目录存储开销分析与空间优化技术">五、目录存储开销分析与空间优化技术</a></li><li class="toc-h3"><a href="#slide-23-全位向量目录表示与存储开销">Slide 23 · 全位向量目录表示与存储开销</a></li><li class="toc-h3"><a href="#slide-24-降低目录存储开销的优化思路">Slide 24 · 降低目录存储开销的优化思路</a></li><li class="toc-h3"><a href="#slide-25-有限指针方案limited-pointer-schemes">Slide 25 · 有限指针方案（Limited Pointer Schemes）</a></li><li class="toc-h3"><a href="#slide-26-有限指针方案中的溢出管理策略">Slide 26 · 有限指针方案中的溢出管理策略</a></li><li class="toc-h3"><a href="#slide-27-体系结构原则针对常见情况优化">Slide 27 · 体系结构原则：针对常见情况优化</a></li><li class="toc-h3"><a href="#slide-28-有限指针方案小结与进一步设问">Slide 28 · 有限指针方案小结与进一步设问</a></li><li class="toc-h3"><a href="#slide-29-限制目录规模稀疏目录的核心观察">Slide 29 · 限制目录规模：稀疏目录的核心观察</a></li><li class="toc-h3"><a href="#slide-30-链表式稀疏目录的工作机制">Slide 30 · 链表式稀疏目录的工作机制</a></li><li class="toc-h3"><a href="#slide-31-稀疏目录的可扩展性权衡">Slide 31 · 稀疏目录的可扩展性权衡</a></li><li class="toc-h3"><a href="#slide-32-回顾对比全位向量方案中的并行失效">Slide 32 · 回顾对比：全位向量方案中的并行失效</a></li><li class="toc-h2"><a href="#六协议通信优化减少消息数与缩短关键路径">六、协议通信优化：减少消息数与缩短关键路径</a></li><li class="toc-h3"><a href="#slide-33-优化基于目录的缓存一致性两大方向">Slide 33 · 优化基于目录的缓存一致性：两大方向</a></li><li class="toc-h3"><a href="#slide-34-回顾脏缓存行读缺失初始请求">Slide 34 · 回顾：脏缓存行读缺失（初始请求）</a></li><li class="toc-h3"><a href="#slide-35-回顾脏缓存行读缺失总事务数与关键路径分析">Slide 35 · 回顾：脏缓存行读缺失（总事务数与关键路径分析）</a></li><li class="toc-h3"><a href="#slide-36-干预转发步骤-1发起读缺失请求">Slide 36 · 干预转发（步骤 1：发起读缺失请求）</a></li><li class="toc-h3"><a href="#slide-37-干预转发步骤-23宿主干预拥有者并收回数据">Slide 37 · 干预转发（步骤 2–3：宿主干预拥有者并收回数据）</a></li><li class="toc-h3"><a href="#slide-38-干预转发步骤-4宿主更新并返回数据及性能分析">Slide 38 · 干预转发（步骤 4：宿主更新并返回数据及性能分析）</a></li><li class="toc-h3"><a href="#slide-39-请求转发步骤-1发起读缺失请求">Slide 39 · 请求转发（步骤 1：发起读缺失请求）</a></li><li class="toc-h3"><a href="#slide-40-请求转发步骤-2宿主将请求转发给拥有者">Slide 40 · 请求转发（步骤 2：宿主将请求转发给拥有者）</a></li><li class="toc-h3"><a href="#slide-41-请求转发步骤-34拥有者并行响应与-3-hop-关键路径">Slide 41 · 请求转发（步骤 3–4：拥有者并行响应与 3-Hop 关键路径）</a></li><li class="toc-h2"><a href="#七现代工业界案例与全讲总结">七、现代工业界案例与全讲总结</a></li><li class="toc-h3"><a href="#slide-42-intel-cpu-中的目录一致性实现">Slide 42 · Intel CPU 中的目录一致性实现</a></li><li class="toc-h3"><a href="#slide-43-总结基于目录的缓存一致性">Slide 43 · 总结：基于目录的缓存一致性</a></li><li class="toc-h3"><a href="#slide-44-案例剖析intel-core-i7-的片上-l3-目录一致性">Slide 44 · 案例剖析：Intel Core i7 的片上 L3 目录一致性</a></li><li class="toc-h3"><a href="#slide-45-案例剖析多路-intel-服务器系统的层次化目录一致性">Slide 45 · 案例剖析：多路 Intel 服务器系统的层次化目录一致性</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

@@ -75,107 +75,172 @@
           <a href="../index.html">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>现代并行计算系统的性能瓶颈早已不在“能否多写几个线程”，而在于<strong>微架构执行单元、片上缓存一致性协议、互连网络拓扑与分布式通信原语之间的耦合约束</strong>。本页是 <strong>CMU 15-418 / 15-618（Fall 2026）交互精学版</strong> 的总览导航：我们以全栈硬件视角串联全部 <strong>23 讲</strong>核心内容，提供交互式片上互连网络拓扑计算器、三条面向不同工程岗位的学习路径以及 3 道覆盖功耗墙、伪共享与互连带宽的定量架构诊断题。</p>
+      <article class="prose"><p>现代并行计算系统的性能天花板，早已不在“能否多启动几个线程”，而在于<strong>微架构执行单元、片上缓存一致性协议、互连网络拓扑与分布式通信原语之间的耦合约束</strong>。本页是 <strong>CMU 15-418 / 15-618</strong>（Fall 2026）<strong>交互精学版</strong>的总览导读：我们以第一性原理视角串联全部 <strong>23 份官方课件</strong>，梳理先修知识依赖与 Fall 2026 官方教学节奏，提炼贯穿全栈的四大定量物理定律与典型代码剖析，并提供交互式互连拓扑计算器与跨模块工程自测题。如需逐页对照官方幻灯片原文，可随时切换至<a href="../index.html">讲义精译版</a>。</p>
 <div class="guide-hero-grid">
   <div class="guide-card accent-blue">
     <div class="guide-card-title">模块 I · 处理器架构与并行编程（L01–L09）</div>
-    <p>拆解超标量乱序执行（ILP）、多核 + AVX SIMD + SMT 与 GPU SIMT 微架构边界；掌握并行四步法、Work-Stealing 负载均衡、Cache Blocking 局部性优化与 Work/Span/Roofline 性能量化。</p>
+    <p>从单核功耗墙与乱序执行（ILP）出发，打通多核、AVX SIMD、SMT 与 GPU SIMT 微架构边界；掌握并行四步法、Work-Stealing 负载均衡、Cache Blocking 局部性优化与 Work/Span/Roofline 性能量化。</p>
   </div>
   <div class="guide-card accent-green">
     <div class="guide-card-title">模块 II · 缓存一致性、互连与同步（L10–L19）</div>
-    <p>深入片上共享内存的核心硬件状态机：从 MSI/MESI 监听、Directory 目录协议与拆分总线瞬态状态，到 Mesh/Torus 虚拟通道路由、MCS 队列锁、无锁算法、HTM/STM 及多核 TLB Shootdown。</p>
+    <p>解剖共享内存机器底层的硬件状态机：覆盖片上互连拓扑与虚通道防死锁、MSI/MESI 监听、Directory 目录协议与拆分事务总线实现，以及 MCS 队列锁、无锁数据结构、HTM/STM 与多核 TLB Shootdown。</p>
   </div>
   <div class="guide-card accent-amber">
     <div class="guide-card-title">模块 III · 异构计算与分布式 DL（L20–L23 + Review）</div>
-    <p>厘清 Store Buffer 触发的 SC/TSO/Relaxed 内存模型契约，分析暗硅时代的非对称多核与 DSA/TPU 专用硬件收益，并完整推导大模型数据并行（Ring AllReduce）、张量并行与 1F1B 流水线并行。</p>
+    <p>厘清 Store Buffer 触发的 SC/TSO/Relaxed 内存序契约，量化暗硅时代的非对称大小核与 DSA 专用加速器收益，并推导大模型数据并行（Ring AllReduce）、张量并行与 1F1B 流水线并行。</p>
   </div>
 </div>
-<h2 id="并行计算机体系结构全栈视图">并行计算机体系结构全栈视图</h2>
-<p>CMU 15-418/618 区别于纯软件并行编程课的核心价值，在于把<strong>上层并行算法与分布式框架</strong>一路向下穿透至<strong>寄存器重命名、缓存行状态位、片上路由器虚通道与物理功耗包络</strong>。以下全栈层次图刻画了全部 23 讲在真实计算机系统中的物理对应位置：</p>
+<h2 id="核心脉络与直觉建立">核心脉络与直觉建立</h2>
+<h3 id="第一性原理并行计算为何成为系统演进的唯一解">第一性原理：并行计算为何成为系统演进的唯一解</h3>
+<p>在登纳德缩放定律（Dennard Scaling）有效的前三十年里，晶体管特征尺寸每代微缩都伴随着工作电压同比例下降，处理器架构师可以在不突破芯片散热包络的前提下持续拉高主频，并依赖<strong>超标量乱序执行</strong>（Out-of-Order Execution）在硬件内部自动挖掘单线程指令级并行（ILP）。当漏电流与阈值电压终结了电压微缩后，单核频率被迫停滞在 $3\text{–}5\text{ GHz}$ 区间，试图用更宽发射窗口与更大重排序缓冲区（ROB）换取单核 IPC 收益的边际代价呈平方级暴涨。</p>
+<p>硬件界由此被迫转向<strong>显式并行架构</strong>——将晶体管预算投入多核复制、宽向量 SIMD 通道、硬件多线程（SMT/SIMT）以及领域专用加速器（DSA）。然而，算力翻倍绝不自动转化为程序提速：一旦软件显式并发执行，<strong>访存带宽饱和、缓存行伪共享、一致性协议广播风暴、锁争用串行化以及跨节点对分带宽墙</strong>就会迅速取代算术指令延迟，成为决定端到端耗时的新瓶颈。</p>
+<p>CMU 15-418 / 15-618 的训练哲学建立在严格的<strong>实测—建模—调优闭环</strong>之上。正如下图所示，课程从开课第一周起便以高强度的 Assignment 1（SIMD 向量化与多核 CPU 实测优化）确立工程基线，要求学习者用硬件计数器与定量模型解释每一毫秒延迟的物理来源，而非凭直觉猜测性能瓶颈。</p>
+<figure class="book-figure"><img src="../assets/images/01_whyparallelism_s03.png" alt="CMU 15-418/618 Fall 2026 Lecture 1 Slide 3：开课注册与候补名单（Wait List）准入机制说明（119 名已注册、36 名候补，以 9 月 3 日前完成 Assignment 1 的实测表现为候补录取依据，正式提交截止于 9 月 9 日），体现本课程以高强度工程实测作为能力门槛的教学风格" loading="lazy" /><figcaption>CMU 15-418/618 Fall 2026 Lecture 1 Slide 3：开课注册与候补名单（Wait List）准入机制说明（119 名已注册、36 名候补，以 9 月 3 日前完成 Assignment 1 的实测表现为候补录取依据，正式提交截止于 9 月 9 日），体现本课程以高强度工程实测作为能力门槛的教学风格</figcaption></figure>
+<h3 id="五层并行体系结构全栈知识图谱">五层并行体系结构全栈知识图谱</h3>
+<p>CMU 15-418 / 15-618 区别于纯软件并发编程课的核心价值，在于将上层并行算法与分布式框架一路穿透至微架构状态机与物理链路。下图刻画了全部 <strong>23 讲</strong>在真实并行计算机系统中的五层映射关系：</p>
 <pre><code class="hljs language-text">+======================================================================================+
 | Layer 5 · 内存一致性契约、异构专用化与分布式深度学习系统                               |
-|  [内存序] Store Buffer -&gt; SC / x86 TSO / ARM Relaxed / Memory Fence  (L20)           |
-|  [能效与DSA] Dark Silicon -&gt; Hill-Marty 大小核 -&gt; 脉动阵列 / TPU DSA (L20B, L20C)    |
+|  [内存模型] Store Buffer -&gt; SC / x86 TSO / PSO / ARM Relaxed / Fence  (L20)          |
+|  [能效与DSA] Dark Silicon -&gt; Hill-Marty 大小核 -&gt; 脉动阵列 / TPU DSA  (L20B, L20C)   |
 |  [分布式DL] Data Parallel (Ring AllReduce) + Tensor Parallel + 1F1B PP (L21, L23)    |
 +==========================================▲===========================================+
                                            | 集合通信 / 同步屏障 / 内存序语义
 +==========================================▼===========================================+
 | Layer 4 · 片上/集群互连网络（NoC）与并发同步机制                                      |
-|  [互连网络] Ring / 2D Mesh / 2D Torus / Fat-Tree | DOR 路由 | Wormhole + VC (L15)    |
-|  [同步原语] LL/SC / CAS -&gt; TTS / Ticket / MCS 锁 -&gt; Lock-Free / HTM &amp; STM (L16-L18)  |
+|  [互连网络] Ring / 2D Mesh / 2D Torus / Fat-Tree | DOR 路由 | Wormhole + VC  (L15)   |
+|  [并发同步] LL/SC / CAS -&gt; TTS / Ticket / MCS 锁 -&gt; Lock-Free / HTM &amp; STM  (L16-L18) |
 +==========================================▲===========================================+
                                            | 一致性消息 (BusRd/BusRdX/Inv/Ack) / IPI
 +==========================================▼===========================================+
 | Layer 3 · 缓存一致性协议与多核虚拟内存子系统                                          |
-|  [监听/目录] Private L1/L2 (MSI/MESI/MOESI) &lt;-&gt; Split-Tx Bus / Directory (L10-L12)   |
-|  [虚存并发] Hardware Page Walk &lt;-&gt; Per-Core TLB &lt;-&gt; TLB Shootdown IPI (L19)          |
+|  [监听/目录] Private L1/L2 (MSI/MESI/MOESI) &lt;-&gt; Split-Tx Bus / Directory  (L10-L12)  |
+|  [多核虚存] Hardware Page Walk &lt;-&gt; Per-Core TLB &lt;-&gt; TLB Shootdown IPI  (L19)         |
 +==========================================▲===========================================+
-                                           | 64B Cache Line 读写 / 伪共享 / 内存带宽
+                                           | 64B Cache Line 读写 / 伪共享 / 访存带宽
 +==========================================▼===========================================+
 | Layer 2 · 多核、宽向量 SIMD、硬件多线程（SMT）与 GPU SIMT 执行引擎                    |
-|  [CPU 集群] Multicore + AVX/ISPC SIMD Lanes + SMT 上下文切换 (L03, L04)              |
-|  [GPU 架构] SMs + 32-Thread Warps (SIMT) + Shared Mem Banks + Tensor Cores (L05)     |
-|  [软件调优] 分解/分配/编排/映射 -&gt; Work-Stealing -&gt; Blocking &amp; Roofline (L06-L09)    |
+|  [CPU 集群] Multicore + AVX/ISPC SIMD Lanes + SMT 上下文切换  (L03, L04)             |
+|  [GPU 架构] SMs + 32-Thread Warps (SIMT) + Shared Mem Banks + Occupancy  (L05)       |
+|  [性能调优] 分解/分配/编排/映射 -&gt; Work-Stealing -&gt; Blocking &amp; Roofline  (L06-L09)   |
 +==========================================▲===========================================+
                                            | 指令发射 / 内存延迟隐藏 / 计算密度
 +==========================================▼===========================================+
 | Layer 1 · 单核微架构与指令级并行（OoO Core / ILP）                                    |
-|  [功耗墙] Dennard Scaling 终结 -&gt; 频率停滞 -&gt; 显式并行转向 (L01)                      |
-|  [乱序核] Fetch/Decode -&gt; Rename -&gt; Reservation Station / ROB -&gt; Branch Pred (L02)   |
+|  [物理动因] Dennard Scaling 终结 -&gt; 功耗墙 -&gt; 显式并行硬件转向  (L01)                |
+|  [乱序核心] Fetch/Decode -&gt; Rename -&gt; Reservation Station / ROB -&gt; Branch Pred (L02) |
 +======================================================================================+
 </code></pre>
-<p>CMU 15-418/618 的训练哲学建立在严格的<strong>实测—建模—调优闭环</strong>之上。无论是从开课伊始以 Assignment 1（SIMD 与多核实测调优）确立工程门槛，还是在中后段通过硬件计数器解剖跨核缓存一致性流量，所有结论都必须能落回量化指标（IPC、DRAM 有效带宽、缓存失效率、通信-计算比与强/弱扩展效率）。</p>
-<figure class="book-figure"><img src="../assets/images/01_whyparallelism_s03.png" alt="CMU 15-418/618 Fall 2026 Lecture 1 Slide 3：课程选课与候补名单（Wait List）准入机制说明，体现 CMU 15-418 以高强度工程实测（Assignment 1 SIMD 与多核编程实验）作为能力基线的教学风格" loading="lazy" /><figcaption>CMU 15-418/618 Fall 2026 Lecture 1 Slide 3：课程选课与候补名单（Wait List）准入机制说明，体现 CMU 15-418 以高强度工程实测（Assignment 1 SIMD 与多核编程实验）作为能力基线的教学风格</figcaption></figure>
-<p>以课程中最经典的跨层诊断案例——<strong>并行基数排序（Parallel Radix Sort）的伪共享（False Sharing）</strong>为例：即使程序逻辑上将输出数组严格划分为互不重叠的桶区间，各核（P0–P3）在写入相邻元素时，只要它们的目标地址落入同一个 <strong>64 字节缓存行（Cache Line）</strong>，硬件 MESI 协议就会被迫在多个核的私有 L1 Cache 之间反复触发 <code>BusRdX</code> 失效与所有权乒乓转移。算法层面的“零数据竞争”在微架构层面依然可能演变为灾难性的互连带宽瓶颈。</p>
-<figure class="book-figure"><img src="../assets/images/10_cachecoherence_s52.png" alt="CMU 15-418/618 Fall 2026 Lecture 10 Slide 52：并行基数排序（b-bit 整数，基数 2^r = 16）在 4 核（P0–P3）并发散射写入共享输出数组时的伪共享图解，直观展示当每核每桶元素较少时同一缓存行内跨核写冲突的成因，以及数组规模 N 增大后伪共享占比随 1/N 衰减的机制" loading="lazy" /><figcaption>CMU 15-418/618 Fall 2026 Lecture 10 Slide 52：并行基数排序（b-bit 整数，基数 2^r = 16）在 4 核（P0–P3）并发散射写入共享输出数组时的伪共享图解，直观展示当每核每桶元素较少时同一缓存行内跨核写冲突的成因，以及数组规模 N 增大后伪共享占比随 1/N 衰减的机制</figcaption></figure>
-<h2 id="交互实验片上与集群互连网络拓扑量化">交互实验：片上与集群互连网络拓扑量化</h2>
-<p>无论是片上多核的目录一致性转发（Lecture 11 &amp; 15），还是多卡 GPU/TPU 集群的梯度 AllReduce 集合通信（Lecture 21），系统扩展性的物理天花板都由<strong>互连网络（Interconnect）</strong>的两个核心指标决定：</p>
-<ol>
-<li><strong>网络直径（Network Diameter, $D$）</strong>：任意两个节点之间最短路径的最大跳数（Hops），决定了无拥塞情况下的最坏传输延迟下界。</li>
-<li><strong>对分带宽（Bisection Bandwidth, $B_{\text{bis}}$）</strong>：将网络均分为两个各含 $N/2$ 个节点的子集时，跨越最小割（Minimum Cut）的链路总带宽，决定了全互连（All-to-All）或全局随机通信模式下的系统总吞吐上限。</li>
-</ol>
-<p>对于包含 $N = k^2$ 个节点（$k$ 为偶数）、单条有向链路带宽为 $B$ 的三种基础拓扑，其关键量化公式如下：</p>
-<p>\[
-\begin{aligned}
-\text{Ring:} \quad & D = \left\lfloor \frac{N}{2} \right\rfloor, & B_{\text{bis}} &= 2B \\
-\text{2D Mesh:} \quad & D = 2(k - 1), & B_{\text{bis}} &= k B \\
-\text{2D Torus:} \quad & D = k, & B_{\text{bis}} &= 2k B
-\end{aligned}
-\]</p>
-<p>拖动下方滑块调整网格规模 $k$ 与单链路带宽 $B$，观察 2D Torus 凭借环绕边（Wrap-Around Links）如何将对分带宽较 2D Mesh 翻倍并将网络直径减半，同时注意<strong>每节点均分对分带宽</strong> $\frac{B_{\text{bis}}}{N/2} = \frac{4B}{k}$ 仍随节点规模以 $O(1/\sqrt{N})$ 衰减——这正是大规模集群必须转向 Fat-Tree 或拓扑感知集合通信（如 Ring AllReduce）的根本原因。</p>
-<div data-widget="cmu418-interconnect"></div>
-<div class="takeaway"><p><strong>核心架构洞见（通信决定扩展极限）</strong>：在 $k \times k$ 的二维互连中，计算能力与总节点数 $N = k^2$ 成正比，而跨芯片/跨机柜的对分带宽仅与边长 $k = \sqrt{N}$ 成正比。因此，任何未做局部性优化的全局通信算法（如广播监听总线、全互连 Parameter Server 或细粒度无分块矩阵乘），在 $N$ 增大时必然撞上 $O(1/\sqrt{N})$ 的每节点带宽墙。</p>
-</div>
-<h2 id="三条角色导向学习路线role-based-study-tracks">三条角色导向学习路线（Role-Based Study Tracks）</h2>
-<p>全部 23 讲彼此关联，但不同工程背景的读者可按以下三条主线切入，优先打通最贴近自身工作负载的瓶颈链路：</p>
+<h3 id="先修依赖结构与-fall-2026-官方教学节奏">先修依赖结构与 Fall 2026 官方教学节奏</h3>
+<p>开始系统学习前，建议具备三项先修基础：<strong>C/C++ 指针与内存布局</strong>（理解结构体对齐、数组步长与栈/堆地址空间）、<strong>基础计算机组成原理</strong>（五级经典流水线、组相联 Cache 与虚拟页表映射），以及<strong>操作系统线程与同步原语常识</strong>（进程/线程上下文与互斥锁语义）。</p>
+<p>各讲之间存在明确的先修依赖有向无环图（Prerequisite DAG），按依赖推进可避免概念断层：</p>
+<pre><code class="hljs language-text">[先修基石] L01 功耗墙 ──► L02 乱序 ILP ──► L03 多核/SIMD/SMT
+                                                 │
+                 ┌───────────────────────────────┴──────────────────────────┐
+                 ▼                                                          ▼
+      [编程与调优主线]                                             [GPU 与异构分支]
+      L04 编程模型 ──► L06 并行四步法                              L05 CUDA/GPU 微架构
+                            │                                               │
+                            ├──► L07 负载均衡与 Work-Stealing               │
+                            ├──► L08 局部性、通信与伪共享 ◄─────────────────┘
+                            └──► L09 Work/Span 与 Roofline 量化
+                                           │
+                 ┌─────────────────────────┴────────────────────────────────┐
+                 ▼                                                          ▼
+      [硬件一致性与互连主线]                                        [AI 与异构前沿主线]
+      L15 片上互连网络 ──► L10 监听协议 (MSI/MESI)                 L20B 异构多核与暗硅
+                                │                                           │
+                       ┌────────┴────────┐                                  ▼
+                       ▼                 ▼                         L20C 领域专用硬件 (DSA)
+                L11 目录协议      L12 拆分总线实现                          │
+                       └────────┬────────┘                                  ▼
+                                ▼                                  L21 深度学习数据并行
+                    L16 锁与屏障 ──► L17 无锁数据结构                       │
+                                │          │                                ▼
+                                ▼          ▼                       L23 张量与流水线并行
+                       L18 事务内存  L19 多核虚拟内存/TLB
+                                      │
+                                      ▼
+                             L20 内存一致性模型 (SC/TSO/Relaxed)
+</code></pre>
+<p>需要特别留意的是：<strong>CMU Fall 2026 官方授课顺序</strong>与历史课件编号存在两处精心设计的教学微调。第一，Fall 2026 将 <code>15_interconnects</code>（第 10 次课，9 月 16 日）提前至缓存一致性模块之前讲授，确保学生先理解片上网络拓扑与广播成本，再顺理成章切入监听总线与目录协议的权衡；第二，<strong>Exam 1</strong>（9 月 25 日）紧接在 <code>12_snoopimpl</code> 之后划定上半学期边界，而 <code>09_p_analysis</code>（性能剖析方法论，9 月 28 日）则安排在期中后衔接下半学期的同步、锁与分布式实验调优。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">学期阶段</th>
+<th style="text-align:left">Fall 2026 日期</th>
+<th style="text-align:left">官方授课主题与讲义映射</th>
+<th style="text-align:left">配套编程实验与考核节点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>第 1–2 周</strong></td>
+<td style="text-align:left">Aug 24 – Sep 4</td>
+<td style="text-align:left"><a href="01_whyparallelism/">L01</a>、<a href="02_ilp/">L02</a>、<a href="03_basicarch/">L03</a>、<a href="04_progmodels/">L04</a>、<a href="05_cuda_programming/">L05</a>（两讲）</td>
+<td style="text-align:left">Aug 28 发布 <strong>Assignment 1</strong>（SIMD 与多核 CPU）；Sep 3 候补名单提前截止</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第 3–4 周</strong></td>
+<td style="text-align:left">Sep 9 – Sep 18</td>
+<td style="text-align:left"><a href="06_progbasics/">L06</a>、<a href="07_progperf1/">L07</a>、<a href="08_progperf2/">L08</a>、<a href="15_interconnects/">L15</a>、<a href="10_cachecoherence/">L10</a></td>
+<td style="text-align:left">Sep 9 <strong>Assignment 1 截止</strong>，同步发布 <strong>Assignment 2</strong>（CUDA GPU 编程）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第 5 周</strong></td>
+<td style="text-align:left">Sep 21 – Sep 25</td>
+<td style="text-align:left"><a href="11_directorycoherence/">L11</a>、<a href="12_snoopimpl/">L12</a>、<a href="revision_exam1/">期中复盘</a></td>
+<td style="text-align:left">Sep 23 <strong>Assignment 2 截止</strong>并发布 <strong>Assignment 3</strong>（共享内存并行）；Sep 25 <strong>Exam 1</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第 6–7 周</strong></td>
+<td style="text-align:left">Sep 28 – Oct 9</td>
+<td style="text-align:left"><a href="09_p_analysis/">L09</a>、<a href="16_synchronization/">L16</a>、<a href="17_lockfree/">L17</a>、<a href="18_transactionalmem/">L18</a>、<a href="19_virtualmemory/">L19</a>、<a href="20_heterogeneity/">L20B</a>、<a href="20_specialization_csd/">L20C</a></td>
+<td style="text-align:left">Oct 7 <strong>Assignment 3 截止</strong>，同步发布 <strong>Assignment 4</strong>（MPI 消息传递分布式编程）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第 8–10 周</strong></td>
+<td style="text-align:left">Oct 19 – Nov 2</td>
+<td style="text-align:left"><a href="20_consistency/">L20</a>（两讲）、<a href="21_dl_data_parallel/">L21</a>、<a href="23_dl_model_pipeline/">L23</a>、Guest Lecture</td>
+<td style="text-align:left">Oct 12–16 秋假；Oct 30 <strong>Assignment 4 截止</strong>；Nov 2 <strong>Exam 2</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第 11–15 周</strong></td>
+<td style="text-align:left">Nov 4 起（5 周）</td>
+<td style="text-align:left">期末项目选题讨论（Nov 4 &amp; Nov 6）、开题、里程碑报告与 Poster 展示</td>
+<td style="text-align:left">自选高性能并行系统/GPU/分布式 DL 工程项目（默认双人组队）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="面向工程角色的精学路线图">面向工程角色的精学路线图</h3>
+<p>全部 <strong>23 讲</strong>可按顺序通读，若你有明确的工程攻坚方向，也可按以下三条角色路线优先打通核心瓶颈链路：</p>
 <div class="compare-grid">
   <div class="compare-card">
     <h4>路线 A · HPC 与 GPU Kernel 性能工程师</h4>
-    <p><strong>核心目标</strong>：吃透单节点 CPU SIMD/多核与 NVIDIA GPU SIMT 执行模型，建立 Roofline 与工作窃取性能调优闭环。</p>
+    <p><strong>核心目标</strong>：吃透 CPU 多核/SIMD 与 NVIDIA GPU SIMT 执行机制，建立任务调度、分块局部性与 Roofline 性能剖析闭环。</p>
     <p><strong>推荐序列</strong>：<a href="01_whyparallelism/">L01</a> → <a href="03_basicarch/">L03</a> → <a href="04_progmodels/">L04</a> → <a href="05_cuda_programming/">L05</a> → <a href="06_progbasics/">L06</a> → <a href="07_progperf1/">L07</a> → <a href="08_progperf2/">L08</a> → <a href="09_p_analysis/">L09</a> → <a href="revision_exam1/">期中复盘</a></p>
   </div>
   <div class="compare-card">
-    <h4>路线 B · 计算机体系结构与 OS 内核研发</h4>
-    <p><strong>核心目标</strong>：完整掌握乱序执行微架构、片上监听/目录一致性硬件状态机、NoC 防死锁、锁/无锁原语、TLB Shootdown 与内存序模型。</p>
-    <p><strong>推荐序列</strong>：<a href="02_ilp/">L02</a> → <a href="10_cachecoherence/">L10</a> → <a href="11_directorycoherence/">L11</a> → <a href="12_snoopimpl/">L12</a> → <a href="15_interconnects/">L15</a> → <a href="16_synchronization/">L16</a> → <a href="17_lockfree/">L17</a> → <a href="18_transactionalmem/">L18</a> → <a href="19_virtualmemory/">L19</a> → <a href="20_consistency/">L20</a> → <a href="20_heterogeneity/">L20B</a> → <a href="20_specialization_csd/">L20C</a></p>
+    <h4>路线 B · 体系结构、编译器与 OS 内核研发</h4>
+    <p><strong>核心目标</strong>：掌握乱序执行微架构、片上互连与虚通道防死锁、监听/目录一致性硬件实现、可扩展锁/无锁原语、TLB Shootdown 与内存序模型。</p>
+    <p><strong>推荐序列</strong>：<a href="02_ilp/">L02</a> → <a href="15_interconnects/">L15</a> → <a href="10_cachecoherence/">L10</a> → <a href="11_directorycoherence/">L11</a> → <a href="12_snoopimpl/">L12</a> → <a href="16_synchronization/">L16</a> → <a href="17_lockfree/">L17</a> → <a href="18_transactionalmem/">L18</a> → <a href="19_virtualmemory/">L19</a> → <a href="20_consistency/">L20</a> → <a href="20_heterogeneity/">L20B</a> → <a href="20_specialization_csd/">L20C</a></p>
   </div>
   <div class="compare-card">
     <h4>路线 C · AI Infra 与大模型分布式训练系统</h4>
-    <p><strong>核心目标</strong>：从 GPU 计算/访存 Roofline 与 DSA 硬件原理出发，打通互连带宽模型与分布式数据并行、张量并行、流水线并行的 3D 切分。</p>
+    <p><strong>核心目标</strong>：从 GPU 算存 Roofline 与 DSA 硬件原理出发，打通互连对分带宽模型、Ring AllReduce 数据并行、张量并行与 1F1B 流水线并行。</p>
     <p><strong>推荐序列</strong>：<a href="01_whyparallelism/">L01</a> → <a href="05_cuda_programming/">L05</a> → <a href="08_progperf2/">L08</a> → <a href="09_p_analysis/">L09</a> → <a href="15_interconnects/">L15</a> → <a href="20_specialization_csd/">L20C</a> → <a href="21_dl_data_parallel/">L21</a> → <a href="23_dl_model_pipeline/">L23</a></p>
   </div>
 </div>
-<h2 id="全部-23-讲精学导航总表">全部 23 讲精学导航总表</h2>
-<p>下表按课程模块完整索引全部 <strong>23 讲</strong>，标明每一讲攻克的核心系统瓶颈、关键量化模型或硬件协议，并支持直达精学版与讲义精译版：</p>
+<h3 id="全部-23-讲精学导航总表">全部 23 讲精学导航总表</h3>
+<p>下表按模块索引全部 <strong>23 讲</strong>，标明每一讲直击的系统瓶颈与核心量化工具，并支持一键跳转对应讲次的交互精学版与讲义精译版：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">模块</th>
 <th style="text-align:left">讲次</th>
-<th style="text-align:left">精学版入口</th>
+<th style="text-align:left">精学导读入口</th>
 <th style="text-align:left">攻克的核心系统瓶颈</th>
 <th style="text-align:left">关键定量模型 / 硬件协议</th>
-<th style="text-align:left">精译版</th>
+<th style="text-align:left">讲义精译</th>
 </tr>
 </thead>
 <tbody>
@@ -199,7 +264,7 @@
 <td style="text-align:left"><strong>模块 I</strong></td>
 <td style="text-align:left">L03</td>
 <td style="text-align:left"><a href="03_basicarch/">现代多核与 SIMD/SMT</a></td>
-<td style="text-align:left">晶体管面积能效与长访存延迟</td>
+<td style="text-align:left">硅片面积能效与长访存延迟</td>
 <td style="text-align:left">多核吞吐、SIMD 掩码利用率、SMT 切换</td>
 <td style="text-align:left"><a href="../03_basicarch/">精译</a></td>
 </tr>
@@ -207,15 +272,15 @@
 <td style="text-align:left"><strong>模块 I</strong></td>
 <td style="text-align:left">L04</td>
 <td style="text-align:left"><a href="04_progmodels/">并行编程抽象模型</a></td>
-<td style="text-align:left">软件并行表达与硬件存储抽象解耦</td>
-<td style="text-align:left">SPMD/ISPC、Shared-Memory、MPI</td>
+<td style="text-align:left">并行语义表达与硬件存储抽象解耦</td>
+<td style="text-align:left">ISPC SPMD、Shared-Memory、MPI</td>
 <td style="text-align:left"><a href="../04_progmodels/">精译</a></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>模块 I</strong></td>
 <td style="text-align:left">L05</td>
 <td style="text-align:left"><a href="05_cuda_programming/">GPU 架构与 CUDA 编程</a></td>
-<td style="text-align:left">分支发散、共享内存 Bank 冲突与低占用率</td>
+<td style="text-align:left">分支发散、Shared Mem Bank 冲突与低占用率</td>
 <td style="text-align:left">Warp SIMT、SM 资源配额、Tiling</td>
 <td style="text-align:left"><a href="../05_cuda_programming/">精译</a></td>
 </tr>
@@ -223,7 +288,7 @@
 <td style="text-align:left"><strong>模块 I</strong></td>
 <td style="text-align:left">L06</td>
 <td style="text-align:left"><a href="06_progbasics/">并行分解思维四步法</a></td>
-<td style="text-align:left">任务粒度过细或通信边界失衡</td>
+<td style="text-align:left">任务粒度失衡与跨区同步开销</td>
 <td style="text-align:left">2D Grid Solver、分解/分配/编排/映射</td>
 <td style="text-align:left"><a href="../06_progbasics/">精译</a></td>
 </tr>
@@ -231,8 +296,8 @@
 <td style="text-align:left"><strong>模块 I</strong></td>
 <td style="text-align:left">L07</td>
 <td style="text-align:left"><a href="07_progperf1/">性能优化 I：工作调度</a></td>
-<td style="text-align:left">负载不均（尾延迟）与队列锁争用</td>
-<td style="text-align:left">静态/动态调度、Work-Stealing Deque</td>
+<td style="text-align:left">负载不均（尾延迟）与全局队列争用</td>
+<td style="text-align:left">静态/半静态/动态调度、Work-Stealing</td>
 <td style="text-align:left"><a href="../07_progperf1/">精译</a></td>
 </tr>
 <tr>
@@ -256,7 +321,7 @@
 <td style="text-align:left">L10</td>
 <td style="text-align:left"><a href="10_cachecoherence/">监听缓存一致性协议</a></td>
 <td style="text-align:left">多核私有缓存数据视图不一致</td>
-<td style="text-align:left">SWMR、MSI/MESI/MOESI 状态转换</td>
+<td style="text-align:left">SWMR、MSI/MESI/MOESI 状态机</td>
 <td style="text-align:left"><a href="../10_cachecoherence/">精译</a></td>
 </tr>
 <tr>
@@ -271,7 +336,7 @@
 <td style="text-align:left"><strong>模块 II</strong></td>
 <td style="text-align:left">L12</td>
 <td style="text-align:left"><a href="12_snoopimpl/">监听协议硬件实现</a></td>
-<td style="text-align:left">非原子总线上的消息竞态与协议死锁</td>
+<td style="text-align:left">非原子总线上的竞态与协议死锁</td>
 <td style="text-align:left">拆分事务总线、IM/SM/MI 瞬态状态</td>
 <td style="text-align:left"><a href="../12_snoopimpl/">精译</a></td>
 </tr>
@@ -279,7 +344,7 @@
 <td style="text-align:left"><strong>模块 II</strong></td>
 <td style="text-align:left">L15</td>
 <td style="text-align:left"><a href="15_interconnects/">互连网络与片上路由</a></td>
-<td style="text-align:left">跨核/跨节点延迟、对分带宽与路由环路死锁</td>
+<td style="text-align:left">跨核延迟、对分带宽墙与路由死锁</td>
 <td style="text-align:left">Mesh/Torus/Fat-Tree、DOR、Wormhole+VC</td>
 <td style="text-align:left"><a href="../15_interconnects/">精译</a></td>
 </tr>
@@ -287,7 +352,7 @@
 <td style="text-align:left"><strong>模块 II</strong></td>
 <td style="text-align:left">L16</td>
 <td style="text-align:left"><a href="16_synchronization/">同步原语与锁实现</a></td>
-<td style="text-align:left">高并发锁竞争下的总线失效风暴</td>
+<td style="text-align:left">高争用自旋锁引发的总线失效风暴</td>
 <td style="text-align:left">LL/SC、CAS、TTS 退避、MCS 锁、树形屏障</td>
 <td style="text-align:left"><a href="../16_synchronization/">精译</a></td>
 </tr>
@@ -303,15 +368,15 @@
 <td style="text-align:left"><strong>模块 II</strong></td>
 <td style="text-align:left">L18</td>
 <td style="text-align:left"><a href="18_transactionalmem/">事务内存（HTM/STM）</a></td>
-<td style="text-align:left">细粒度锁不可组合性与死锁编程复杂度</td>
-<td style="text-align:left">Eager/Lazy 版本与冲突管理、硬件缓存扩展</td>
+<td style="text-align:left">细粒度锁不可组合性与死锁复杂度</td>
+<td style="text-align:left">Eager/Lazy 版本与冲突检测、HTM 缓存扩展</td>
 <td style="text-align:left"><a href="../18_transactionalmem/">精译</a></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>模块 II</strong></td>
 <td style="text-align:left">L19</td>
 <td style="text-align:left"><a href="19_virtualmemory/">多核虚拟内存与 TLB</a></td>
-<td style="text-align:left">多核页表修改引发的 TLB Shootdown 风暴</td>
+<td style="text-align:left">页表更新引发的 TLB Shootdown 风暴</td>
 <td style="text-align:left">硬件 Page Walk、IPI 同步、Huge Pages</td>
 <td style="text-align:left"><a href="../19_virtualmemory/">精译</a></td>
 </tr>
@@ -319,7 +384,7 @@
 <td style="text-align:left"><strong>模块 III</strong></td>
 <td style="text-align:left">L20</td>
 <td style="text-align:left"><a href="20_consistency/">内存一致性模型</a></td>
-<td style="text-align:left">Store Buffer 乱序可见性与跨核重排 Bug</td>
+<td style="text-align:left">Store Buffer 乱序可见性与并发隐蔽 Bug</td>
 <td style="text-align:left">SC、x86 TSO、PSO/Relaxed、SC-for-DRF</td>
 <td style="text-align:left"><a href="../20_consistency/">精译</a></td>
 </tr>
@@ -327,7 +392,7 @@
 <td style="text-align:left"><strong>模块 III</strong></td>
 <td style="text-align:left">L20B</td>
 <td style="text-align:left"><a href="20_heterogeneity/">异构多核与能效架构</a></td>
-<td style="text-align:left">暗硅功耗预算下的串行/并行收益折衷</td>
+<td style="text-align:left">暗硅功耗预算下的串行/并行面积折衷</td>
 <td style="text-align:left">Pollack 法则、Hill-Marty 非对称 Amdahl</td>
 <td style="text-align:left"><a href="../20_heterogeneity/">精译</a></td>
 </tr>
@@ -335,15 +400,15 @@
 <td style="text-align:left"><strong>模块 III</strong></td>
 <td style="text-align:left">L20C</td>
 <td style="text-align:left"><a href="20_specialization_csd/">专用硬件与领域加速</a></td>
-<td style="text-align:left">通用核控制/取指/缓存的巨大能效税</td>
-<td style="text-align:left">领域专用数据通路、脉动阵列、显式片上缓冲</td>
+<td style="text-align:left">通用核取指/译码/缓存的巨大能效税</td>
+<td style="text-align:left">专用数据通路、脉动阵列、显式片上缓冲</td>
 <td style="text-align:left"><a href="../20_specialization_csd/">精译</a></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>模块 III</strong></td>
 <td style="text-align:left">L21</td>
 <td style="text-align:left"><a href="21_dl_data_parallel/">深度学习数据并行</a></td>
-<td style="text-align:left">大规模梯度聚合通信瓶颈与大 Batch 收敛</td>
+<td style="text-align:left">梯度聚合带宽瓶颈与大 Batch 收敛退化</td>
 <td style="text-align:left">Sync/Async SGD、PS vs Ring AllReduce</td>
 <td style="text-align:left"><a href="../21_dl_data_parallel/">精译</a></td>
 </tr>
@@ -351,7 +416,7 @@
 <td style="text-align:left"><strong>模块 III</strong></td>
 <td style="text-align:left">L23</td>
 <td style="text-align:left"><a href="23_dl_model_pipeline/">模型并行与流水线并行</a></td>
-<td style="text-align:left">单卡显存容量上限与流水线气泡空闲</td>
+<td style="text-align:left">单卡显存上限与流水线气泡空闲</td>
 <td style="text-align:left">Megatron TP、GPipe/1F1B、气泡率与 3D 并行</td>
 <td style="text-align:left"><a href="../23_dl_model_pipeline/">精译</a></td>
 </tr>
@@ -365,20 +430,125 @@
 </tr>
 </tbody>
 </table></div>
-<h2 id="核心架构诊断自测题">核心架构诊断自测题</h2>
-<p>在正式切入分讲学习前，先尝试完成以下 3 道贯穿全课程核心物理定律的量化诊断题，检验你对<strong>功耗/面积权衡、缓存一致性伪共享、互连对分带宽与集合通信</strong>的直觉精度。</p>
-<details class="problem-details"><summary>诊断题 1（L01 / L09 / L20B）：固定硅片面积下的对称 vs 非对称多核加速比推导</summary><div class="details-body"><p><strong>题目</strong>：假设一块芯片的总面积预算为 $N = 16$ 个基础核等价面积（Base Core Equivalents, BCE）。根据 Pollack 经验法则，占用 $r$ 个 BCE 面积的增强型大核其单线程执行性能为 $\text{Perf}(r) = \sqrt{r}$。现有一并行程序，其中串行部分占比 $f = 0.1$，可完全并行部分占比 $1 - f = 0.9$。对比以下三种微架构设计方案的理论加速比：</p>
+<h2 id="关键机制数学推导与代码剖析">关键机制、数学推导与代码剖析</h2>
+<h3 id="贯穿全课程的四大定量物理定律">贯穿全课程的四大定量物理定律</h3>
+<p>在进入具体讲次之前，先建立四条统领全书定量分析的核心公式。无论面对单核 CPU、多卡 GPU 还是千卡集群，性能诊断几乎总能归结为以下四个约束之一：</p>
+<p><strong>定律 1：动态功耗墙与 Hill-Marty 异构面积模型</strong>（L01 / L20B）。CMOS 电路的动态功耗满足 $P_{\text{dyn}} = \alpha C V^2 f$，其中 $\alpha$ 为翻转活动因子、$C$ 为负载电容、$V$ 为供电电压、$f$ 为时钟频率。当电压 $V$ 无法继续下探时，强行提升 $f$ 会直接触发热设计功耗（TDP）上限。在固定总硅片面积预算为 $N$ 个基础核等价面积（Base Core Equivalents, BCE）的约束下，依据 Pollack 经验法则，占用 $r$ 个 BCE 的增强型大核其单线程性能仅按 $\text{Perf}(r) = \sqrt{r}$ 增长。若程序串行占比为 $f$，则“$1$ 个 $r\text{-BCE}$ 大核 + $(N-r)$ 个 $1\text{-BCE}$ 小核”的非对称多核加速比为：</p>
+<p>\[
+S_{\text{asym}}(N, r, f) = \frac{1}{\dfrac{f}{\sqrt{r}} + \dfrac{1 - f}{\sqrt{r} + (N - r)}}
+\]</p>
+<p>该式揭示了现代大小核（如 ARM big.LITTLE 与 Apple P/E 核）的核心权衡：增大 $r$ 能压缩串行临界区耗时 $f/\sqrt{r}$，但过度增大 $r$ 会因 $\sqrt{r}$ 收益递减而吞噬可用于并行段的小核数量。</p>
+<p><strong>定律 2：Work-Span 关键路径界与 Roofline 算存上界</strong>（L08 / L09）。对于任意并行计算图，设总工作量（单处理器耗时）为 $T_1$，最长依赖链（关键路径 Span）为 $T_\infty$。即便拥有无穷多处理器，耗时也无法低于 $T_\infty$；在 $P$ 个处理器上，理想调度的运行时间受限于双重下界与 Brent 贪心调度上界：</p>
+<p>\[
+\max\!\left(\frac{T_1}{P},\, T_\infty\right) \le T_P \le \frac{T_1}{P} + T_\infty
+\]</p>
+<p>进一步引入物理硬件的峰值算力 $P_{\text{peak}}$（FLOP/s）与主存/显存带宽 $B_{\text{mem}}$（Byte/s），定义核函数的<strong>算术强度</strong>（Arithmetic Intensity）为 $I = \frac{\text{FLOPs}}{\text{Bytes}}$，则实际可持续吞吐严格受制于 <strong>Roofline 模型</strong>：</p>
+<p>\[
+\text{Perf}(I) \le \min\!\Bigl(P_{\text{peak}},\; I \cdot B_{\text{mem}}\Bigr)
+\]</p>
+<p>当 $I < I^* = P_{\text{peak}} / B_{\text{mem}}$（机器平衡点 Ridge Point）时，程序处于<strong>访存受限区</strong>（Memory-Bound），堆砌更多计算线程或 SIMD 宽度毫无意义，必须通过 Cache Blocking、Shared Memory Tiling 或算子融合提高 $I$。</p>
+<p><strong>定律 3：缓存一致性不变量与伪共享流量放大</strong>（L08 / L10 / L11）。多核共享内存硬件通过维护<strong>单写多读不变量</strong>（SWMR, Single-Writer Multiple-Reader）保证每个内存地址在逻辑上具有全局一致的读写历史。由于硬件以整条缓存行（通常 $L_{\text{line}} = 64\text{ B}$）为最小跟踪与传输单元，即使不同核心访问的是完全不相交的变量地址，只要它们落入同一条缓存行且存在跨核写入，就会触发<strong>伪共享</strong>（False Sharing）。</p>
+<p>下图取自 Lecture 10 Slide 52 的经典案例——<strong>并行基数排序</strong>（Parallel Radix Sort）：4 个核（P0–P3）在每轮 $r$ 位基数排序中并行向共享输出数组的不同桶区间写入元素。由于每个核写往同一桶的输出位置是连续的，伪共享仅集中在相邻处理器分片交界处的首尾边界行；设输入规模为 $N$、元素大小为 $s_{\text{elem}}$、核数为 $P$、桶数为 $2^r$，则受伪共享污染的写入比例满足：</p>
+<p>\[
+\text{False-Sharing Fraction} \propto \frac{2 \cdot (L_{\text{line}} / s_{\text{elem}})}{N / (P \cdot 2^r)} = \frac{2\, L_{\text{line}}\, P\, 2^r}{s_{\text{elem}}\, N} \propto \frac{1}{N}
+\]</p>
+<p>当 $N$ 较小时，边界行占单核单桶写入量比例极高，MESI 协议会在多个私有 L1 Cache 之间持续触发 <code>BusRdX</code> 乒乓失效；只有增大 $N$ 或引入每核本地行对齐写缓冲，才能将总线一致性流量压回合理范围。</p>
+<figure class="book-figure"><img src="../assets/images/10_cachecoherence_s52.png" alt="CMU 15-418/618 Fall 2026 Lecture 10 Slide 52：并行基数排序（b-bit 整数，基数 2^4 = 16）在 4 核（P0–P3）并发散射写入共享输出数组时的伪共享图解，直观展示各核按 r-bit 桶偏移散射时共享缓存行引发的跨核写冲突，以及数组规模 N 增大后伪共享比例随之下降的定量规律" loading="lazy" /><figcaption>CMU 15-418/618 Fall 2026 Lecture 10 Slide 52：并行基数排序（b-bit 整数，基数 2^4 = 16）在 4 核（P0–P3）并发散射写入共享输出数组时的伪共享图解，直观展示各核按 r-bit 桶偏移散射时共享缓存行引发的跨核写冲突，以及数组规模 N 增大后伪共享比例随之下降的定量规律</figcaption></figure>
+<p><strong>定律 4：互连网络对分带宽与 Ring AllReduce 通信模型</strong>（L15 / L21）。对于包含 $N = k^2$ 个节点（$k$ 为偶数）、单条有向链路带宽为 $B$ 的三种基础片上/集群拓扑，其<strong>网络直径</strong> $D$（最坏无拥塞跳数）与<strong>单向对分带宽</strong> $B_{\text{bis}}$（最小割总带宽）如下：</p>
+<p>\[
+\begin{aligned}
+\text{Ring:} \quad & D = \left\lfloor \frac{N}{2} \right\rfloor, & B_{\text{bis}} &= 2B \\
+\text{2D Mesh:} \quad & D = 2(k - 1), & B_{\text{bis}} &= k B \\
+\text{2D Torus:} \quad & D = k, & B_{\text{bis}} &= 2k B
+\end{aligned}
+\]</p>
+<p>在分布式深度学习数据并行训练中，若采用拓扑感知的 <strong>Ring AllReduce</strong> 聚合总体积为 $M$ 的梯度张量（分 Reduce-Scatter 与 AllGather 两阶段，每阶段 $N-1$ 步，单跳启动延迟为 $\alpha$），单节点总通信字节数与端到端耗时满足：</p>
+<p>\[
+V_{\text{rank}} = 2 \cdot \frac{N - 1}{N}\, M, \qquad T_{\text{ring}} = 2(N - 1)\alpha + 2 \cdot \frac{N - 1}{N} \cdot \frac{M}{B}
+\]</p>
+<p>当 $M$ 足够大以至于带宽项主导时，$T_{\text{ring}} \to \frac{2M}{B}$，完全不随节点数 $N$ 膨胀，从而在逻辑上解耦了二维拓扑每节点均分对分带宽 $O(1/\sqrt{N})$ 的衰减魔咒。</p>
+<h3 id="核心代码剖析从伪共享陷阱到行对齐私有缓冲">核心代码剖析：从伪共享陷阱到行对齐私有缓冲</h3>
+<p>为了把 Lecture 10 Slide 52 的硬件机理落回真实代码路径，下面对比并行基数排序散射（Scatter）阶段的两种 C++ 实现。两段代码在算法语义上均严格满足<strong>无数据竞争</strong>（Data-Race-Free），但在 64 字节缓存行粒度下的硬件行为天差地别：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 参数：4B int32 元素，每条 64B 缓存行容纳 16 个元素</span>
+<span class="hljs-keyword">constexpr</span> <span class="hljs-type">int</span> RADIX_BINS = <span class="hljs-number">16</span>;          <span class="hljs-comment">// r = 4 -&gt; 2^4 = 16 bins</span>
+<span class="hljs-keyword">constexpr</span> <span class="hljs-type">int</span> LINE_ELEMS = <span class="hljs-number">64</span> / <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int32_t</span>); <span class="hljs-comment">// 16 elements per 64B cache line</span>
+
+<span class="hljs-comment">// [反例] 逻辑无竞争，但跨核直接散射写入相邻桶边界 -&gt; 触发严重 False Sharing</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">scatter_naive</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">int32_t</span>* in, <span class="hljs-type">int32_t</span>* out,
+                   <span class="hljs-type">int</span> start, <span class="hljs-type">int</span> end, <span class="hljs-type">int</span> shift, <span class="hljs-type">int</span>* local_offset)</span> </span>{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = start; i &lt; end; ++i) {
+        <span class="hljs-type">int32_t</span> val = in[i];
+        <span class="hljs-type">int</span> bin = (val &gt;&gt; shift) &amp; (RADIX_BINS - <span class="hljs-number">1</span>);
+        <span class="hljs-comment">// 隐患：当不同线程的 local_offset[bin] 落入同一 64B 缓存行时，</span>
+        <span class="hljs-comment">// 每次 4B 写入都会触发跨核 BusRdX 失效与整条 64B 行乒乓转移（16x 流量放大）</span>
+        out[local_offset[bin]++] = val;
+    }
+}
+
+<span class="hljs-comment">// [优化] 每核私有 64B 对齐写合并缓冲（Software Write-Combining Buffer）</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">scatter_wc_buffered</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">int32_t</span>* in, <span class="hljs-type">int32_t</span>* out,
+                         <span class="hljs-type">int</span> start, <span class="hljs-type">int</span> end, <span class="hljs-type">int</span> shift, <span class="hljs-type">int</span>* local_offset)</span> </span>{
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) <span class="hljs-type">int32_t</span> buf[RADIX_BINS][LINE_ELEMS];
+    <span class="hljs-type">int</span> count[RADIX_BINS] = {<span class="hljs-number">0</span>};
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = start; i &lt; end; ++i) {
+        <span class="hljs-type">int32_t</span> val = in[i];
+        <span class="hljs-type">int</span> bin = (val &gt;&gt; shift) &amp; (RADIX_BINS - <span class="hljs-number">1</span>);
+        <span class="hljs-comment">// 1. 写入始终命中本核私有 L1 Cache，零总线一致性流量</span>
+        buf[bin][count[bin]++] = val;
+        <span class="hljs-comment">// 2. 攒满整条 64B 缓存行后一次性批量刷写，将跨核竞争次数压缩 16 倍</span>
+        <span class="hljs-keyword">if</span> (count[bin] == LINE_ELEMS) {
+            <span class="hljs-type">int</span> dst = local_offset[bin];
+            std::<span class="hljs-built_in">memcpy</span>(&amp;out[dst], buf[bin], <span class="hljs-number">64</span>);
+            local_offset[bin] = dst + LINE_ELEMS;
+            count[bin] = <span class="hljs-number">0</span>;
+        }
+    }
+    <span class="hljs-comment">// 3. 刷写各桶剩余不足一行的尾元素</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> b = <span class="hljs-number">0</span>; b &lt; RADIX_BINS; ++b) {
+        <span class="hljs-keyword">if</span> (count[b] &gt; <span class="hljs-number">0</span>) {
+            std::<span class="hljs-built_in">memcpy</span>(&amp;out[local_offset[b]], buf[b], count[b] * <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int32_t</span>));
+            local_offset[b] += count[b];
+        }
+    }
+}
+</code></pre>
+<p>关键工程边界在于 <code>buf</code> 的总工作集大小必须稳妥驻留在单核私有 L1 数据缓存内（此处 $16 \times 64\text{ B} = 1\text{ KB} \ll 32\text{ KB L1D}$）。如果将基数盲目调大到 $r = 12$（$4096$ 个桶），软件写合并缓冲本身就会膨胀到 $256\text{ KB}$，反过来撑爆 L1D 并诱发严重的 TLB 缺失——这正是并行性能优化中<strong>通信局部性与缓存容量折衷</strong>（L08 / L19）的典型缩影。</p>
+<h3 id="系统级边界条件与高频工程误区">系统级边界条件与高频工程误区</h3>
+<p>在跨越软硬件边界排查并行程序问题时，以下四类误区在真实生产系统与 CMU 15-418 考试中最为高发：</p>
+<ol>
+<li><strong>误把“无数据竞争”等同于“无缓存一致性开销”</strong>：即便多个线程操作互不重叠的数组下标或结构体成员，只要它们共享同一 64B 缓存行（例如并行计数器数组 <code>int cnt[num_threads]</code> 未做 <code>alignas(64)</code> 填充），MESI 协议仍会被迫在核间频繁搬运整条缓存行，吞吐甚至劣于单线程。</li>
+<li><strong>只看强扩展加速比、忽视硬件资源饱和拐点</strong>：对 Memory-Bound 任务盲目增加线程数，当总请求带宽撞上 DRAM 通道上限后，不仅无法获得额外提速，反而会因多核共享 LLC（Last-Level Cache）容量被切碎而诱发容量缺失雪崩。</li>
+<li><strong>混淆缓存一致性与内存一致性模型</strong>：<strong>缓存一致性</strong>（Cache Coherence，L10–L12）仅约束<strong>单个内存地址</strong>的全局读写全序；而<strong>内存一致性模型</strong>（Memory Consistency，L20）约束<strong>多个不同地址</strong>的跨核读写重排可见性。即使处理器具备完美 MESI 硬件，私有 Store Buffer 仍会在 x86 TSO 下合法地将 <code>Store → Load</code> 重排，导致无锁算法（如 Dekker 互斥）在缺少 <code>mfence</code> 或 <code>std::memory_order_seq_cst</code> 时悄然失效。</li>
+<li><strong>忽略操作系统与锁原语的隐性全核同步风暴</strong>：在高核数服务器上，朴素 <code>test-and-set</code> 自旋锁每次失败轮询都会触发 <code>BusRdX</code> 写独占广播，将互连网络打满；同样，一次看似无害的 <code>munmap()</code> 或 <code>mprotect()</code> 系统调用会触发内核向所有运行过该进程的核心广播 <strong>TLB Shootdown IPI</strong>（L19），造成微秒级全核停顿。</li>
+</ol>
+<h2 id="互动实验与自测思考题">互动实验与自测思考题</h2>
+<h3 id="互动实验片上与集群互连网络拓扑量化探索">互动实验：片上与集群互连网络拓扑量化探索</h3>
+<p>无论是片上多核的目录一致性转发（<a href="11_directorycoherence/">L11</a> 与 <a href="15_interconnects/">L15</a>），还是多卡 GPU/TPU 集群的梯度集合通信（<a href="21_dl_data_parallel/">L21</a>），系统扩展性的物理天花板都受制于互连网络的<strong>直径 $D$</strong>与<strong>对分带宽 $B_{\text{bis}}$</strong>。</p>
+<p>请拖动下方滑块依次完成两组观察实验：</p>
+<ul>
+<li><strong>实验 A（固定 $B = 50\text{ GB/s}$，将 $k$ 从 $4$ 逐步拉升至 $16$）</strong>：观察总节点数 $N = k^2$ 从 $16$ 暴涨至 $256$（$16\times$）时，2D Torus 的总对分带宽为何只增长了 $4\times$，而<strong>每节点均分对分带宽</strong> $\frac{B_{\text{bis}}}{N/2} = \frac{4B}{k}$ 却一路衰减至原来的 $1/4$。</li>
+<li><strong>实验 B（对比 Ring、2D Mesh 与 2D Torus）</strong>：验证 2D Torus 凭借环绕边（Wrap-Around Links）如何同时将网络直径较 2D Mesh 减半、将对分带宽翻倍，而一维 Ring 的对分带宽始终锁死在 $2B$、完全无法随规模增长。</li>
+</ul>
+<div data-widget="cmu418-interconnect"></div>
+<div class="takeaway"><p><strong>核心架构洞见</strong>：在 $k \times k$ 的二维互连网络中，芯片或集群的总算力随节点数 $N = k^2$ 线性增长，但跨割面的总对分带宽仅随边长 $k = \sqrt{N}$ 增长。任何未做局部性约束的全局通信模式（如总线广播监听、中心化 Parameter Server 或无分块全互连洗牌），在 $N$ 扩大时必然撞上 $O(1/\sqrt{N})$ 的每节点带宽墙。</p>
+</div>
+<h3 id="跨模块工程自测题">跨模块工程自测题</h3>
+<p>在正式切入各讲精学前，请独立推导以下 <strong>3 道</strong>覆盖全课程核心物理定律的量化诊断题，点击展开核对完整推导过程。</p>
+<details class="problem-details">
+<summary>自测题 1（L01 / L09 / L20B）：固定硅片面积下的对称 vs 非对称多核加速比推导</summary>
+<div class="details-body"><p><strong>题目</strong>：假设一块芯片的总面积预算为 $N = 16$ 个基础核等价面积（BCE）。依据 Pollack 经验法则，占用 $r$ 个 BCE 的大核其单线程执行性能为 $\text{Perf}(r) = \sqrt{r}$。现有一并行程序，串行占比 $f = 0.1$，完全可并行部分占比 $1 - f = 0.9$。请定量对比以下三种微架构方案的理论加速比，并判断最优面积配比：</p>
 <ol>
 <li><strong>方案 A（对称多核）</strong>：$16$ 个 $1\text{-BCE}$ 基础核；</li>
-<li><strong>方案 B（非对称大小核）</strong>：$1$ 个 $4\text{-BCE}$ 大核 + $12$ 个 $1\text{-BCE}$ 基础核；</li>
+<li><strong>方案 B（温和非对称）</strong>：$1$ 个 $4\text{-BCE}$ 大核 + $12$ 个 $1\text{-BCE}$ 基础核；</li>
 <li><strong>方案 C（激进非对称）</strong>：$1$ 个 $9\text{-BCE}$ 大核 + $7$ 个 $1\text{-BCE}$ 基础核。</li>
 </ol>
 <hr>
 <p><strong>完整推导</strong>：</p>
-<p>设原始单基础核运行时间为 $T_1 = 1$（串行段耗时 $0.1$，并行段总工作量 $0.9$）。</p>
+<p>设单个 $1\text{-BCE}$ 基础核的串行总运行时间为 $T_1 = 1$（串行段工作量 $0.1$，并行段总工作量 $0.9$）。</p>
 <ol>
 <li>
-<p><strong>方案 A（对称 $16 \times 1\text{-BCE}$）</strong>：串行段只能运行在 1 个性能为 $1$ 的核上，并行段由 16 个核均摊：
+<p><strong>方案 A（对称 $16 \times 1\text{-BCE}$）</strong>：串行段运行于 1 个性能为 $1$ 的核，并行段由 16 核均摊：
 \[
    T_A = \frac{0.1}{1} + \frac{0.9}{16} = 0.1 + 0.05625 = 0.15625 \implies S_A = \frac{1}{0.15625} = 6.40\times
    \]</p>
@@ -386,8 +556,8 @@
 <li>
 <p><strong>方案 B（非对称 $1 \times 4\text{-BCE} + 12 \times 1\text{-BCE}$）</strong>：</p>
 <ul>
-<li>大核性能为 $\sqrt{4} = 2$，串行段调度到大核执行，耗时 $\frac{0.1}{2} = 0.05$；</li>
-<li>并行段由 1 个大核（吞吐 $2$）与 12 个小核（总吞吐 $12$）协同完成，总并行吞吐为 $2 + 12 = 14$，耗时 $\frac{0.9}{14} \approx 0.06429$：
+<li>大核性能为 $\sqrt{4} = 2$，串行段调度至大核，耗时 $\frac{0.1}{2} = 0.05$；</li>
+<li>并行段由 1 个大核（吞吐 $2$）与 12 个小核（总吞吐 $12$）协同推进，总吞吐为 $14$，耗时 $\frac{0.9}{14} \approx 0.06429$：
 \[
    T_B = 0.05 + 0.06429 = 0.11429 \implies S_B = \frac{1}{0.11429} \approx 8.75\times
    \]</li>
@@ -396,20 +566,23 @@
 <li>
 <p><strong>方案 C（非对称 $1 \times 9\text{-BCE} + 7 \times 1\text{-BCE}$）</strong>：</p>
 <ul>
-<li>大核性能为 $\sqrt{9} = 3$，串行段耗时 $\frac{0.1}{3} \approx 0.03333$；</li>
-<li>并行段总吞吐降至 $3 + 7 = 10$，耗时 $\frac{0.9}{10} = 0.09$：
+<li>大核性能为 $\sqrt{9} = 3$，串行段耗时压缩至 $\frac{0.1}{3} \approx 0.03333$；</li>
+<li>但小核数量被过度挤压，并行段总吞吐跌至 $3 + 7 = 10$，耗时反升至 $\frac{0.9}{10} = 0.09$：
 \[
    T_C = 0.03333 + 0.09 = 0.12333 \implies S_C = \frac{1}{0.12333} \approx 8.11\times
    \]</li>
 </ul>
 </li>
 </ol>
-<p><strong>架构结论</strong>：在相同面积预算下，方案 B 较纯对称方案 A 提升 $36.7\%$ 性能；但若将大核盲目扩增至 $9\text{-BCE}$（方案 C），Pollack 平方根边际收益递减会过度吞噬并行小核数量，导致总加速比反而从 $8.75\times$ 跌落至 $8.11\times$。这正是 Lecture 20B 中 Hill-Marty 异构多核模型的经典凹优化特性。</p>
-</div></details>
-<details class="problem-details"><summary>诊断题 2（L08 / L10）：MESI 协议下并行基数排序的伪共享流量放大与根除方案</summary><div class="details-body"><p><strong>题目</strong>：参考本页展示的 Lecture 10 Slide 52（并行基数排序）。假设缓存行大小为 $64\text{ B}$，待排序元素为 $4\text{ B}$ 的 <code>int32</code>，4 个核（P0–P3）在最坏情况下轮流向共享输出数组 <code>Out[]</code> 中同一缓存行内的 4 个不同偏移位置执行写入操作。</p>
+<p><strong>架构结论</strong>：在相同面积预算下，方案 B 比纯对称方案 A 高出 $36.7\%$ 的端到端性能；而方案 C 因 $\sqrt{r}$ 边际收益递减过度吞噬了并行吞吐，总加速比反而从 $8.75\times$ 跌落至 $8.11\times$。这体现了 <a href="20_heterogeneity/">L20B</a> 中 Hill-Marty 异构多核模型的经典凹优化特性。</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2（L08 / L10 / L12）：MESI 协议下并行基数排序的伪共享带宽放大与根除机制</summary>
+<div class="details-body"><p><strong>题目</strong>：结合本页展示的 Lecture 10 Slide 52（并行基数排序）。假设缓存行大小为 $64\text{ B}$，元素为 $4\text{ B}$ 的 <code>int32</code>，4 个核（P0–P3）在最坏情况下轮流向共享输出数组 <code>Out[]</code> 中同一缓存行内的 4 个不同偏移位置执行写入。</p>
 <ol>
-<li>在 MESI 监听协议下，每次 $4\text{ B}$ 写入实际触发多少倍的数据传输放大？为何 MESI 引入的 <code>E</code>（Exclusive）状态无法消除此开销？</li>
-<li>为什么 Slide 52 指出“随着输入数组规模 $N$ 增大，伪共享的影响会减弱”？工程上如何彻底根除小数组或大桶数场景下的伪共享？</li>
+<li>在 MESI 监听协议下，每次 $4\text{ B}$ 有效写入实际诱发了多少倍的数据传输放大？为何 MESI 新增的 <code>E</code>（Exclusive）状态无法消除此开销？</li>
+<li>为什么 Slide 52 指出“数组规模 $N$ 增大时伪共享影响减弱”？在 $N$ 较小或基数桶数 $2^r$ 较大时，软件如何彻底根除该瓶颈？</li>
 </ol>
 <hr>
 <p><strong>完整推导</strong>：</p>
@@ -417,28 +590,31 @@
 <li>
 <p><strong>流量放大系数与 <code>E</code> 状态失效原因</strong>：</p>
 <ul>
-<li>缓存一致性以整个缓存行（$64\text{ B}$）为最小跟踪与传输粒度。当 P0–P3 轮流写入同一缓存行内的不同 $4\text{ B}$ 地址时，前一个核的写入会使该行在本地进入 <code>M</code> 态并将其他核置为 <code>I</code> 态；下一个核写入立即发生一致性失效（Coherence Miss），被迫在总线广播 <code>BusRdX</code> 并触发完整的 $64\text{ B}$ 缓存行所有权转移（Cache-to-Cache Flush/Intervention）。</li>
-<li>有效写入负载仅 $4\text{ B}$，实际搬运 $64\text{ B}$，带宽放大倍数为 $\frac{64}{4} = 16\times$，同时跨核写入被强行串行化为逐跳 L2/L3 一致性往返延迟。</li>
-<li><strong>为何 <code>E</code> 状态无能为力</strong>：<code>E</code> 状态仅优化<strong>单核先读后写</strong>场景（首次 <code>BusRd</code> 检测到共享线 <code>S=0</code> 直接进入 <code>E</code>，后续写操作静默升级 <code>E → M</code> 而免发 <code>BusRdX</code>）。在多核交叉写冲突中，该行在多个核之间持续处于 <code>M ↔ I</code> 乒乓状态，根本不会进入 <code>E</code> 态。</li>
+<li>硬件一致性协议以整条 $64\text{ B}$ 缓存行为最小追踪与搬运单位。当 P0–P3 轮流写入同一缓存行内的不同 $4\text{ B}$ 地址时，前一个核的写入会使该行在本地进入 <code>M</code> 态并将其他核全部置为 <code>I</code> 态；下一个核写入立即触发一致性失效（Coherence Miss），被迫在总线广播 <code>BusRdX</code> 并触发完整的 $64\text{ B}$ 缓存行所有权转移（Cache-to-Cache Flush/Intervention）。</li>
+<li>有效载荷仅 $4\text{ B}$，实际互连搬运 $64\text{ B}$，<strong>带宽放大系数为 $\frac{64}{4} = 16\times$</strong>，同时跨核写入被强行串行化为逐跳 L2/L3 一致性往返延迟。</li>
+<li><strong>为何 <code>E</code> 状态无能为力</strong>：<code>E</code> 状态专为<strong>单核先读后写</strong>场景设计（首次 <code>BusRd</code> 检测到共享线 <code>S = 0</code> 直接进 <code>E</code>，后续写入静默升级 <code>E → M</code> 而免发 <code>BusRdX</code>）。在多核交叉写冲突中，该缓存行在各核之间反复执行 <code>M ↔ I</code> 乒乓转移，根本不存在静默升级路径。</li>
 </ul>
 </li>
 <li>
-<p><strong>数组规模 $N$ 的稀释规律与彻底根除</strong>：</p>
+<p><strong>$1/N$ 衰减机制与软件根除方案</strong>：</p>
 <ul>
-<li>设总元素数为 $N$、处理器数为 $P$、基数桶数为 $2^r$。在均匀分布下，每个处理器向单个桶写入的连续元素数约为 $m = \frac{N}{P \cdot 2^r}$。</li>
-<li>由于同一处理器向同一个桶内的输出地址是<strong>连续</strong>的，伪共享仅发生在相邻处理器分片交界处的<strong>首尾至多 2 条边界缓存行</strong>上；中间的连续缓存行完全由单核独占。因此伪共享写入占比满足：
+<li>设输入元素总数为 $N$、核数为 $P$、桶数为 $2^r$。在均匀分布假设下，单个核写往单个桶的连续元素数为 $m = \frac{N}{P \cdot 2^r}$。</li>
+<li>由于单核对同一桶的写入地址严格连续，跨核行级冲突只可能发生在相邻核分片交界处的<strong>首尾至多 2 条边界缓存行</strong>，中间完全独占的缓存行不会产生任何伪共享。因此伪共享写入占比满足：
 \[
      \text{False-Sharing Fraction} \propto \frac{2 \times (64 / 4)}{N / (P \cdot 2^r)} = \frac{32 \cdot P \cdot 2^r}{N} \propto \frac{1}{N}
      \]</li>
-<li>当 $N$ 足够大时，边界伪共享被摊薄；但在 $N$ 较小或 $2^r$ 较大时，工程上应采取 <strong>每核私有本地写缓冲（Software Write-Combining Buffer）</strong>：每个核先将落入各桶的元素攒满一条 $64\text{ B}$ 缓存行（16 个 <code>int32</code>），再按缓存行对齐批量刷写（或使用非临时存储 <code>NT Store</code>）至全局输出数组，彻底消除跨核行级竞争。</li>
+<li>当 $N$ 较小或 $2^r$ 较大导致 $m$ 接近甚至小于 $16$ 时，应如上文代码剖析所示，采用<strong>每核私有 $64\text{ B}$ 对齐写合并缓冲</strong>（Software Write-Combining Buffer），在私有 L1 中攒满整行后再一次性刷写至全局数组（必要时配合非临时存储指令 <code>NT Store</code> 绕过写分配），彻底根除跨核行级乒乓。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>诊断题 3（L15 / L21）：64 节点 2D Mesh 与 2D Torus 的对分带宽与 Ring AllReduce 扩展性分析</summary><div class="details-body"><p><strong>题目</strong>：现有一个 $k \times k = 8 \times 8$（$N = 64$ 节点）的计算集群，每条有向物理链路带宽为 $B = 50\text{ GB/s}$。</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3（L15 / L21）：64 节点 2D Mesh 与 2D Torus 对分带宽及 Ring AllReduce 扩展性分析</summary>
+<div class="details-body"><p><strong>题目</strong>：现有一个 $k \times k = 8 \times 8$（$N = 64$ 节点）的计算集群，每条有向物理链路带宽为 $B = 50\text{ GB/s}$。</p>
 <ol>
-<li>分别计算 2D Mesh 与 2D Torus 的网络直径 $D$、单向对分带宽 $B_{\text{bis}}$，以及全网均匀随机通信（Uniform-Random Traffic）下每个节点可维持的最大注入带宽 $r_{\max}$。</li>
-<li>若在这 64 个节点上运行深度学习数据并行同步训练（单步梯度总体积为 $M = 8\text{ GB}$），采用拓扑感知的 <strong>Ring AllReduce</strong> 替代全局随机通信，每个节点的通信总字节数与最小通信时间各是多少？它是否会受限于 2D Torus 的 $O(\sqrt{N})$ 对分带宽？</li>
+<li>分别计算 2D Mesh 与 2D Torus 的网络直径 $D$、单向对分带宽 $B_{\text{bis}}$，以及在全网均匀随机通信（Uniform-Random Traffic）下每个节点可持续的最大注入速率 $r_{\max}$。</li>
+<li>若在该集群上运行大模型数据并行同步训练（单步梯度总体积 $M = 8\text{ GB}$），采用拓扑感知的 <strong>Ring AllReduce</strong> 替代全局随机通信，每个节点发送的总字节数与理论最短通信时间各是多少？它是否受制于 2D Torus 的 $O(1/\sqrt{N})$ 每节点对分带宽衰减？</li>
 </ol>
 <hr>
 <p><strong>完整推导</strong>：</p>
@@ -446,38 +622,39 @@
 <li>
 <p><strong>2D Mesh vs 2D Torus 均匀随机通信上限</strong>：</p>
 <ul>
-<li><strong>2D Mesh</strong>（$k = 8, B = 50\text{ GB/s}$）：
+<li><strong>2D Mesh</strong>（$k = 8,\; B = 50\text{ GB/s}$）：
 <ul>
 <li>网络直径：$D_{\text{mesh}} = 2(k - 1) = 14\text{ hops}$；</li>
-<li>单向对分带宽（左半区 32 节点指向右半区 32 节点的 $k=8$ 条链路）：$B_{\text{bis,mesh}} = kB = 8 \times 50 = 400\text{ GB/s}$；</li>
-<li>在均匀随机流量下，左半区 $N/2 = 32$ 个节点各自有 $\frac{1}{2}$ 的流量发往右半区，因此跨割需求为 $32 \times \frac{r}{2} = 16r \le 400\text{ GB/s} \implies r_{\max,\text{mesh}} = 25.0\text{ GB/s}$（即每节点均分对分带宽 $12.5\text{ GB/s}$ 的 2 倍）。</li>
+<li>单向对分带宽（左半区 32 节点指向右半区 32 节点的 $k = 8$ 条横跨链路）：$B_{\text{bis,mesh}} = kB = 8 \times 50 = 400\text{ GB/s}$；</li>
+<li>均匀随机流量下，左半区 $N/2 = 32$ 个节点各有 $1/2$ 流量跨越中割发往右半区，故跨割总需求为 $32 \times \frac{r}{2} = 16r \le 400\text{ GB/s} \implies r_{\max,\text{mesh}} = 25.0\text{ GB/s}$（即单链路带宽的 $50\%$）。</li>
 </ul>
 </li>
-<li><strong>2D Torus</strong>（增加 $k=8$ 条环绕边）：
+<li><strong>2D Torus</strong>（增加 $k = 8$ 条左右环绕链路）：
 <ul>
 <li>网络直径：$D_{\text{torus}} = k = 8\text{ hops}$（较 Mesh 接近减半）；</li>
 <li>单向对分带宽：$B_{\text{bis,torus}} = 2kB = 16 \times 50 = 800\text{ GB/s}$（较 Mesh 翻倍）；</li>
-<li>跨割约束 $16r \le 800\text{ GB/s} \implies r_{\max,\text{torus}} = 50.0\text{ GB/s}$，恰好打满单链路物理上限 $B = 50\text{ GB/s}$！</li>
+<li>跨割约束 $16r \le 800\text{ GB/s} \implies r_{\max,\text{torus}} = 50.0\text{ GB/s}$，恰好打满单链路物理上限 $B = 50\text{ GB/s}$。</li>
 </ul>
 </li>
 </ul>
 </li>
 <li>
-<p><strong>Ring AllReduce 带宽最优性与对分带宽解耦</strong>：</p>
+<p><strong>Ring AllReduce 的带宽最优性与对分带宽解耦</strong>：</p>
 <ul>
-<li>Ring AllReduce 分为 <strong>Reduce-Scatter</strong> 与 <strong>AllGather</strong> 两个阶段，每阶段执行 $N - 1 = 63$ 步，每步向逻辑右邻发送 $\frac{M}{N}$ 字节，单节点总发送字节数为：
+<li>Ring AllReduce 依次执行 <strong>Reduce-Scatter</strong> 与 <strong>AllGather</strong> 两个阶段，每阶段 $N - 1 = 63$ 步，每步向逻辑右邻发送 $\frac{M}{N}$ 字节，单节点总发送字节数为：
 \[
-     V_{\text{rank}} = 2 \cdot \frac{N - 1}{N} \cdot M = 2 \times \frac{63}{64} \times 8\text{ GB} = 15.75\text{ GB}
+     V_{\text{rank}} = 2 \cdot \frac{N - 1}{N}\, M = 2 \times \frac{63}{64} \times 8\text{ GB} = 15.75\text{ GB}
      \]</li>
-<li>关键在于：在 2D Torus（偶数边长 $k \times k$）上总存在一条<strong>哈密顿回路（Hamiltonian Cycle）</strong>，使得环上任意相邻节点在物理网络中仅相距 <strong>1 跳（1-hop）</strong>且所有物理链路互不冲突。因此每个节点始终以全速单链路带宽 $B = 50\text{ GB/s}$ 向近邻发送，不产生跨割全互连拥塞，带宽下界耗时为：
+<li>关键几何性质在于：偶数边长的 $k \times k$ 2D Torus 必然存在一条<strong>哈密顿回路</strong>（Hamiltonian Cycle），使得逻辑环上任意相邻两个 Rank 在物理拓扑上仅相距 <strong>1 跳</strong>，且全部 $N$ 条单向链路互不重叠、无任何跨割争用。每个节点始终以全速单链路带宽 $B = 50\text{ GB/s}$ 向物理近邻流水发送，带宽下界耗时为：
 \[
-     T_{\text{ring}} \approx \frac{2 \frac{N-1}{N} M}{B} = \frac{15.75\text{ GB}}{50\text{ GB/s}} = 0.315\text{ s}
+     T_{\text{ring}} \approx \frac{V_{\text{rank}}}{B} = \frac{15.75\text{ GB}}{50\text{ GB/s}} = 0.315\text{ s}
      \]</li>
-<li><strong>核心结论</strong>：尽管 2D Torus 的每节点对分带宽随 $N$ 按 $O(1/\sqrt{N})$ 衰减，拓扑感知的 Ring AllReduce 通过将全局聚合转化为<strong>纯 1-hop 近邻流水通信</strong>，实现了<strong>与节点规模 $N$ 无关的带宽最优扩展</strong>（仅在 $N$ 极大且 $M$ 极小时受 $2(N-1)\alpha$ 的线性延迟项制约，此时可进一步升级为 2D-Torus 分层或 Tree AllReduce）。</li>
+<li><strong>核心结论</strong>：尽管二维拓扑的每节点均分对分带宽随规模按 $O(1/\sqrt{N})$ 衰减，但拓扑感知的 Ring AllReduce 将全局梯度规约重构为<strong>纯 1-hop 近邻流水通信</strong>，实现了与节点规模 $N$ 无关的带宽最优扩展（仅当 $N$ 极大且 $M$ 很小时，线性延迟项 $2(N-1)\alpha$ 才会凸显，此时需切换为 2D-Torus 分层 AllReduce 或 Tree AllReduce）。</li>
 </ul>
 </li>
 </ol>
-</div></details>
+</div>
+</details>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -485,7 +662,7 @@
         <a class="pager-card next" href="./01_whyparallelism/"><span class="pager-dir">下一节 (Lec 01) →</span><span class="pager-title">L01 为什么需要并行计算</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#并行计算机体系结构全栈视图">并行计算机体系结构全栈视图</a></li><li class="toc-h2"><a href="#交互实验片上与集群互连网络拓扑量化">交互实验：片上与集群互连网络拓扑量化</a></li><li class="toc-h2"><a href="#三条角色导向学习路线role-based-study-tracks">三条角色导向学习路线（Role-Based Study Tracks）</a></li><li class="toc-h2"><a href="#全部-23-讲精学导航总表">全部 23 讲精学导航总表</a></li><li class="toc-h2"><a href="#核心架构诊断自测题">核心架构诊断自测题</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#核心脉络与直觉建立">核心脉络与直觉建立</a></li><li class="toc-h3"><a href="#第一性原理并行计算为何成为系统演进的唯一解">第一性原理：并行计算为何成为系统演进的唯一解</a></li><li class="toc-h3"><a href="#五层并行体系结构全栈知识图谱">五层并行体系结构全栈知识图谱</a></li><li class="toc-h3"><a href="#先修依赖结构与-fall-2026-官方教学节奏">先修依赖结构与 Fall 2026 官方教学节奏</a></li><li class="toc-h3"><a href="#面向工程角色的精学路线图">面向工程角色的精学路线图</a></li><li class="toc-h3"><a href="#全部-23-讲精学导航总表">全部 23 讲精学导航总表</a></li><li class="toc-h2"><a href="#关键机制数学推导与代码剖析">关键机制、数学推导与代码剖析</a></li><li class="toc-h3"><a href="#贯穿全课程的四大定量物理定律">贯穿全课程的四大定量物理定律</a></li><li class="toc-h3"><a href="#核心代码剖析从伪共享陷阱到行对齐私有缓冲">核心代码剖析：从伪共享陷阱到行对齐私有缓冲</a></li><li class="toc-h3"><a href="#系统级边界条件与高频工程误区">系统级边界条件与高频工程误区</a></li><li class="toc-h2"><a href="#互动实验与自测思考题">互动实验与自测思考题</a></li><li class="toc-h3"><a href="#互动实验片上与集群互连网络拓扑量化探索">互动实验：片上与集群互连网络拓扑量化探索</a></li><li class="toc-h3"><a href="#跨模块工程自测题">跨模块工程自测题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

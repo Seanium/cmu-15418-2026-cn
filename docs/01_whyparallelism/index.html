@@ -75,263 +75,665 @@
           <a href="../guide/01_whyparallelism/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲为 CMU 15-418/15-618（Fall 2026）《并行计算机体系结构与编程》开篇第一课，共 39 页官方讲义。课程由 Brian Railing 与 Dimitrios Skarlatos 联合主讲，首先介绍课程架构、实验体系与考核政策，随后梳理并行计算与单核处理器性能的演进历史，剖析 2004 年「功耗密度墙」引发的体系结构范式转向，并通过并行计算机定义、加速比公式与三组课堂演示提炼出本课程的三大核心主题：<strong>可扩展并行程序设计、并行硬件实现原理、以及性能与能效（Efficiency）思维</strong>。</p>
+      <article class="prose"><p>本讲为卡内基梅隆大学（CMU）15-418/15-618（Fall 2026）《并行计算机体系结构与编程》（Parallel Computer Architecture and Programming）第一讲，共 39 页官方讲义。课程由 Brian Railing 与 Dimitrios Skarlatos 联合主讲。本讲首先介绍课程组织、作业项目、考核权重与学术诚信规范，随后回溯并行计算与单核处理器性能的演进历程，剖析 2004 年「功耗密度墙」带来的体系结构拐点，展示现代多核 CPU 与 GPU 的片上并行格局，并借助并行计算机定义、加速比公式及三场课堂演示，系统引出贯穿全学期的三大核心主题：<strong>可扩展并行程序设计</strong>、<strong>并行计算机硬件实现</strong>与<strong>效率思维</strong>。</p>
 <hr>
-<h2 id="课程概览与教学安排slides-112">课程概览与教学安排（Slides 1–12）</h2>
-<h3 id="授课团队与选课状态slides-13">授课团队与选课状态（Slides 1–3）</h3>
+<h2 id="一课程介绍与教学安排slides-0112">一、课程介绍与教学安排（Slides 01–12）</h2>
+<h3 id="slide-01-课程封面为何需要并行为何关注效率">Slide 01 · 课程封面：为何需要并行？为何关注效率？</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-01.jpg" alt="Slide 01：课程封面 Why Parallelism? Why Efficiency?" loading="lazy" /><figcaption>Slide 01：课程封面 Why Parallelism? Why Efficiency?</figcaption></figure>
 <ul>
-<li><strong>课程编号与名称</strong>：Parallel Computer Architecture and Programming（CMU 15-418/15-618, Fall 2026），Lecture 1：<em>Why Parallelism? Why Efficiency?</em></li>
-<li><strong>主讲教师</strong>：Brian Railing、Dimitrios Skarlatos，以及不断壮大的助教团队（TAs）。</li>
-<li><strong>选课与候补名单（Wait List）机制</strong>：截至 8 月 23 日（周日）10:00，已选课 119 人，候补名单 36 人，课程名额上限约 120 人（仅余约 1 个空位）。
+<li><strong>第 1 讲（Lecture 1）</strong>：为何需要并行？为何关注效率？（Why Parallelism? Why Efficiency?）</li>
+<li><strong>课程名称</strong>：并行计算机体系结构与编程（Parallel Computer Architecture and Programming）</li>
+<li><strong>课程编号与学期</strong>：CMU 15-418/15-618，2026 年秋季学期（Fall 2026）</li>
+</ul>
+<h3 id="slide-02-授课教师与助教团队">Slide 02 · 授课教师与助教团队</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-02.jpg" alt="Slide 02：授课教师 Brian Railing 与 Dimitrios Skarlatos 及助教团队" loading="lazy" /><figcaption>Slide 02：授课教师 Brian Railing 与 Dimitrios Skarlatos 及助教团队</figcaption></figure>
 <ul>
-<li><strong>已选课学生</strong>：需完成 Assignment 1（截止日期 9 月 9 日）；若觉得难度过高，请在 9 月 4 日前退课以释放名额。</li>
-<li><strong>候补名单转正规则</strong>：需在 9 月 3 日 21:59 前完成 Assignment 1（无需 Autolab 账号），课程组将择优录取表现最出色的学生，并于 9 月 4 日左右公布结果。</li>
+<li><strong>大家好！（Hi!）</strong></li>
+<li><strong>主讲教师</strong>（页面左侧展示两位教授的个人照片与姓名）：
+<ul>
+<li><strong>Brian Railing</strong></li>
+<li><strong>Dimitrios Skarlatos</strong></li>
+</ul>
+</li>
+<li><strong>以及……（Plus...）</strong>：一支不断壮大的助教团队（An evolving collection of teaching assistants）。</li>
+</ul>
+<h3 id="slide-03-选课现状与候补名单wait-list机制">Slide 03 · 选课现状与候补名单（Wait List）机制</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-03.jpg" alt="Slide 03：选课现状与候补名单转正规则" loading="lazy" /><figcaption>Slide 03：选课现状与候补名单转正规则</figcaption></figure>
+<p>本页以左右双栏展示开课前的选课名额状态及候补名单（Wait List）处理流程：</p>
+<ul>
+<li><strong>选课状态（截至 8 月 23 日周日 10:00）</strong>：
+<ul>
+<li>已注册选课学生：<strong>119 人</strong></li>
+<li>候补名单（Wait List）人数：<strong>36 人</strong></li>
+<li>课程名额上限：<strong>约 120 人（120?）</strong></li>
+<li>剩余空位：<strong>约 1 个（~1 slots）</strong></li>
+</ul>
+</li>
+<li><strong>如果你已成功注册选课（If you are registered）</strong>：
+<ul>
+<li>完成 <strong>Assignment 1</strong>（第 1 次作业）
+<ul>
+<li>截止日期：<strong>9 月 9 日（Sept 9）</strong></li>
+</ul>
+</li>
+<li>如果觉得课程难度过高，请在 <strong>9 月 4 日（Sept 4）</strong> 前退课，以便为候补同学释放名额。</li>
+</ul>
+</li>
+<li><strong>清理候补名单规则（Clearing Wait List）</strong>：
+<ul>
+<li>请于 <strong>9 月 3 日 21:59（Sept 3, 21:59pm）</strong> 前完成 Assignment 1</li>
+<li>无需预先拥有 Autolab 账号（No Autolab account required）</li>
+<li>课程组将择优录取表现最出色的学生（We will enroll top-performing students）</li>
+<li><em>就是这么简单！（It's that simple!）</em></li>
+<li>录取结果预计将于 <strong>9 月 4 日左右（Sept 4?）</strong> 通知。</li>
 </ul>
 </li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/01_whyparallelism_s03.png" alt="CMU 15-418 Fall 2026 选课现状与候补名单（Wait List）转正规则总览（Slide 3）" loading="lazy" /><figcaption>CMU 15-418 Fall 2026 选课现状与候补名单（Wait List）转正规则总览（Slide 3）</figcaption></figure>
-<h3 id="编程作业期末项目习题与考核体系slides-49">编程作业、期末项目、习题与考核体系（Slides 4–9）</h3>
-<p>本课程的核心训练围绕「四个编程实验 + 期末自主项目 + 习题测试 + 两次期中式考试」展开：</p>
+<h3 id="slide-04-章节过渡你在本课程中将做什么">Slide 04 · 章节过渡：你在本课程中将做什么？</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-04.jpg" alt="Slide 04：章节过渡 What will you be doing in this course?" loading="lazy" /><figcaption>Slide 04：章节过渡 What will you be doing in this course?</figcaption></figure>
+<ul>
+<li><strong>你在本课程中将做什么？（What will you be doing in this course?）</strong></li>
+</ul>
+<p>本页为章节过渡页，引出接下来对编程作业、期末项目、习题、考试与评分体系的详细介绍。</p>
+<h3 id="slide-05-四大编程作业概览">Slide 05 · 四大编程作业概览</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-05.jpg" alt="Slide 05：四次编程作业与对应并行硬件平台" loading="lazy" /><figcaption>Slide 05：四次编程作业与对应并行硬件平台</figcaption></figure>
+<ul>
+<li><strong>四次编程作业（Four programming assignments）</strong>：
+<ul>
+<li>第 1 次作业独立完成，其余 3 次作业均采用两人组队形式完成（First assignment is done individually, the rest will be done in pairs）。</li>
+<li>每次作业采用一种不同的并行编程环境（Each uses a different parallel programming environment）。</li>
+<li>每次作业均包含 <strong>性能测量</strong>（measurement）、<strong>瓶颈分析</strong>（analysis）与 <strong>性能优化调优</strong>（tuning）。</li>
+<li>评分不仅考察代码实现，还将包含你的实验分析报告以及与助教的当面评审（review with TAs）。</li>
+</ul>
+</li>
+</ul>
+<p>页面下方以 $2 \times 2$ 图文网格展示了四次编程作业及其对应的典型并行计算硬件照片：</p>
 <ol>
-<li><strong>四次编程作业（Programming Assignments，占总评 25%）</strong>：
-<ul>
-<li>第 1 次作业独立完成，第 2–4 次作业两人组队完成。</li>
-<li>每次作业采用一种不同的并行编程环境，且都包含<strong>性能测量（measurement）、瓶颈分析（analysis）与调优（tuning）</strong>；评分同时考察实验报告及与助教的当面评审（review）。</li>
-<li><strong>Assignment 1</strong>：SIMD 向量化与多核并行（SIMD and multi-core parallelism）。</li>
-<li><strong>Assignment 2</strong>：NVIDIA GPU 上的 CUDA 并行编程（CUDA programming on NVIDIA GPUs）。</li>
-<li><strong>Assignment 3</strong>：基于共享地址空间模型的并行编程（Shared-Address Space Model）。</li>
-<li><strong>Assignment 4</strong>：基于消息传递模型的并行编程（Message Passing Model）。</li>
-</ul>
-</li>
-<li><strong>期末项目（Final Project，占总评 25%）</strong>：
-<ul>
-<li>为期 5 周的自选研究/工程项目，默认 2 人一组，从开课第一天起即可构思选题，学期末以海报展示（Poster Session）形式结题。</li>
-</ul>
-</li>
-<li><strong>课后习题（Exercises，与随堂小测合计占总评 10%）</strong>：
-<ul>
-<li>全学期安排约 5 次习题（<em>注：实际次数可能多于 5 次，题量会相应缩短，总工作量保持平衡</em>），穿插于学期各阶段，专门用于巩固知识与备考。</li>
-<li>采用<strong>同伴互评（Peer Graded）</strong>机制，通过分析同学解法加深理解，成绩构成：$\frac{1}{3}$ 取决于完成投入度（effort），$\frac{1}{3}$ 取三位同伴评分中的最高分，$\frac{1}{3}$ 取决于按时完成对三位同伴的评审。</li>
-</ul>
-</li>
-<li><strong>考试安排（Exams，占总评 40%）</strong>：
-<ul>
-<li>设两次期中形式考试，每次覆盖约一半课程内容；<strong>不设期末笔试</strong>，期末考试时段专门留给期末项目展示。</li>
-</ul>
-</li>
-<li><strong>迟交政策（Late Days）</strong>：每位学生在编程作业中合计享有最多 5 天迟交额度（具体细则见教学大纲 Syllabus）。</li>
+<li><strong>Assignment 1：SIMD 向量化与多核并行（SIMD and multi-core parallelism）</strong>——配图为 Intel Xeon 多核处理器芯片。</li>
+<li><strong>Assignment 2：NVIDIA GPU 上的 CUDA 编程（CUDA programming on NVIDIA GPUs）</strong>——配图为 NVIDIA 独立 GPU 加速卡。</li>
+<li><strong>Assignment 3：基于共享地址空间模型的并行编程（Parallel Programming via a Shared-Address Space Model）</strong>——配图为大型共享内存多机柜超级计算机。</li>
+<li><strong>Assignment 4：基于消息传递模型的并行编程（Parallel Programming via a Message Passing Model）</strong>——配图为多机柜分布式大规模并行计算集群。</li>
 </ol>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">考核模块</th>
-<th style="text-align:center">权重占比</th>
-<th style="text-align:left">核心形式与要求</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left">编程作业（4 次）</td>
-<td style="text-align:center">25%</td>
-<td style="text-align:left">涵盖 SIMD/多核、CUDA、共享内存、消息传递；含测量调优报告与 TA 评审</td>
-</tr>
-<tr>
-<td style="text-align:left">两次期中形式考试</td>
-<td style="text-align:center">40%</td>
-<td style="text-align:left">各自覆盖约半学期课程内容，无期末笔试</td>
-</tr>
-<tr>
-<td style="text-align:left">期末自主项目</td>
-<td style="text-align:center">25%</td>
-<td style="text-align:left">5 周、默认 2 人组队、学期末 Poster Session</td>
-</tr>
-<tr>
-<td style="text-align:left">随堂测验与课后习题</td>
-<td style="text-align:center">10%</td>
-<td style="text-align:left">约 5+ 次同伴互评习题与课堂短测</td>
-</tr>
-</tbody>
-</table></div>
-<h3 id="课程资源上课时间与学术诚信slides-1012">课程资源、上课时间与学术诚信（Slides 10–12）</h3>
+<h3 id="slide-06-期末自主研究项目">Slide 06 · 期末自主研究项目</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-06.jpg" alt="Slide 06：期末自主研究项目要求" loading="lazy" /><figcaption>Slide 06：期末自主研究项目要求</figcaption></figure>
 <ul>
-<li><strong>课程平台与资料（Slide 10）</strong>：
+<li><strong>期末项目（Final project）</strong>：
 <ul>
-<li>课程主页：<code>http://www.cs.cmu.edu/~418/</code></li>
-<li>问答讨论区（Ed Discussion）：<code>https://edstem.org/us/courses/102588/discussion</code></li>
-<li>教材说明：无指定强制教材，但课程主页提供推荐参考书目，Canvas 平台另提供补充讲义笔记。</li>
-<li>组队提醒：尽早寻找搭档，共同完成 Assignments 2–4 及期末项目。</li>
+<li>为期 <strong>5 周</strong> 的自选主题期末项目（5-week self-selected final project）。</li>
+<li>以小组形式开展，默认 <strong>每组 2 人</strong>（Performed in groups, by default 2 people per group）。</li>
+<li><strong>从今天起就开始构思你的项目选题！（Keep thinking about your project ideas starting TODAY!）</strong></li>
+<li>学期末举行项目海报展示会（Poster session at end of term）。</li>
 </ul>
 </li>
-<li><strong>上课时间（Slide 11）</strong>：每周一、三、五（MWF）9:30–10:50，以正课讲授为主，穿插若干面向即将发布作业的专题习题课（recitations）及短时测验（short quizzes）；学期最后阶段停课，以便学生专注完成期末项目。</li>
-<li><strong>协作与学术诚信规范（Slide 12）</strong>：完整条款见 <code>http://www.cs.cmu.edu/~418/academicintegrity.html</code>。
+</ul>
+<h3 id="slide-07-课后习题与同伴互评机制">Slide 07 · 课后习题与同伴互评机制</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-07.jpg" alt="Slide 07：课后习题安排与同伴互评评分细则" loading="lazy" /><figcaption>Slide 07：课后习题安排与同伴互评评分细则</figcaption></figure>
 <ul>
-<li><strong>允许（Do）</strong>：熟悉课程政策；与授课教师、助教及搭档讨论；与他人进行思路头脑风暴；查阅互联网上的通用技术资料。</li>
-<li><strong>禁止（Don't）</strong>：抄袭他人代码或向他人提供代码；使用互联网上专门针对 15-418/618 作业的解答资料；无论现在还是将来，均不得将自己的课程代码存放在他人可公开访问的位置（如公开 Git 仓库）。</li>
+<li><strong>课后习题（Exercises）</strong>：
+<ul>
+<li>全学期共 <strong>5 次&lt;/strong&gt;* 课后习题作业（Five* homework exercises）：
+<ul>
+<li>穿插安排在整个学期的教学进度中（Scheduled throughout term）。</li>
+<li>专门用于帮助你巩固核心概念与备考（Designed to prepare you for the exams）。</li>
+<li>采用 <strong>同伴互评</strong>（Peer graded）方式评分：
+<ul>
+<li>促进同学之间的交流协作，并通过剖析他人的解答加深理解（Connecting with peers, learning by analyzing answers）。</li>
+<li><strong>$\frac{1}{3}$</strong> 成绩取决于认真完成的投入度（effort）。</li>
+<li><strong>$\frac{1}{3}$</strong> 成绩取三位同伴所给评分中的最高分（max of three peer grades）。</li>
+<li><strong>$\frac{1}{3}$</strong> 成绩取决于按时完成对三位同伴作业的评审（completing three peer grades）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>页底脚注</strong>：* 实际习题次数可能会多于 5 次；单次题量会相应缩放，因此次数更多意味着每次习题的长度会更短（Could be more than five exercises. Length will scale, so more assignments will be shorter assignments.）。</li>
+</ul>
+<h3 id="slide-08-考试安排">Slide 08 · 考试安排</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-08.jpg" alt="Slide 08：考试形式与安排" loading="lazy" /><figcaption>Slide 08：考试形式与安排</figcaption></figure>
+<ul>
+<li><strong>考试（Exams）</strong>：
+<ul>
+<li>本课程设置<strong>两次期中形式的考试</strong>（We will have two midterm-style exams）：
+<ul>
+<li>每次考试大致覆盖半个学期的课程内容（Each will cover roughly half of course content）。</li>
+</ul>
+</li>
+<li><strong>不设期末笔试</strong>（No final exam）：
+<ul>
+<li>学校安排的期末考试时段将专门用于期末项目的展示与答辩（Final exam slot will be used for the final projects）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-09-课程总评成绩构成与迟交政策">Slide 09 · 课程总评成绩构成与迟交政策</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-09.jpg" alt="Slide 09：课程总评成绩权重与迟交政策" loading="lazy" /><figcaption>Slide 09：课程总评成绩权重与迟交政策</figcaption></figure>
+<ul>
+<li><strong>成绩构成（Grades）</strong>：
+<ul>
+<li><strong>25%</strong>：编程作业，共 4 次（Programming assignments (4)）</li>
+<li><strong>40%</strong>：考试，共 2 次（Exams (2)）</li>
+<li><strong>25%</strong>：期末项目（Final project）</li>
+<li><strong>10%</strong>：随堂测验与课后习题（Quizzes and Exercises）</li>
+</ul>
+</li>
+<li><strong>迟交政策（Late days）</strong>：每位学生在所有编程作业中累计享有最多 <strong>5 天迟交额度</strong>，具体使用细则请参阅课程教学大纲（Each student gets up to five late days on programming assignments; see syllabus for details）。</li>
+</ul>
+<h3 id="slide-10-课程起步与学习资源">Slide 10 · 课程起步与学习资源</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-10.jpg" alt="Slide 10：课程起步指引与学习资源链接" loading="lazy" /><figcaption>Slide 10：课程起步指引与学习资源链接</figcaption></figure>
+<ul>
+<li><strong>课程起步（Getting started）</strong>：
+<ul>
+<li><strong>访问课程主页</strong>（Visit course home page）：<code>http://www.cs.cmu.edu/~418/</code></li>
+<li><strong>使用 Ed 讨论区提问</strong>（Use ed for questions）：<code>https://edstem.org/us/courses/102588/discussion</code></li>
+<li><strong>教材说明（Textbook）</strong>：
+<ul>
+<li>本课程没有指定的强制教材，但请参阅课程网站列出的推荐参考资料（There is no course textbook, but please see web site for suggested references）。</li>
+<li>Canvas 平台上也提供了额外的补充讲义笔记（Canvas also includes additional lecture notes）。</li>
+</ul>
+</li>
+<li><strong>寻找搭档（Find a Partner）</strong>：
+<ul>
+<li>用于共同完成 <strong>Assignments 2–4</strong> 以及 <strong>期末项目（final project）</strong>。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-11-课堂时间与教学形式">Slide 11 · 课堂时间与教学形式</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-11.jpg" alt="Slide 11：上课时间、习题课与期末项目停课安排" loading="lazy" /><figcaption>Slide 11：上课时间、习题课与期末项目停课安排</figcaption></figure>
+<ul>
+<li><strong>关于上课时间安排（Regarding the class meeting times）</strong>：
+<ul>
+<li><strong>上课时间</strong>：每周一、三、五 <strong>9:30–10:50</strong>（Class MWF 9:30-10:50）
+<ul>
+<li>以正课讲授为主（Lectures, mostly）。</li>
+<li>穿插安排若干「习题课 / 辅导课」（Some additional &quot;recitations&quot;）：
+<ul>
+<li>专门针对即将发布的编程作业，讲解完成作业所需掌握的关键知识与工具（Targeted toward things you need to know for an upcoming assignment）。</li>
+</ul>
+</li>
+<li>包含课堂短测验（Short quizzes）。</li>
+</ul>
+</li>
+<li><strong>学期最后阶段停课</strong>（No classes last part of the term）：
+<ul>
+<li>留出整块时间，让你专心投入期末项目研发（Let you focus on projects）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-12-协作规范与学术诚信允许与禁止">Slide 12 · 协作规范与学术诚信（允许与禁止）</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-12.jpg" alt="Slide 12：课程协作规范与学术诚信政策" loading="lazy" /><figcaption>Slide 12：课程协作规范与学术诚信政策</figcaption></figure>
+<ul>
+<li><strong>协作规范：允许与禁止（Collaboration: Acceptable &amp; Unacceptable）</strong>：
+<ul>
+<li><strong>允许做的事（Do）</strong>：
+<ul>
+<li>熟悉课程学术诚信政策（Become familiar with course policy）：<code>http://www.cs.cmu.edu/~418/academicintegrity.html</code></li>
+<li>与授课教师、助教以及你的搭档交流讨论（Talk with instructors, TAs, partner）。</li>
+<li>与其他同学进行思路层面的头脑风暴（Brainstorm with others）。</li>
+<li>查阅互联网（WWW）上的通用技术资料（Use general information on WWW）。</li>
+</ul>
+</li>
+<li><strong>禁止做的事（Don't）</strong>：
+<ul>
+<li>抄袭他人代码或将自己的代码提供给任何人（Copy or provide code to anyone）。</li>
+<li>使用互联网上专门针对 15-418/618 课程的特定资料或解答（Use information specific to 15-418/618 on WWW）。</li>
+<li>将自己的代码放置在他人可公开访问的位置（Leave your code in accessible place）：
+<ul>
+<li><strong>无论是现在还是将来都不允许</strong>（Now or in the future，例如公开的 GitHub 仓库）。</li>
+</ul>
+</li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h2 id="并行计算发展简史从科学超算到-ai-集群slides-1316">并行计算发展简史：从科学超算到 AI 集群（Slides 13–16）</h2>
-<p>并行计算的应用驱动力经历了四个标志性阶段：</p>
-<h3 id="1-科学计算超级计算机1970-年代起slide-13">1. 科学计算「超级计算机」（1970 年代起，Slide 13）</h3>
-<p>早期并行计算机几乎完全服务于高性能科学计算，代表性系统包括：</p>
+<h2 id="二并行计算发展简史从科学超算到-ai-集群slides-1316">二、并行计算发展简史：从科学超算到 AI 集群（Slides 13–16）</h2>
+<h3 id="slide-13-并行计算简史一面向科学计算的超级计算机">Slide 13 · 并行计算简史（一）：面向科学计算的超级计算机</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-13.jpg" alt="Slide 13：早期面向科学计算的超级计算机代表系统" loading="lazy" /><figcaption>Slide 13：早期面向科学计算的超级计算机代表系统</figcaption></figure>
 <ul>
-<li><strong>C.mmp（CMU，1971 年）</strong>：卡内基梅隆大学研制的早期多处理器原型机，集成 <strong>16 颗 PDP-11 处理器</strong>。</li>
-<li><strong>Cray X-MP（约 1984 年）</strong>：经典共享内存向量超级计算机，配备 <strong>4 颗向量处理器（vector processors）</strong>。</li>
-<li><strong>Thinking Machines CM-2（约 1987 年）</strong>：大规模数据并行（SIMD）架构代表，集成 <strong>65,536 颗 1-bit 处理器</strong>与 <strong>2,048 颗浮点协处理器</strong>。</li>
-<li><strong>Bridges（匹兹堡超级计算中心 PSC）</strong>：现代异构超算集群代表，包含 <strong>800+ 计算节点</strong>，采用<strong>异构体系结构（Heterogeneous Structure）</strong>以同时支撑传统仿真与大数据/AI 负载。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/01_whyparallelism_s13.png" alt="并行计算早期发展史：CMU C.mmp（1971）、Cray X-MP（1984）、Thinking Machines CM-2（1987）与匹兹堡超算中心 Bridges 异构集群拓扑（Slide 13）" loading="lazy" /><figcaption>并行计算早期发展史：CMU C.mmp（1971）、Cray X-MP（1984）、Thinking Machines CM-2（1987）与匹兹堡超算中心 Bridges 异构集群拓扑（Slide 13）</figcaption></figure>
-<h3 id="2-企业级数据库与-web-事务处理1990-年代初起slide-14">2. 企业级数据库与 Web 事务处理（1990 年代初起，Slide 14）</h3>
-<p>第二个核心驱动场景来自<strong>数据库系统</strong>，特别是需要为互联网服务支撑每秒数百万笔事务（millions of transactions per second）的大型对称多处理（SMP）服务器：</p>
+<li><strong>并行计算简史（A Brief History of Parallel Computing）</strong>：
 <ul>
-<li><strong>Sun Enterprise 10000（约 1997 年）</strong>：配备 16 颗 UltraSPARC-II 处理器。</li>
-<li><strong>Oracle SuperCluster M7</strong>：配备 $4 \times 32$ 核 SPARC 处理器（原讲义文字标注为 SPARC M2，对应 M7 系列平台）。该类昂贵的纵向扩展（scale-up）专有大型机已于 <strong>2019 年退出历史舞台（RIP 2019）——被云计算彻底终结</strong>。</li>
+<li><strong>最初焦点（始于 1970 年代）</strong>：面向科学计算的「超级计算机」（Initial Focus, starting in 1970s: &quot;Supercomputers&quot; for Scientific Computing）。</li>
 </ul>
-<h3 id="3-云计算时代2000-年至今slide-15">3. 云计算时代（2000 年至今，Slide 15）</h3>
-<ul>
-<li>通过局域网（LAN）互连技术，用海量结构相对简单的商用处理器构建超大规模数据中心。</li>
-<li>采用<strong>分布式系统编程模型（distributed-system models）</strong>进行编程。</li>
-<li>课程边界说明：大规模松耦合云计算分布式系统并非本课程核心重点（相关内容由 CMU <strong>15-440 分布式系统</strong>课程讲授）。</li>
+</li>
 </ul>
-<h3 id="4-当今时代面向机器学习的超级计算机slide-16">4. 当今时代：面向机器学习的「超级计算机」（Slide 16）</h3>
-<p>当前并行计算最重要的驱动力已回归「超级计算机」，但目标负载从传统科学仿真转向大规模机器学习与深度神经网络训练/推理：</p>
-<ul>
-<li><strong>Google TPU v4 芯片（2023 年）</strong>：单芯片算力达 <strong>275 TFLOPS（TeraFlops）</strong>。</li>
-<li><strong>Google TPU v4 集群（2023 年）</strong>：每个 Pod 互连 <strong>4,096 颗 TPU v4 芯片</strong>，构成专用于大模型的超级并行计算集群。</li>
-</ul>
-<hr>
-<h2 id="单核性能演进史与-2004-年功耗密度墙slides-1722">单核性能演进史与 2004 年功耗密度墙（Slides 17–22）</h2>
-<h3 id="指数级增长的黄金时代slides-1718">指数级增长的黄金时代（Slides 17–18）</h3>
-<p>在继续讨论多处理器之前，必须先回顾一个关键背景问题：<strong>历史上单核处理器性能经历了怎样的演进？</strong> 答案是：在长达数十年的时间里，单核性能一直在<strong>呈指数级持续飙升</strong>（引自 Olukotun &amp; Hammond, <em>ACM Queue</em>, 2005）。其背后由四大微架构与工艺红利共同驱动：</p>
+<p>本页配图展示了从 1970 年代到现代的四代标志性科学计算并行系统：</p>
 <ol>
-<li><strong>更宽的数据通路（Wider data paths）</strong>：机器字长从 $4\text{-bit} \to 8\text{-bit} \to 16\text{-bit} \to 32\text{-bit} \to 64\text{-bit}$ 持续拓宽。</li>
-<li><strong>更高效的流水线（More efficient pipelining）</strong>：每指令时钟周期数（Cycles Per Instruction, CPI）大幅下降，例如从 $3.5\text{ CPI}$ 降至 $1.1\text{ CPI}$。</li>
-<li><strong>深度挖掘指令级并行（Instruction-Level Parallelism, ILP）</strong>：
-<ul>
-<li><strong>超标量处理（Superscalar）</strong>：例如每个时钟周期可同时发射（issue）多达 4 条指令。</li>
-<li><strong>乱序执行（Out-of-order processing）</strong>：硬件动态分析依赖关系，从串行指令流中自动抽取并行性。</li>
-</ul>
-</li>
-<li><strong>更快的时钟频率（Faster clock rates）</strong>：主频从 $10\text{ MHz} \to 200\text{ MHz} \to 3\text{ GHz}$ 跨越数个数量级。</li>
+<li><strong>CMU C.mmp（1971 年）</strong>：卡内基梅隆大学研制的早期共享内存多处理器机房档案照片，由 <strong>16 颗 PDP-11 处理器</strong> 构成。</li>
+<li><strong>Cray X-MP（约 1984 年）</strong>：标志性的红黑配色 C 形圆柱机柜照片，配备 <strong>4 颗向量处理器（vector processors）</strong>。</li>
+<li><strong>Thinking Machines CM-2（约 1987 年）</strong>：标志性的黑色立方体机箱（面板嵌有闪烁的红色指示灯阵列）与控制台照片，采用大规模 SIMD 架构，集成 <strong>65,536 颗 1-bit 处理器 + 2,048 颗浮点协处理器</strong>。</li>
+<li><strong>匹兹堡超级计算中心（PSC）Bridges 系统</strong>：页面底部展示了该集群的三维多层树状互连拓扑可视化图（右侧箭头标注「Bridges at the Pittsburgh Supercomputer Center」），说明其拥有 <strong>800+ 计算节点</strong>，并采用<strong>异构体系结构（Heterogenous Structure）</strong>，通过高速互连网络将不同类型的常规计算节点、大内存节点与 GPU 节点统一整合。</li>
 </ol>
-<p>在 1980 与 1990 年代，上述机制叠加带来了惊人的指数级单核性能增长——然而，随后一切戛然而止。</p>
-<figure class="book-figure"><img src="../assets/images/01_whyparallelism_s18.png" alt="单核处理器性能演进四大支柱：数据通路加宽、流水线降 CPI、超标量与乱序执行挖掘 ILP、以及时钟主频提升（Slide 18）" loading="lazy" /><figcaption>单核处理器性能演进四大支柱：数据通路加宽、流水线降 CPI、超标量与乱序执行挖掘 ILP、以及时钟主频提升（Slide 18）</figcaption></figure>
-<h3 id="2004-年转折点功耗密度墙与免费午餐终结slides-1922">2004 年转折点：功耗密度墙与「免费午餐终结」（Slides 19–22）</h3>
+<h3 id="slide-14-并行计算简史二企业级数据库与-web-事务处理">Slide 14 · 并行计算简史（二）：企业级数据库与 Web 事务处理</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-14.jpg" alt="Slide 14：企业级数据库服务器与纵向扩展大型机的兴衰" loading="lazy" /><figcaption>Slide 14：企业级数据库服务器与纵向扩展大型机的兴衰</figcaption></figure>
 <ul>
-<li><strong>撞上功耗密度墙（Power Density Wall，Slide 19）</strong>：2004 年成为计算机体系结构的历史拐点，Intel 率先触及芯片功耗密度物理极限（Pat Gelsinger 早在 ISSCC 2001 的主题演讲中即预警：若主频与电压按历史斜率继续微缩，芯片单位面积热流密度将先后超过电热板、核反应堆堆芯甚至火箭喷口）。</li>
-<li><strong>行业里程碑事件（Slide 20）</strong>：《纽约时报》（John Markoff, <em>New York Times</em>, May 17, 2004）头版报道了 Intel 取消超高频单核路线图、全面转向多核架构的重大战略转折。</li>
-<li><strong>ILP 挖掘见顶 + 主频缩放终结（Slide 21）</strong>：引自 Herb Sutter 2005 年发表于 <em>Dr. Dobb's Journal</em> 的名篇《<em>The Free Lunch Is Over</em>》：
+<li><strong>并行计算简史（A Brief History of Parallel Computing）</strong>：
 <ul>
-<li><strong>晶体管密度（Transistor density）</strong>仍在按摩尔定律继续攀升；</li>
-<li>但<strong>功耗（Power）</strong>封顶，导致<strong>时钟频率（Clock frequency）</strong>停止增长，同时硬件从单线程指令流中进一步榨取<strong>指令级并行（ILP）</strong>已几乎无利可图。</li>
+<li>最初焦点（始于 1970 年代）：面向科学计算的「超级计算机」。</li>
+<li><strong>另一大核心驱动应用（始于 1990 年代初）</strong>：<strong>数据库（Databases）</strong>
+<ul>
+<li>尤其是为 Web 服务处理<strong>每秒数百万笔事务</strong>（Especially, handling millions of transactions per second for web services）。</li>
 </ul>
 </li>
-<li><strong>程序员视角的性能范式剧变（Slide 22）</strong>：面对「如何让我的程序跑得更快？」这一问题：
+</ul>
+</li>
+</ul>
+<p>页面中部展示了两代经典的纵向扩展（scale-up）对称多处理（SMP）企业级数据库服务器照片：</p>
 <ul>
-<li><strong>2004 年之前</strong>：只需等上 6 个月，买一台新电脑即可自动提速！（除非你对极致性能非常执着，否则无需学习并行编程。）</li>
-<li><strong>2004 年之后</strong>：免费的性能红利彻底消失，<strong>你必须主动编写高效且并行的软件（fast / parallel software）</strong>。</li>
+<li><strong>Sun Enterprise 10000（约 1997 年）</strong>：深紫色大型服务器机柜，配备 <strong>16 颗 UltraSPARC-II 处理器</strong>。</li>
+<li><strong>Oracle SuperCluster M7（现代代表，today）</strong>：银色「SUPERCLUSTER EXTREME PERFORMANCE」一体化机柜，原讲义标注为 <strong>4 × 32 核 SPARC M2 处理器</strong>（对应 SPARC M7 系列多核平台）。</li>
+<li><strong>页面底部结论</strong>：<strong>RIP 2019——被云计算终结</strong>（RIP 2019. Killed by cloud computing），象征着昂贵的专有纵向扩展大型机最终在互联网规模的水平扩展云计算浪潮下退出历史舞台。</li>
+</ul>
+<h3 id="slide-15-并行计算简史三云计算与大规模数据中心">Slide 15 · 并行计算简史（三）：云计算与大规模数据中心</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-15.jpg" alt="Slide 15：云计算数据中心与分布式系统模型" loading="lazy" /><figcaption>Slide 15：云计算数据中心与分布式系统模型</figcaption></figure>
+<ul>
+<li><strong>并行计算简史（A Brief History of Parallel Computing）</strong>：
+<ul>
+<li><strong>云计算（2000 年至今，Cloud computing: 2000–present）</strong></li>
+<li>使用海量、结构相对简单的商用处理器构建超大规模数据中心（Build out massive centers with many, simple processors）
+<ul>
+<li>通过局域网（LAN）互连技术连接（Connected via LAN technology）</li>
+</ul>
+</li>
+<li>采用<strong>分布式系统编程模型</strong>进行编程（Program using distributed-system models）</li>
+</ul>
+</li>
+<li><strong>配图说明</strong>：页面中央展示了一座超大规模数据中心机房长廊的照片，成排密集摆放的商用服务器机架通过规整的多色网络线缆互连。</li>
+<li><strong>课程边界声明</strong>：大规模松耦合分布式云计算系统<strong>并非本课程的核心内容</strong>，想深入学习请选修 <strong>CMU 15-440</strong>（Not really the subject of this course — take 15-440）。</li>
+</ul>
+<h3 id="slide-16-当今时代面向机器学习的并行计算">Slide 16 · 当今时代：面向机器学习的并行计算</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-16.jpg" alt="Slide 16：面向机器学习的 Google TPU v4 芯片与集群" loading="lazy" /><figcaption>Slide 16：面向机器学习的 Google TPU v4 芯片与集群</figcaption></figure>
+<ul>
+<li><strong>当今时代：面向机器学习的并行计算（Today: Parallel Computing for ML）</strong></li>
+<li><strong>当前焦点</strong>：面向机器学习的「超级计算机」（Current Focus: &quot;Supercomputers&quot; for Machine Learning）。</li>
+<li><strong>配图与硬件参数解析</strong>：
+<ul>
+<li><strong>上方全景照片</strong>：一排共 8 台液冷高速互连机柜构成的 Google TPU v4 集群，标注为 <strong>TPU v4 Cluster Google（2023）</strong>，每个计算集群单元包含 <strong>每 Pod 4,096 颗芯片（4096 Chips per Pod）</strong>。</li>
+<li><strong>左下方局部放大图</strong>（通过一条红色指引线从上方集群机柜中引出）：单块 TPU v4 加速板卡及其高速互连线缆，标注为 <strong>TPU v4 Chip（2023）</strong>，单芯片峰值算力达 <strong>275 TFLOPS（275 TeraFlops）</strong>。</li>
 </ul>
 </li>
 </ul>
 <hr>
-<h2 id="现代并行计算平台全景slides-2325">现代并行计算平台全景（Slides 23–25）</h2>
-<p>如今，从移动端手机到桌面工作站，再到独立显卡，几乎所有现代计算设备本质上都是<strong>多核乃至异构并行计算机</strong>：</p>
+<h2 id="三单核性能演进与-2004-年功耗密度墙slides-1722">三、单核性能演进与 2004 年功耗密度墙（Slides 17–22）</h2>
+<h3 id="slide-17-背景回顾单核处理器性能的指数级增长">Slide 17 · 背景回顾：单核处理器性能的指数级增长</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-17.jpg" alt="Slide 17：1985-2003 年单核处理器性能对数坐标指数增长图" loading="lazy" /><figcaption>Slide 17：1985-2003 年单核处理器性能对数坐标指数增长图</figcaption></figure>
 <ul>
-<li><strong>Apple 产品线多核/异构实例（Slide 23）</strong>：
+<li><strong>背景铺垫（Setting Some Context）</strong>：
 <ul>
-<li><strong>Mac Pro</strong>：28 颗 Intel Xeon W 核心。</li>
-<li><strong>iMac Pro</strong>：18 颗 Intel Xeon W 核心。</li>
-<li><strong>MacBook Pro Retina 15&quot;</strong>：8 颗 Intel Core i9 核心。</li>
-<li><strong>iPhone XS</strong>：典型异构片上系统（SoC），集成 <strong>6 颗 CPU 核心（2 颗高性能大核 + 4 颗低功耗小核）</strong>以及 <strong>6 颗 GPU 核心</strong>。</li>
+<li>在继续讲述多处理器发展的故事之前，让我们先暂停思考一个问题：
+<ul>
+<li><strong>问（Q）</strong>：历史上单核处理器的性能一直在发生怎样的变化？（what had been happening with single-processor performance?）</li>
 </ul>
 </li>
-<li><strong>单芯片异构集成：Intel Coffee Lake Core i9（2019，Slide 24）</strong>：在单颗硅片（die）上同时集成 <strong>6 核 CPU</strong> 与<strong>多核集成 GPU</strong>。</li>
-<li><strong>大规模吞吐量加速器：NVIDIA GeForce GTX 1660 Ti GPU（2019，Slide 25）</strong>：芯片上排布有 <strong>24 个主要处理模块（SM）</strong>，而在每个处理模块内部还蕴含着远高于 24 的多层次硬件并行度（详细微架构将在后续 GPU 专题讲授）。</li>
+<li><strong>答（A）</strong>：有史以来，单核处理器一直在<strong>以指数级速度变得越来越快</strong>（since forever, they had been getting <strong>exponentially faster</strong>）
+<ul>
+<li><strong>为什么？（Why?）</strong></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>图表解读</strong>（图片来源：Olukotun and Hammond, <em>ACM Queue</em>, 2005）：
+<ul>
+<li>横轴为年份，覆盖 <strong>1985 年至 2003 年</strong>（每两年一个刻度）。</li>
+<li>纵轴为<strong>对数坐标</strong>表示的单核相对性能，跨越五个数量级，从 <code>0.10</code>、<code>1.00</code>、<code>10.00</code>、<code>100.00</code>、<code>1000.00</code> 直至 <code>10000.00</code>。</li>
+<li>图中黑色散点从 1985 年左右的约 <code>0.5</code> 一路沿近似笔直的斜线爬升至 2003 年的超过 <code>1000</code>。在半对数坐标系中呈直线上升，直观印证了单核性能在近二十年间持续保持了超过三个数量级的<strong>指数级增长</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-18-处理器单核性能演进简史">Slide 18 · 处理器单核性能演进简史</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-18.jpg" alt="Slide 18：推动单核处理器性能指数级增长的四大技术支柱" loading="lazy" /><figcaption>Slide 18：推动单核处理器性能指数级增长的四大技术支柱</figcaption></figure>
+<ul>
+<li><strong>处理器性能演进简史（A Brief History of Processor Performance）</strong>：
+<ul>
+<li><strong>更宽的数据通路（Wider data paths）</strong>：
+<ul>
+<li>机器字长演进：$4\text{ bit} \to 8\text{ bit} \to 16\text{ bit} \to 32\text{ bit} \to 64\text{ bit}$</li>
+</ul>
+</li>
+<li><strong>更高效的流水线技术（More efficient pipelining）</strong>：
+<ul>
+<li>例如：每指令时钟周期数（Cycles Per Instruction, CPI）从 $3.5\text{ CPI} \to 1.1\text{ CPI}$</li>
+</ul>
+</li>
+<li><strong>深度挖掘指令级并行（Exploiting instruction-level parallelism, ILP）</strong>：
+<ul>
+<li><strong>超标量（Superscalar）处理</strong>：例如每个时钟周期可同时发射（issue）多达 4 条指令。</li>
+<li><strong>乱序执行（Out-of-order）处理</strong>：由硬件动态分析依赖关系，从串行指令流中自动抽取并行性。</li>
+</ul>
+</li>
+<li><strong>更高的时钟频率（Faster clock rates）</strong>：
+<ul>
+<li>例如：$10\text{ MHz} \to 200\text{ MHz} \to 3\text{ GHz}$</li>
+</ul>
+</li>
+<li><strong>在 1980 与 1990 年代</strong>：实现了<strong>巨大的指数级性能收益</strong>（large exponential performance gains）
+<ul>
+<li><strong>然而之后……（and then...）</strong></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-19-2004-年拐点intel-撞上功耗密度墙">Slide 19 · 2004 年拐点：Intel 撞上功耗密度墙</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-19.jpg" alt="Slide 19：Pat Gelsinger ISSCC 2001 处理器功耗密度指数飙升曲线" loading="lazy" /><figcaption>Slide 19：Pat Gelsinger ISSCC 2001 处理器功耗密度指数飙升曲线</figcaption></figure>
+<ul>
+<li><strong>并行计算简史（A Brief History of Parallel Computing）</strong>：
+<ul>
+<li>最初焦点（始于 1970 年代）：面向科学计算的「超级计算机」。</li>
+<li>另一大驱动应用（始于 1990 年代初）：数据库。</li>
+<li><strong>2004 年历史拐点</strong>：<strong>Intel 撞上了功耗密度墙</strong>（Inflection point in 2004: Intel hits the <strong>Power Density Wall</strong>）。</li>
+</ul>
+</li>
+<li><strong>图表解读</strong>（来源：Pat Gelsinger, ISSCC 2001）：
+<ul>
+<li>纵轴为对数坐标下的<strong>功耗密度（Power Density）</strong>，单位为 $\text{W/cm}^2$，刻度涵盖 <code>1</code>、<code>10</code>、<code>100</code>、<code>1,000</code>、<code>10,000</code>；横轴为年代，从 <code>'70</code> 至 <code>'10</code>。</li>
+<li>图中绿色菱形数据点依次记录了 Intel 历代芯片的实测功耗密度：<code>4004</code>、<code>8008</code>、<code>8080</code>、<code>8085</code>、<code>8086</code>、<code>286</code>、<code>386</code>、<code>486</code> 直至 <code>Pentium® processors</code>，功耗密度从 1970–1980 年代的数 $\text{W/cm}^2$ 在 2000 年前后跃升至数十 $\text{W/cm}^2$。</li>
+<li>2000 年之后的黄色菱形外推曲线呈陡峭指数形态继续冲向 $100\text{ W/cm}^2$ 乃至 $1{,}000\text{ W/cm}^2$ 以上（原图上方原本用来类比热流密度的电热板、核反应堆等标注重叠区域在本页讲义中被蓝色色块遮盖，从而将视线聚焦于芯片自身功耗密度失控的物理极限）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-20-纽约时报历史报道intel-的战略大转向">Slide 20 · 《纽约时报》历史报道：Intel 的战略大转向</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-20.jpg" alt="Slide 20：2004年5月17日纽约时报关于Intel撞上热墙转向多核的报道节选" loading="lazy" /><figcaption>Slide 20：2004年5月17日纽约时报关于Intel撞上热墙转向多核的报道节选</figcaption></figure>
+<p>本页引用了《纽约时报》（<em>The New York Times</em>）于 2004 年 5 月 17 日刊登的著名报道节选，完整记录了芯片行业从「拉高单核主频」向「单芯片多核」转折的标志性时刻。以下为页面所载报道原文的完整中文翻译：</p>
+<blockquote>
+<p><strong>撞上技术高墙后，Intel 的重大战略转向（Intel's Big Shift After Hitting Technical Wall）</strong></p>
+<p>最初的警讯来自一群热衷测试计算机芯片速度的硬件发烧友。今年，这个群体发现，Intel 公司最新一代微处理器运行起来竟然比其前代产品更慢、更烫。</p>
+<p>他们无意中触及的，正是对 Intel 长期称霸半导体行业之核心策略的重大威胁——即永无止境地提升芯片的时钟主频。</p>
+<p>随后在两周前，全球最大的芯片制造商 <strong>Intel</strong> 公开承认，其微处理器产品线已经<strong>撞上了一堵「热墙」（thermal wall）</strong>。受此影响，该公司正在<strong>彻底调整其产品战略</strong>，并解散了旗下一个最为前沿的芯片设计团队。<strong>Intel 同时宣布，将放弃两项代号分别为 Tejas 与 Jayhawk 的先进芯片研发项目。</strong></p>
+<p>如今，Intel 已踏上一条部分主要竞争对手率先采纳的技术路线：<strong>通过在单颗芯片上集成多个处理器核心来获取更强的计算能力，而不再勉强压榨单个处理器的运行速度。</strong></p>
+<p>……
+—— John Markoff，《纽约时报》（<em>New York Times</em>），2004 年 5 月 17 日</p>
+</blockquote>
+<h3 id="slide-21-指令级并行ilp见顶与主频缩放终结">Slide 21 · 指令级并行（ILP）见顶与主频缩放终结</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-21.jpg" alt="Slide 21：Intel CPU 历史演进趋势图——晶体管密度持续攀升，而主频、功耗与 ILP 全面见顶" loading="lazy" /><figcaption>Slide 21：Intel CPU 历史演进趋势图——晶体管密度持续攀升，而主频、功耗与 ILP 全面见顶</figcaption></figure>
+<ul>
+<li><strong>标题</strong>：指令级并行（ILP）潜力耗尽 + 时钟频率缩放终结（ILP tapped out + end of frequency scaling）</li>
+<li><strong>图表解读</strong>：标题为 <strong>Intel CPU Trends</strong>（数据来源：Intel、Wikipedia、K. Olukotun），图片来源注明为 Herb Sutter 发表于 <em>Dr. Dobb's Journal<em>（2005）的名篇《</em>The Free Lunch Is Over</em>》（《免费的午餐结束了》）：
+<ul>
+<li><strong>横轴</strong>：年份，从 <strong>1970 年至 2010 年</strong>（每 5 年一格）。</li>
+<li><strong>纵轴</strong>：对数坐标，刻度自 <code>0</code>、<code>1</code>、<code>10</code>、<code>100</code>、<code>1,000</code>、<code>10,000</code>、<code>100,000</code>、<code>1,000,000</code> 直至 <code>10,000,000</code>。</li>
+<li><strong>代表性处理器里程碑箭头标注</strong>：图中自下而上标注了 <code>386</code>、<code>Pentium</code>、<code>Pentium 4</code> 与 <code>Dual-Core Itanium 2</code> 所处的量级位置。</li>
+<li><strong>四条核心趋势曲线（对应右下角图例）</strong>：
+<ol>
+<li><strong>绿色方块 = 晶体管密度（Transistor density）</strong>：从 1970 年代至 2010 年始终沿着笔直的指数曲线高速攀升，摩尔定律仍在提供越来越多的片上晶体管。</li>
+<li><strong>深蓝圆点 = 时钟频率（Clock frequency）</strong>：1970–2004 年间呈指数级增长，但在 2004 年前后于约 $3\text{ GHz}$ 处彻底走平——图中以红色方框圈出并标注：<strong>处理器时钟频率停止增长（Processor clock rate stops increasing）</strong>。</li>
+<li><strong>浅蓝三角 = 功耗（Power）</strong>：随主频一路攀升后在 2004 年前后触及约 $100\text{ W}$ 上限并趋于水平封顶。</li>
+<li><strong>紫红圆点 = 指令级并行（Instruction-level parallelism, ILP）</strong>：早在 2000 年前后便在个位数水平进入平台期——图中以红色方框圈出并标注：<strong>无法再从 ILP 中获得进一步收益（No further benefit from ILP）</strong>。</li>
+</ol>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-22-程序员视角下的性能范式剧变">Slide 22 · 程序员视角下的性能范式剧变</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-22.jpg" alt="Slide 22：2004 年前后程序员提升程序性能方式的根本对比" loading="lazy" /><figcaption>Slide 22：2004 年前后程序员提升程序性能方式的根本对比</figcaption></figure>
+<ul>
+<li><strong>程序员视角下的性能（Programmer's Perspective on Performance）</strong></li>
+<li><strong>问题（Question）</strong>：如何让你的程序跑得更快？（How do you make your program run faster?）</li>
+<li><strong>2004 年之前的答案（Answer <em>before</em> 2004）</strong>：
+<ul>
+<li><strong>只需等上 6 个月，买一台新机器就行了！</strong>（Just wait 6 months, and buy a new machine!）</li>
+<li><em>（或者如果你真的非常执着，也可以去学一学并行计算。）</em>（Or if you're really obsessed, you can learn about parallelism.）</li>
+</ul>
+</li>
+<li><strong>2004 年之后的答案（Answer <em>after</em> 2004）</strong>：
+<ul>
+<li><strong>你必须亲自编写高效 / 并行软件。</strong>（You need to write fast / parallel software.）</li>
+</ul>
+</li>
 </ul>
 <hr>
-<h2 id="并行计算机定义加速比与课堂演示洞察slides-2634">并行计算机定义、加速比与课堂演示洞察（Slides 26–34）</h2>
-<h3 id="什么是并行计算机slides-2627">什么是并行计算机？（Slides 26–27）</h3>
-<p>一个被广泛采纳的经典定义是：</p>
+<h2 id="四现代并行计算硬件全景slides-2325">四、现代并行计算硬件全景（Slides 23–25）</h2>
+<h3 id="slide-23-当今无处不在的并行机器apple-产品线实例">Slide 23 · 当今无处不在的并行机器（Apple 产品线实例）</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-23.jpg" alt="Slide 23：Apple 产品线中的多核与异构并行设备实例" loading="lazy" /><figcaption>Slide 23：Apple 产品线中的多核与异构并行设备实例</figcaption></figure>
+<ul>
+<li><strong>当今的并行机器（Parallel Machines Today）</strong></li>
+<li><strong>以 Apple 产品线为例（Examples from Apple's product line）</strong>（产品图片来自 apple.com）：
+<ul>
+<li><strong>Mac Pro</strong>：配备 <strong>28 颗 Intel Xeon W 核心</strong>。</li>
+<li><strong>iMac Pro</strong>：配备 <strong>18 颗 Intel Xeon W 核心</strong>。</li>
+<li><strong>MacBook Pro Retina 15&quot;</strong>：配备 <strong>8 颗 Intel Core i9 核心</strong>。</li>
+<li><strong>iPhone XS</strong>：配备 <strong>6 颗 CPU 核心</strong>（其中 <strong>2 颗高性能大核 + 4 颗低功耗小核</strong>，2 fast + 4 low power）以及 <strong>6 颗 GPU 核心</strong>。</li>
+</ul>
+</li>
+</ul>
+<p>本页直观说明：并行计算机早已不再局限于国家实验室中的昂贵超算，从工作站、一体机、笔记本电脑到口袋里的智能手机，每一台现代计算设备本质上都是多核乃至异构并行系统。</p>
+<h3 id="slide-24-intel-coffee-lake-core-i92019片上结构">Slide 24 · Intel Coffee Lake Core i9（2019）片上结构</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-24.jpg" alt="Slide 24：Intel Coffee Lake Core i9 芯片裸片（Die）功能分区图" loading="lazy" /><figcaption>Slide 24：Intel Coffee Lake Core i9 芯片裸片（Die）功能分区图</figcaption></figure>
+<ul>
+<li><strong>Intel Coffee Lake Core i9（2019）</strong></li>
+<li><strong>副标题</strong>：单颗芯片上同时集成 <strong>6 核 CPU + 多核 GPU</strong>（6-core CPU + multi-core GPU integrated on one chip）。</li>
+<li><strong>芯片裸片（Die Shot）功能分区解读</strong>：
+<ul>
+<li><strong>顶部区域</strong>：<code>Memory Interface</code>（内存控制器与主存接口）。</li>
+<li><strong>左侧区域</strong>：<code>System Agent</code>（系统代理模块，负责片外 I/O、PCIe 总线及显示控制等功能）。</li>
+<li><strong>中部区域</strong>：6 颗 <code>CPU Core</code> 呈上下两排、每排 3 核规则排列；每个核心旁紧邻专属切片化的 <code>L3$</code>（三级共享缓存，L3 Cache）；上下两排核心之间横贯着 <code>Ring / Interconnect</code>（环形片上互连总线），将所有 CPU 核心、L3 缓存切片、系统代理与右侧 GPU 高速互联。</li>
+<li><strong>右侧区域</strong>：占据约三分之一硅片面积的 <code>Gen9.5 GPU + Media Capabilities</code>（第 9.5 代多核集成显卡及硬件媒体编解码引擎）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-25-nvidia-geforce-gtx-1660-ti-gpu2019架构图">Slide 25 · NVIDIA GeForce GTX 1660 Ti GPU（2019）架构图</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-25.jpg" alt="Slide 25：NVIDIA GeForce GTX 1660 Ti GPU 内部功能模块框图" loading="lazy" /><figcaption>Slide 25：NVIDIA GeForce GTX 1660 Ti GPU 内部功能模块框图</figcaption></figure>
+<ul>
+<li><strong>NVIDIA GeForce GTX 1660 Ti GPU（2019）</strong></li>
+<li><strong>核心标注</strong>：拥有 <strong>24 个主要处理模块</strong>（24 major processing blocks），但实际上内部可用的并行度还要高得多得多……具体微架构细节将在后续课程中揭晓（but much, much more parallelism available... details coming soon）。</li>
+<li><strong>芯片架构框图详细解读</strong>：
+<ul>
+<li><strong>顶部</strong>：最上方为 <code>PCI Express 3.0 Host Interface</code>（PCIe 3.0 主机接口），其下方为贯穿全芯片的 <code>GigaThread Engine</code>（全局线程块调度引擎）。</li>
+<li><strong>左右两侧</strong>：左右边缘各分布 3 个、总计 6 个 <code>Memory Controller</code>（显存控制器），为大规模并行计算提供极高显存带宽。</li>
+<li><strong>底部</strong>：贯通芯片底部的共享 <code>L2 Cache</code>（二级缓存）。</li>
+<li><strong>中部核心计算阵列</strong>：由 <strong>3 个 <code>GPC</code></strong>（Graphics Processing Cluster，图形处理集群）横向排布构成；每个 GPC 顶部配备一个 <code>Raster Engine</code>（光栅化引擎），内部包含 <strong>4 个 <code>TPC</code></strong>（Texture Processing Cluster，纹理处理集群，顶部含 <code>PolyMorph Engine</code>），每个 TPC 内纵向排列 <strong>2 个 <code>SM</code></strong>（Streaming Multiprocessor，流多处理器）。因此整颗芯片共有 $3 \times 4 \times 2 = 24$ 个 <code>SM</code>——这正是讲义所指的 24 个主要处理模块；而细看每个 SM 内部，还包含成排高密度的绿色执行单元阵列，支持远超 24 路的细粒度数据并行与线程级并行。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="五并行计算机定义加速比与课堂演示洞察slides-2634">五、并行计算机定义、加速比与课堂演示洞察（Slides 26–34）</h2>
+<h3 id="slide-26-章节过渡什么是并行计算机">Slide 26 · 章节过渡：什么是并行计算机？</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-26.jpg" alt="Slide 26：章节过渡 What is a parallel computer?" loading="lazy" /><figcaption>Slide 26：章节过渡 What is a parallel computer?</figcaption></figure>
+<ul>
+<li><strong>什么是并行计算机？（What is a parallel computer?）</strong></li>
+</ul>
+<p>本页为过渡提问页，引出下一张幻灯片对「并行计算机」的正式定义与课程核心动机的界定。</p>
+<h3 id="slide-27-并行计算机的经典定义与核心关注点">Slide 27 · 并行计算机的经典定义与核心关注点</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-27.jpg" alt="Slide 27：并行计算机的经典定义与性能、效率核心动机拆解" loading="lazy" /><figcaption>Slide 27：并行计算机的经典定义与性能、效率核心动机拆解</figcaption></figure>
+<ul>
+<li><strong>一种常见定义（One common definition）</strong>：</li>
+</ul>
 <blockquote>
 <p><strong>并行计算机是一组相互协作以快速求解问题的处理单元的集合。</strong>
-（<em>A parallel computer is a collection of processing elements that cooperate to solve problems quickly.</em>）</p>
+（A parallel computer is a <strong>collection of processing elements</strong> that <strong>cooperate</strong> to <strong>solve problems</strong> <strong>quickly</strong>.）</p>
 </blockquote>
-<p>这一定义隐含了本课程的三大落脚点：</p>
-<ol>
-<li>利用<strong>多个处理器（multiple processors）</strong>协同计算；</li>
-<li>追求极致的<strong>性能（performance）</strong>；</li>
-<li>追求高<strong>效率（efficiency）</strong>。</li>
-</ol>
-<p><em>重要区分</em>：本课程的动机与 CMU 15-213（CSAPP）中使用 <code>pthreads</code> 进行的「并发编程（concurrent programming）」截然不同——15-213 中的并发重在响应性、多任务复用与线程安全，而 15-418 聚焦于利用多核/众核硬件缩短计算延迟或成倍提升吞吐量。</p>
-<h3 id="加速比定义slide-29">加速比定义（Slide 29）</h3>
-<p>采用并行处理的一个核心动机是获得<strong>加速比（Speedup）</strong>。对于给定的计算问题，使用 $P$ 个处理器相对于 1 个处理器的加速比定义为：</p>
-<p>\[\text{Speedup}(P) = \frac{\text{execution time (using } 1 \text{ processor)}}{\text{execution time (using } P \text{ processors)}} = \frac{T_1}{T_P}\]</p>
-<h3 id="三组课堂演示与核心观察slides-28-3034">三组课堂演示与核心观察（Slides 28, 30–34）</h3>
-<p>本讲通过三场现场学生协同计算演示（将学生类比为处理单元，完成计数/求和等任务），直观揭示了制约并行加速比的三大经典系统瓶颈：</p>
-<ol>
-<li><strong>演示 1（本学期第一个并行程序，Slides 28, 30）——通信开销瓶颈</strong>：
 <ul>
-<li><strong>现象</strong>：<strong>通信（Communication）</strong>限制了实际能够达到的最大加速比——在演示中，通信表现为处理单元之间互相通报各自的局部求和结果（partial sums）。</li>
-<li><strong>优化启示</strong>：降低通信代价能够直接提升加速比（例如在物理空间上将处理单元拉近以缩短通信距离，或提高传输速率/带宽——如允许直接大声报数）。</li>
+<li><strong>图中红色方框与箭头标注拆解</strong>：
+<ul>
+<li>红框圈出「<strong>处理单元的集合</strong>」（collection of processing elements）并向下指向：<strong>我们将利用多个处理器来实现这一目标</strong>（We're going to use multiple processors to get it）。</li>
+<li>红框圈出「<strong>快速地</strong>」（quickly）并向左下方指向本课程的两大核心诉求：
+<ul>
+<li><strong>我们关注性能 &lt;/strong&gt;<em>（We care about performance &lt;/em&gt;）</li>
+<li><strong>我们关注效率</strong>（We care about efficiency）</li>
 </ul>
 </li>
-<li><strong>演示 2（扩展至两个「处理器」，Slides 31–32）——负载不均衡瓶颈</strong>：
-<ul>
-<li><strong>现象</strong>：<strong>任务分配不均（Imbalance in work assignment）</strong>限制了加速比——部分处理单元提前完成分配的工作并进入空闲（idle）状态，而其他处理单元仍在处理剩余任务。</li>
-<li><strong>优化启示</strong>：改善工作负载分配（负载均衡）可直接提升加速比。</li>
 </ul>
 </li>
-<li><strong>演示 3（大规模并行执行，Slides 33–34）——高通信计算比瓶颈</strong>：
+<li><strong>页底脚注</strong>：* 注：这与 CMU 15-213 中使用 <code>pthreads</code> 进行的「并发编程（concurrent programming）」动机截然不同（Note: different motivation from &quot;concurrent programming&quot; using pthreads in 15-213）——15-213 中的并发侧重逻辑上的多任务交互、响应性与正确性，而 15-418 中的并行计算核心目标在于利用多核硬件加速计算并榨取极致硬件效率。</li>
+</ul>
+<h3 id="slide-28-课堂演示-1本学期的第一个并行程序">Slide 28 · 课堂演示 1：本学期的第一个并行程序</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-28.jpg" alt="Slide 28：课堂演示 1 本学期的第一个并行程序" loading="lazy" /><figcaption>Slide 28：课堂演示 1 本学期的第一个并行程序</figcaption></figure>
 <ul>
-<li><strong>现象</strong>：当问题的<strong>通信量相对于计算量占比过高</strong>时，<strong>通信开销将主导整个并行计算过程</strong>，从而严重压低可扩展性与加速比。</li>
+<li><strong>课堂演示 1（DEMO 1）</strong></li>
+<li><strong>副标题</strong>：本学期的第一个并行程序（This semester's first parallel program）</li>
+</ul>
+<p>本页为课堂互动演示引导页：授课教师在现场以学生充当「处理器」，协作执行累加/计数等计算任务，直观演示并行加速与通信开销的真实表现。</p>
+<h3 id="slide-29-加速比speedup的定义与公式">Slide 29 · 加速比（Speedup）的定义与公式</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-29.jpg" alt="Slide 29：并行加速比 Speedup 的定义与数学公式" loading="lazy" /><figcaption>Slide 29：并行加速比 Speedup 的定义与数学公式</figcaption></figure>
+<ul>
+<li><strong>加速比（Speedup）</strong></li>
+<li>使用并行处理的一大核心动机是：<strong>获得加速比</strong>（One major motivation of using parallel processing: achieve a speedup）。</li>
+<li>对于一个给定的计算问题（For a given problem），使用 $P$ 个处理器的加速比定义为：</li>
+</ul>
+<p>\[\text{speedup}(\text{using } P \text{ processors}) = \frac{\text{execution time (using } 1 \text{ processor)}}{\text{execution time (using } P \text{ processors)}}\]</p>
+<p>即使用 1 个处理器完成该问题所需的执行时间，除以使用 $P$ 个处理器完成同一问题所需的执行时间。</p>
+<h3 id="slide-30-课堂演示-1-观察结论通信开销瓶颈">Slide 30 · 课堂演示 1 观察结论：通信开销瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-30.jpg" alt="Slide 30：课堂演示 1 观察结论——通信开销限制最大加速比" loading="lazy" /><figcaption>Slide 30：课堂演示 1 观察结论——通信开销限制最大加速比</figcaption></figure>
+<ul>
+<li><strong>课堂演示 1 的观察结论（Class observations from demo 1）</strong>：
+<ul>
+<li><strong>通信限制了最终能够达到的最大加速比</strong>（Communication limited the maximum speedup achieved）
+<ul>
+<li>在刚才的演示中，「通信」体现为同学们互相告知各自算出的局部求和结果（In the demo, the communication was telling each other the partial sums）。</li>
 </ul>
 </li>
-</ol>
+<li><strong>最小化通信开销能够有效提升加速比</strong>（Minimizing the cost of communication improves speedup）
+<ul>
+<li>例如将充当「处理器」的同学们在物理空间上移得更近，或者允许他们大声喊出结果以加快传递速度（Moving students (&quot;processors&quot;) closer together, or let them shout）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-31-课堂演示-2扩展至两个处理器">Slide 31 · 课堂演示 2：扩展至两个「处理器」</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-31.jpg" alt="Slide 31：课堂演示 2 扩展至两个处理器" loading="lazy" /><figcaption>Slide 31：课堂演示 2 扩展至两个处理器</figcaption></figure>
+<ul>
+<li><strong>课堂演示 2（DEMO 2）</strong></li>
+<li><strong>副标题</strong>：扩展至两个「处理器」（scaling up to two &quot;processors&quot;）</li>
+</ul>
+<p>本页为第二场课堂互动演示引导页，用于对比在两个处理单元间任务切分不均与均衡分配对总执行时间的直接影响。</p>
+<h3 id="slide-32-课堂演示-2-观察结论负载不均衡瓶颈">Slide 32 · 课堂演示 2 观察结论：负载不均衡瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-32.jpg" alt="Slide 32：课堂演示 2 观察结论——工作分配不均限制加速比" loading="lazy" /><figcaption>Slide 32：课堂演示 2 观察结论——工作分配不均限制加速比</figcaption></figure>
+<ul>
+<li><strong>课堂演示 2 的观察结论（Class observations from demo 2）</strong>：
+<ul>
+<li><strong>任务分配的不均衡限制了加速比</strong>（Imbalance in work assignment limited speedup）
+<ul>
+<li>部分充当「处理器」的学生提前完成了分派的工作而进入空闲状态（went idle），与此同时其他学生仍在埋头处理尚未完成的任务（Some students (&quot;processors&quot;) ran out of work to do (went idle), while others were still working on their assigned task）。</li>
+</ul>
+</li>
+<li><strong>改善工作负载的分配方式能够直接提升加速比</strong>（Improving the distribution of work improved speedup）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-33-课堂演示-3大规模并行执行">Slide 33 · 课堂演示 3：大规模并行执行</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-33.jpg" alt="Slide 33：课堂演示 3 大规模并行执行" loading="lazy" /><figcaption>Slide 33：课堂演示 3 大规模并行执行</figcaption></figure>
+<ul>
+<li><strong>课堂演示 3（DEMO 3）</strong></li>
+<li><strong>副标题</strong>：大规模并行执行（massively parallel execution）</li>
+</ul>
+<p>本页为第三场课堂互动演示引导页，调动全班同学充当大规模并行处理单元，直观暴露高通信计算比问题在扩展时的性能坍塌。</p>
+<h3 id="slide-34-课堂演示-3-观察结论通信开销主导执行">Slide 34 · 课堂演示 3 观察结论：通信开销主导执行</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-34.jpg" alt="Slide 34：课堂演示 3 观察结论——通信成本可能主导并行计算" loading="lazy" /><figcaption>Slide 34：课堂演示 3 观察结论——通信成本可能主导并行计算</figcaption></figure>
+<ul>
+<li><strong>课堂演示 3 的观察结论（Class observations from demo 3）</strong>：
+<ul>
+<li>刚才交给全班求解的那个问题，<strong>相对于计算量而言包含极其庞大的通信量</strong>（The problem I just gave you has a significant amount of communication compared to computation）。</li>
+<li><strong>通信开销可能会主导整个并行计算过程，从而极其严重地限制加速比</strong>（Communication costs can dominate a parallel computation, <strong>severely limiting</strong> speedup）。</li>
+</ul>
+</li>
+</ul>
 <hr>
-<h2 id="课程三大核心主题与处理器设计哲学转向slides-3539">课程三大核心主题与处理器设计哲学转向（Slides 35–39）</h2>
-<h3 id="课程主题-1设计与编写可扩展的并行程序slide-35">课程主题 1：设计与编写可扩展的并行程序（Slide 35）</h3>
-<p>要写出能够随核心数良好扩展（scale）的并行程序，需要建立系统的<strong>并行思维（Parallel Thinking）</strong>：</p>
+<h2 id="六课程三大核心主题设计哲学转向与总结slides-3539">六、课程三大核心主题、设计哲学转向与总结（Slides 35–39）</h2>
+<h3 id="slide-35-课程主题-1设计与编写可扩展的并行程序">Slide 35 · 课程主题 1：设计与编写可扩展的并行程序</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-35.jpg" alt="Slide 35：课程主题 1 设计与编写可扩展的并行程序" loading="lazy" /><figcaption>Slide 35：课程主题 1 设计与编写可扩展的并行程序</figcaption></figure>
+<ul>
+<li><strong>课程主题 1（Course theme 1）</strong>：设计与编写<strong>能够良好扩展</strong>的并行程序！（Designing and writing parallel programs ... <strong>that scale</strong>!）</li>
+<li><strong>并行思维（Parallel thinking）</strong>：
 <ol>
-<li><strong>任务分解（Decomposition）</strong>：将整体工作拆分为可以安全并行执行的子任务块；</li>
-<li><strong>任务分配（Assignment）</strong>：将子任务合理指派给各个处理器；</li>
-<li><strong>通信与同步管理（Communication &amp; Synchronization）</strong>：精细组织处理器间的数据交换与同步，避免其成为制约加速比的瓶颈。</li>
+<li>将整体计算工作分解为能够安全并行执行的子任务块（Decomposing work into pieces that can safely be performed in parallel）。</li>
+<li>将分解后的工作合理分配给各个处理器（Assigning work to processors）。</li>
+<li>妥善管理处理器之间的通信与同步，使其不至于成为制约加速比的瓶颈（Managing communication/synchronization between the processors so that it does not limit speedup）。</li>
 </ol>
-<p>在工程实践上，本课程将通过主流并行编程语言及编程抽象机制来落地上述步骤。</p>
-<h3 id="课程主题-2并行计算机硬件实现原理slide-36">课程主题 2：并行计算机硬件实现原理（Slide 36）</h3>
-<p>深入理解「并行计算机内部如何工作」涵盖：</p>
+</li>
+<li><strong>实现上述任务的抽象与机制（Abstractions/mechanisms for performing the above tasks）</strong>：
 <ul>
-<li>高效实现并行编程抽象的底层硬件机制；</li>
-<li>不同硬件实现方案的性能特征；</li>
-<li>体系结构设计中的核心权衡：<strong>性能（performance） vs. 编程便利性（convenience） vs. 硬件成本（cost）</strong>。</li>
-</ul>
-<p><strong>为什么软件工程师必须理解硬件？</strong> 因为底层机器的物理与微架构特征对性能具有决定性影响（正如前面演示中通信速度主导加速比一样）；既然我们编写并行程序的唯一目的就是追求高性能与高效率，就绝不能把硬件当作黑盒。</p>
-<h3 id="课程主题-3建立效率思维slide-37">课程主题 3：建立效率思维（Slide 37）</h3>
-<ul>
-<li><strong>核心信条</strong>：<strong>快 $\neq$ 高效（<code>FAST != EFFICIENT</code>）</strong>。</li>
-<li>程序在并行机上跑得比单核更快，并不意味着它高效利用了硬件资源。例如：<strong>在 10 核计算机上仅获得 $2\times$ 的加速比，绝不是一个好结果</strong>（硬件利用率仅 $20\%$）。</li>
-<li><strong>程序员视角</strong>：充分发掘并利用硬件所提供的全部计算与带宽能力。</li>
-<li><strong>硬件架构师视角</strong>：在有限成本预算下为系统选择最合适的硬件能力配比，即最大化 $\text{Performance} / \text{Cost}$（其中成本可以是芯片硅面积 silicon area、功耗 power、制造成本等）。</li>
-</ul>
-<h3 id="处理器设计哲学的根本转向slide-38">处理器设计哲学的根本转向（Slide 38）</h3>
-<p>2004 年功耗墙前后，CPU 微架构设计哲学发生了不可逆转的范式迁移：</p>
-<ul>
-<li><strong>2004 年之前</strong>：在给定芯片面积预算内，不计代价最大化单核绝对性能——采用越来越激进的推测执行（speculative execution）以榨取微薄的 ILP。</li>
-<li><strong>2004 年之后</strong>：
-<ul>
-<li><strong>片内硅面积（area within the chip）</strong>成为硬约束（直接限制单颗芯片可集成的核心数量） $\implies$ 设计目标转向最大化<strong>单位面积性能（performance per area）</strong>；</li>
-<li><strong>功耗（power consumption）</strong>成为决定性瓶颈（决定移动端电池续航与数据中心供电/散热成本） $\implies$ 设计目标转向最大化<strong>每瓦特性能（performance per Watt）</strong>；</li>
-<li><strong>最终结论</strong>：现代处理器微架构的核心演进方向全面聚焦于<strong>处理器核心的能效（efficiency of cores）</strong>。</li>
+<li>使用主流并行编程语言编写高性能并行代码（Writing code in popular parallel programming languages）。</li>
 </ul>
 </li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/01_whyparallelism_s38.png" alt="2004 年前后 CPU 设计哲学的根本转向：从追求单核极致推测执行转向以单位面积性能与每瓦特性能为核心的高能效多核设计（Slide 38）" loading="lazy" /><figcaption>2004 年前后 CPU 设计哲学的根本转向：从追求单核极致推测执行转向以单位面积性能与每瓦特性能为核心的高能效多核设计（Slide 38）</figcaption></figure>
-<h3 id="本讲总结slide-39">本讲总结（Slide 39）</h3>
-<ol>
-<li>当今时代，单线程性能提升极为缓慢；若想让程序显著提速，必须利用多个处理单元——这意味着工程师必须掌握并行编程能力。</li>
-<li>编写高质量并行程序充满挑战，需要系统解决任务划分、通信与同步问题，并深刻理解底层硬件特性。</li>
-<li>现代计算机蕴含的潜在算力远超大多数人的直觉——只要你能正确驾驭并行架构与高效编程方法。欢迎来到 CMU 15-418！</li>
-</ol>
+<h3 id="slide-36-课程主题-2并行计算机硬件实现原理">Slide 36 · 课程主题 2：并行计算机硬件实现原理</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-36.jpg" alt="Slide 36：课程主题 2 并行计算机硬件实现原理与软硬件协同" loading="lazy" /><figcaption>Slide 36：课程主题 2 并行计算机硬件实现原理与软硬件协同</figcaption></figure>
+<ul>
+<li><strong>课程主题 2（Course theme 2）</strong>：并行计算机硬件实现——并行计算机究竟是如何工作的（Parallel computer hardware implementation: how parallel computers work）。</li>
+<li><strong>高效实现编程抽象的底层机制（Mechanisms used to implement abstractions efficiently）</strong>：
+<ul>
+<li>不同硬件实现方案的性能特征（Performance characteristics of implementations）。</li>
+<li>体系结构设计权衡：<strong>性能 vs. 编程便利性 vs. 硬件成本</strong>（Design trade-offs: performance vs. convenience vs. cost）。</li>
+</ul>
+</li>
+<li><strong>为什么我需要了解底层硬件？（Why do I need to know about hardware?）</strong>：
+<ul>
+<li>因为底层机器的特性真的至关重要——回想此前课堂演示中通信速度如何决定整体加速比（Because the characteristics of the machine really matter — recall speed of communication issues in earlier demos）。</li>
+<li>因为你在乎效率与性能——毕竟，你写并行程序的目的正是为了追求速度和效率！（Because you care about efficiency and performance — you are writing parallel programs after all!）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-37-课程主题-3建立效率efficiency思维">Slide 37 · 课程主题 3：建立效率（Efficiency）思维</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-37.jpg" alt="Slide 37：课程主题 3 建立效率思维——快不等于高效" loading="lazy" /><figcaption>Slide 37：课程主题 3 建立效率思维——快不等于高效</figcaption></figure>
+<ul>
+<li><strong>课程主题 3（Course theme 3）</strong>：思考效率（Thinking about efficiency）</li>
+<li><strong>核心警示</strong>：<strong>快不等于高效</strong>（<code>FAST != EFFICIENT</code>）</li>
+<li>仅仅因为你的程序在并行计算机上跑得比单核更快，并不意味着它正在高效地利用底层硬件资源（Just because your program runs faster on a parallel computer, it does not mean it is using the hardware efficiently）。
+<ul>
+<li><strong>思考题</strong>：在一台配备 10 颗处理器的计算机上仅获得 $2\times$ 的加速比，这算是一个好结果吗？（Is 2x speedup on computer with 10 processors a good result?）</li>
+</ul>
+</li>
+<li><strong>程序员视角（Programmer's perspective）</strong>：充分发掘并利用机器所提供的各项硬件能力（make use of provided machine capabilities）。</li>
+<li><strong>硬件架构师视角（HW designer's perspective）</strong>：权衡取舍，为系统选择最恰当的硬件能力组合，即最大化<strong>性价比 / 性能成本比</strong>（choosing the right capabilities to put in system: $\text{performance}/\text{cost}$，其中成本 <code>cost</code> 可以指芯片硅面积 silicon area、功耗 power 等约束）。</li>
+</ul>
+<h3 id="slide-38-cpu-设计哲学的根本转向">Slide 38 · CPU 设计哲学的根本转向</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-38.jpg" alt="Slide 38：2004 年前后 CPU 设计哲学的根本性范式转向" loading="lazy" /><figcaption>Slide 38：2004 年前后 CPU 设计哲学的根本性范式转向</figcaption></figure>
+<ul>
+<li><strong>CPU 设计哲学的根本转向（Fundamental Shift in CPU Design Philosophy）</strong>：</li>
+<li><strong>2004 年之前（Before 2004）</strong>：
+<ul>
+<li>在给定的芯片面积预算内，不惜代价最大化<strong>绝对性能</strong>（within the chip area budget, maximize <strong>performance</strong>）
+<ul>
+<li>采用日益激进的<strong>推测执行</strong>微架构，只为榨取指令级并行（increasingly aggressive speculative execution for ILP）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>2004 年之后（After 2004）</strong>：
+<ul>
+<li><strong>芯片内部面积至关重要</strong>，它直接限制了单颗芯片上能容纳的核心数量（area <em>within</em> the chip matters — limits # of cores/chip）：
+<ul>
+<li>设计目标转向最大化<strong>单位面积性能</strong>（maximize <strong>performance per area</strong>）。</li>
+</ul>
+</li>
+<li><strong>功耗成为关键制约因素</strong>，直接决定移动设备电池续航与数据中心供电散热成本（<strong>power consumption</strong> is critical — battery life, data centers）：
+<ul>
+<li>设计目标转向最大化<strong>每瓦特性能</strong>（maximize <strong>performance per Watt</strong>）。</li>
+</ul>
+</li>
+<li><strong>最终结果（upshot）</strong>：现代处理器架构演进的重心全面聚焦于提升处理器核心的<strong>效率</strong>（major focus on <em>efficiency</em> of cores）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-39-本讲总结">Slide 39 · 本讲总结</h3>
+<figure class="book-figure"><img src="../assets/slides/01_whyparallelism/slide-39.jpg" alt="Slide 39：第一讲核心要点总结与课程欢迎词" loading="lazy" /><figcaption>Slide 39：第一讲核心要点总结与课程欢迎词</figcaption></figure>
+<ul>
+<li><strong>总结（Summary）</strong>：
+<ul>
+<li><strong>当今时代，单线程性能的提升极为缓慢</strong>（Today, single-thread performance is improving very slowly）：
+<ul>
+<li>若想让程序运行速度获得显著提升，程序就必须充分利用多个处理单元（To run programs significantly faster, programs must utilize multiple processing elements）。</li>
+<li>这意味着<strong>你</strong>必须掌握编写并行代码的能力（Which means <em>you</em> need to know how to write parallel code）。</li>
+</ul>
+</li>
+<li><strong>编写并行程序充满挑战</strong>（Writing parallel programs can be challenging）：
+<ul>
+<li>需要系统解决任务划分、通信与同步问题（Requires problem partitioning, communication, synchronization）。</li>
+<li>深入理解底层机器的硬件特性至关重要（Knowledge of machine characteristics is important）。</li>
+</ul>
+</li>
+<li><strong>我敢断言，只要你真正懂得如何驾驭它，你会发现现代计算机蕴含的算力远比你想象的强大得多！</strong>（I suspect you will find that modern computers have tremendously more processing power than you might realize, if you just use it!）</li>
+<li><strong>欢迎来到 CMU 15-418！（Welcome to 15-418!）</strong></li>
+</ul>
+</li>
+</ul>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -339,7 +741,7 @@
         <a class="pager-card next" href="../02_ilp/"><span class="pager-dir">下一节 (Lec 02) →</span><span class="pager-title">L02 指令级并行与乱序执行</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#课程概览与教学安排slides-112">课程概览与教学安排（Slides 1–12）</a></li><li class="toc-h3"><a href="#授课团队与选课状态slides-13">授课团队与选课状态（Slides 1–3）</a></li><li class="toc-h3"><a href="#编程作业期末项目习题与考核体系slides-49">编程作业、期末项目、习题与考核体系（Slides 4–9）</a></li><li class="toc-h3"><a href="#课程资源上课时间与学术诚信slides-1012">课程资源、上课时间与学术诚信（Slides 10–12）</a></li><li class="toc-h2"><a href="#并行计算发展简史从科学超算到-ai-集群slides-1316">并行计算发展简史：从科学超算到 AI 集群（Slides 13–16）</a></li><li class="toc-h3"><a href="#1-科学计算超级计算机1970-年代起slide-13">1. 科学计算「超级计算机」（1970 年代起，Slide 13）</a></li><li class="toc-h3"><a href="#2-企业级数据库与-web-事务处理1990-年代初起slide-14">2. 企业级数据库与 Web 事务处理（1990 年代初起，Slide 14）</a></li><li class="toc-h3"><a href="#3-云计算时代2000-年至今slide-15">3. 云计算时代（2000 年至今，Slide 15）</a></li><li class="toc-h3"><a href="#4-当今时代面向机器学习的超级计算机slide-16">4. 当今时代：面向机器学习的「超级计算机」（Slide 16）</a></li><li class="toc-h2"><a href="#单核性能演进史与-2004-年功耗密度墙slides-1722">单核性能演进史与 2004 年功耗密度墙（Slides 17–22）</a></li><li class="toc-h3"><a href="#指数级增长的黄金时代slides-1718">指数级增长的黄金时代（Slides 17–18）</a></li><li class="toc-h3"><a href="#2004-年转折点功耗密度墙与免费午餐终结slides-1922">2004 年转折点：功耗密度墙与「免费午餐终结」（Slides 19–22）</a></li><li class="toc-h2"><a href="#现代并行计算平台全景slides-2325">现代并行计算平台全景（Slides 23–25）</a></li><li class="toc-h2"><a href="#并行计算机定义加速比与课堂演示洞察slides-2634">并行计算机定义、加速比与课堂演示洞察（Slides 26–34）</a></li><li class="toc-h3"><a href="#什么是并行计算机slides-2627">什么是并行计算机？（Slides 26–27）</a></li><li class="toc-h3"><a href="#加速比定义slide-29">加速比定义（Slide 29）</a></li><li class="toc-h3"><a href="#三组课堂演示与核心观察slides-28-3034">三组课堂演示与核心观察（Slides 28, 30–34）</a></li><li class="toc-h2"><a href="#课程三大核心主题与处理器设计哲学转向slides-3539">课程三大核心主题与处理器设计哲学转向（Slides 35–39）</a></li><li class="toc-h3"><a href="#课程主题-1设计与编写可扩展的并行程序slide-35">课程主题 1：设计与编写可扩展的并行程序（Slide 35）</a></li><li class="toc-h3"><a href="#课程主题-2并行计算机硬件实现原理slide-36">课程主题 2：并行计算机硬件实现原理（Slide 36）</a></li><li class="toc-h3"><a href="#课程主题-3建立效率思维slide-37">课程主题 3：建立效率思维（Slide 37）</a></li><li class="toc-h3"><a href="#处理器设计哲学的根本转向slide-38">处理器设计哲学的根本转向（Slide 38）</a></li><li class="toc-h3"><a href="#本讲总结slide-39">本讲总结（Slide 39）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程介绍与教学安排slides-0112">一、课程介绍与教学安排（Slides 01–12）</a></li><li class="toc-h3"><a href="#slide-01-课程封面为何需要并行为何关注效率">Slide 01 · 课程封面：为何需要并行？为何关注效率？</a></li><li class="toc-h3"><a href="#slide-02-授课教师与助教团队">Slide 02 · 授课教师与助教团队</a></li><li class="toc-h3"><a href="#slide-03-选课现状与候补名单wait-list机制">Slide 03 · 选课现状与候补名单（Wait List）机制</a></li><li class="toc-h3"><a href="#slide-04-章节过渡你在本课程中将做什么">Slide 04 · 章节过渡：你在本课程中将做什么？</a></li><li class="toc-h3"><a href="#slide-05-四大编程作业概览">Slide 05 · 四大编程作业概览</a></li><li class="toc-h3"><a href="#slide-06-期末自主研究项目">Slide 06 · 期末自主研究项目</a></li><li class="toc-h3"><a href="#slide-07-课后习题与同伴互评机制">Slide 07 · 课后习题与同伴互评机制</a></li><li class="toc-h3"><a href="#slide-08-考试安排">Slide 08 · 考试安排</a></li><li class="toc-h3"><a href="#slide-09-课程总评成绩构成与迟交政策">Slide 09 · 课程总评成绩构成与迟交政策</a></li><li class="toc-h3"><a href="#slide-10-课程起步与学习资源">Slide 10 · 课程起步与学习资源</a></li><li class="toc-h3"><a href="#slide-11-课堂时间与教学形式">Slide 11 · 课堂时间与教学形式</a></li><li class="toc-h3"><a href="#slide-12-协作规范与学术诚信允许与禁止">Slide 12 · 协作规范与学术诚信（允许与禁止）</a></li><li class="toc-h2"><a href="#二并行计算发展简史从科学超算到-ai-集群slides-1316">二、并行计算发展简史：从科学超算到 AI 集群（Slides 13–16）</a></li><li class="toc-h3"><a href="#slide-13-并行计算简史一面向科学计算的超级计算机">Slide 13 · 并行计算简史（一）：面向科学计算的超级计算机</a></li><li class="toc-h3"><a href="#slide-14-并行计算简史二企业级数据库与-web-事务处理">Slide 14 · 并行计算简史（二）：企业级数据库与 Web 事务处理</a></li><li class="toc-h3"><a href="#slide-15-并行计算简史三云计算与大规模数据中心">Slide 15 · 并行计算简史（三）：云计算与大规模数据中心</a></li><li class="toc-h3"><a href="#slide-16-当今时代面向机器学习的并行计算">Slide 16 · 当今时代：面向机器学习的并行计算</a></li><li class="toc-h2"><a href="#三单核性能演进与-2004-年功耗密度墙slides-1722">三、单核性能演进与 2004 年功耗密度墙（Slides 17–22）</a></li><li class="toc-h3"><a href="#slide-17-背景回顾单核处理器性能的指数级增长">Slide 17 · 背景回顾：单核处理器性能的指数级增长</a></li><li class="toc-h3"><a href="#slide-18-处理器单核性能演进简史">Slide 18 · 处理器单核性能演进简史</a></li><li class="toc-h3"><a href="#slide-19-2004-年拐点intel-撞上功耗密度墙">Slide 19 · 2004 年拐点：Intel 撞上功耗密度墙</a></li><li class="toc-h3"><a href="#slide-20-纽约时报历史报道intel-的战略大转向">Slide 20 · 《纽约时报》历史报道：Intel 的战略大转向</a></li><li class="toc-h3"><a href="#slide-21-指令级并行ilp见顶与主频缩放终结">Slide 21 · 指令级并行（ILP）见顶与主频缩放终结</a></li><li class="toc-h3"><a href="#slide-22-程序员视角下的性能范式剧变">Slide 22 · 程序员视角下的性能范式剧变</a></li><li class="toc-h2"><a href="#四现代并行计算硬件全景slides-2325">四、现代并行计算硬件全景（Slides 23–25）</a></li><li class="toc-h3"><a href="#slide-23-当今无处不在的并行机器apple-产品线实例">Slide 23 · 当今无处不在的并行机器（Apple 产品线实例）</a></li><li class="toc-h3"><a href="#slide-24-intel-coffee-lake-core-i92019片上结构">Slide 24 · Intel Coffee Lake Core i9（2019）片上结构</a></li><li class="toc-h3"><a href="#slide-25-nvidia-geforce-gtx-1660-ti-gpu2019架构图">Slide 25 · NVIDIA GeForce GTX 1660 Ti GPU（2019）架构图</a></li><li class="toc-h2"><a href="#五并行计算机定义加速比与课堂演示洞察slides-2634">五、并行计算机定义、加速比与课堂演示洞察（Slides 26–34）</a></li><li class="toc-h3"><a href="#slide-26-章节过渡什么是并行计算机">Slide 26 · 章节过渡：什么是并行计算机？</a></li><li class="toc-h3"><a href="#slide-27-并行计算机的经典定义与核心关注点">Slide 27 · 并行计算机的经典定义与核心关注点</a></li><li class="toc-h3"><a href="#slide-28-课堂演示-1本学期的第一个并行程序">Slide 28 · 课堂演示 1：本学期的第一个并行程序</a></li><li class="toc-h3"><a href="#slide-29-加速比speedup的定义与公式">Slide 29 · 加速比（Speedup）的定义与公式</a></li><li class="toc-h3"><a href="#slide-30-课堂演示-1-观察结论通信开销瓶颈">Slide 30 · 课堂演示 1 观察结论：通信开销瓶颈</a></li><li class="toc-h3"><a href="#slide-31-课堂演示-2扩展至两个处理器">Slide 31 · 课堂演示 2：扩展至两个「处理器」</a></li><li class="toc-h3"><a href="#slide-32-课堂演示-2-观察结论负载不均衡瓶颈">Slide 32 · 课堂演示 2 观察结论：负载不均衡瓶颈</a></li><li class="toc-h3"><a href="#slide-33-课堂演示-3大规模并行执行">Slide 33 · 课堂演示 3：大规模并行执行</a></li><li class="toc-h3"><a href="#slide-34-课堂演示-3-观察结论通信开销主导执行">Slide 34 · 课堂演示 3 观察结论：通信开销主导执行</a></li><li class="toc-h2"><a href="#六课程三大核心主题设计哲学转向与总结slides-3539">六、课程三大核心主题、设计哲学转向与总结（Slides 35–39）</a></li><li class="toc-h3"><a href="#slide-35-课程主题-1设计与编写可扩展的并行程序">Slide 35 · 课程主题 1：设计与编写可扩展的并行程序</a></li><li class="toc-h3"><a href="#slide-36-课程主题-2并行计算机硬件实现原理">Slide 36 · 课程主题 2：并行计算机硬件实现原理</a></li><li class="toc-h3"><a href="#slide-37-课程主题-3建立效率efficiency思维">Slide 37 · 课程主题 3：建立效率（Efficiency）思维</a></li><li class="toc-h3"><a href="#slide-38-cpu-设计哲学的根本转向">Slide 38 · CPU 设计哲学的根本转向</a></li><li class="toc-h3"><a href="#slide-39-本讲总结">Slide 39 · 本讲总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

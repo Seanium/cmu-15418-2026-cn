@@ -75,166 +75,370 @@
           <a href="../guide/06_progbasics/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲系统阐述并行程序设计的核心方法论——从识别程序中的并行性出发，沿着 <strong>分解（Decomposition）、分配（Assignment）、编排（Orchestration）与硬件映射（Mapping）</strong> 四个阶段，将串行算法转化为高效的可扩展并行程序。课程首先回顾共享地址空间、消息传递与数据并行三大编程模型及现代混合实践，随后通过海洋洋流模拟与 Barnes-Hut 星系演化两个经典科学计算案例引入并行应用特征，再结合 Amdahl 定律量化串行依赖对加速比的硬性限制，最后以完整的 <strong>二维网格偏微分方程求解器（2D Grid Solver）</strong> 为主线，逐一对比数据并行、共享地址空间（SPMD）与消息传递三种实现中的依赖消除（红黑着色）、互斥与规约优化、单屏障消除技巧、幽灵单元（Ghost Cells）、同步死锁修复以及非阻塞异步通信机制。</p>
+      <article class="prose"><p>本讲系统阐述并行程序设计的核心方法论：从回顾三大并行编程模型及现代混合实践出发，经由海洋洋流模拟与 Barnes-Hut 星系演化两个经典科学计算案例认识应用中的并行性与依赖结构，继而沿 <strong>分解</strong>（Decomposition）、<strong>分配</strong>（Assignment）、<strong>编排</strong>（Orchestration）与 <strong>硬件映射</strong>（Mapping）四步法框架展开，并结合 Amdahl 定律量化串行依赖对加速比的硬性限制；随后以完整的 <strong>二维网格偏微分方程求解器</strong>（2D Grid Solver）为主线，横跨数据并行、共享地址空间（SPMD）与消息传递三种编程模型，深入剖析红黑着色算法重构、互斥与局部规约优化、三屏障化单屏障技巧、点对点同步、幽灵单元（Ghost Cells）、同步收发死锁修复以及非阻塞异步通信机制。</p>
 <blockquote>
-<p><strong>注</strong>：本讲对应 CMU 15-418/15-618 Fall 2026 原始课件 <code>06_progbasics.pdf</code>（课件内页标题标注为 Lecture 7: Parallel Programming Basics，共 63 页）。课程公告（Slide 2）提示：Assignment 1 于当晚截止（可使用迟交天数），Assignment 2 于当晚发布，周五将进行约 5 分钟的 GPU / CUDA 随堂小测，且全体学生均已加入 Ed / Autolab / Gradescope 平台。</p>
+<p>本讲对应 CMU 15-418/15-618 Fall 2026 原始课件 <code>06_progbasics.pdf</code>（课件内页标注为 Lecture 7: Parallel Programming Basics，共 63 页）。下文按原始页面顺序（Slide 01–63）逐页给出完整中文对照翻译、公式推导、代码清单与图示解析。</p>
 </blockquote>
 <hr>
-<h2 id="1-并行编程模型回顾与现代混合实践">1. 并行编程模型回顾与现代混合实践</h2>
-<h3 id="11-三大并行编程模型对比slide-3">1.1 三大并行编程模型对比（Slide 3）</h3>
-<p>在设计并行程序之前，首先需要明确底层所依赖的并行编程抽象模型：</p>
+<h2 id="1-课程导言与并行编程模型回顾">1. 课程导言与并行编程模型回顾</h2>
+<h3 id="slide-01-课程封面并行编程基础">Slide 01 · 课程封面：并行编程基础</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-01.jpg" alt="Slide 01：课程封面：并行编程基础" loading="lazy" /><figcaption>Slide 01：课程封面：并行编程基础</figcaption></figure>
+<ul>
+<li><strong>课程标题</strong>：Parallel Computer Architecture and Programming（并行计算机体系结构与编程）</li>
+<li><strong>课程编号与学期</strong>：CMU 15-418/15-618, Fall 2026</li>
+<li><strong>讲次与主题</strong>：<strong>Lecture 7：并行编程基础</strong>（Parallel Programming Basics）</li>
+</ul>
+<hr>
+<h3 id="slide-02-课程公告">Slide 02 · 课程公告</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-02.jpg" alt="Slide 02：课程公告" loading="lazy" /><figcaption>Slide 02：课程公告</figcaption></figure>
+<ul>
+<li><strong>作业 1</strong>（Assignment 1）：今晚截止（可使用迟交天数 <code>+ late days</code>）。</li>
+<li><strong>作业 2</strong>（Assignment 2）：今晚发布。</li>
+<li><strong>随堂小测</strong>：本周五将进行关于 GPU / CUDA 的简短测验，时长约 5 分钟（<code>~ 5 min</code>）。</li>
+<li><strong>课程平台</strong>：所有同学均已加入 Ed / Autolab / Gradescope。</li>
+</ul>
+<hr>
+<h3 id="slide-03-回顾三大并行编程模型">Slide 03 · 回顾：三大并行编程模型</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-03.jpg" alt="Slide 03：回顾：三大并行编程模型" loading="lazy" /><figcaption>Slide 03：回顾：三大并行编程模型</figcaption></figure>
+<p>本页系统回顾前序课程介绍的三种核心并行编程抽象模型：</p>
 <ol>
-<li><strong>共享地址空间（Shared Address Space）</strong>
+<li><strong>共享地址空间</strong>（Shared address space）
 <ul>
-<li><strong>通信方式</strong>：通信是非结构化的，隐式蕴含在普通的内存读取（loads）和写入（stores）指令中。</li>
-<li><strong>工程特征</strong>：编程方式最自然直观，但也极易“搬起石头砸自己的脚（shoot yourself in the foot）”——程序可能在逻辑上完全正确，却因为隐式通信开销、缓存失效或锁竞争而性能糟糕。</li>
+<li>通信是非结构化的，隐式蕴含在普通的内存加载（loads）与存储（stores）操作之中。</li>
+<li>是一种符合直觉的自然编程方式，但也极易让程序员「搬起石头砸自己的脚」（shoot yourself in the foot）。</li>
+<li>程序可能在功能上完全正确，却因为隐式通信开销或同步问题而性能欠佳。</li>
 </ul>
 </li>
-<li><strong>消息传递（Message Passing）</strong>
+<li><strong>消息传递</strong>（Message passing）
 <ul>
-<li><strong>通信方式</strong>：将所有线程/进程间的通信严格结构化为显式的消息发送与接收。</li>
-<li><strong>工程特征</strong>：写出第一个正确运行的程序通常比共享地址空间更困难；但这种强制结构化反过来往往更有助于构建出第一个<strong>既正确又具备良好可扩展性（scalable）</strong>的并行程序。</li>
+<li>将所有线程/进程间的通信严格结构化为显式的消息收发。</li>
+<li>相较于共享地址空间模型，写出第一个正确运行的程序通常更具挑战性。</li>
+<li>但这种强制性的结构化约束，往往更有助于构建出第一个既正确又具备良好可扩展性（scalable）的程序。</li>
 </ul>
 </li>
-<li><strong>数据并行（Data Parallel）</strong>
+<li><strong>数据并行</strong>（Data parallel）
 <ul>
-<li><strong>计算结构</strong>：将计算组织为对一个数据集合执行大规模的 <code>map</code> 操作。</li>
-<li><strong>通信约束</strong>：假设存在共享地址空间用于加载输入与存储结果，但编程模型严格限制 <code>map</code> 不同迭代之间的通信（核心目标是保持各迭代的独立处理能力）。</li>
-<li><strong>现代演化</strong>：现代数据并行实现通常鼓励、但不再绝对强制这种无交互结构。</li>
+<li>将计算组织为作用于整个数据集合之上的大规模 <code>map</code> 操作。</li>
+<li>假设存在一个共享地址空间用于加载输入并存储计算结果，但该模型严格限制 <code>map</code> 不同迭代之间的通信（核心目标是保持各迭代的独立处理能力）。</li>
+<li>现代数据并行实现通常鼓励、但不再强制限定这种严格无交互的结构。</li>
 </ul>
 </li>
 </ol>
-<h3 id="12-现代工程实践混合编程模型slide-4">1.2 现代工程实践：混合编程模型（Slide 4）</h3>
-<p>在实际的高性能计算与数据中心集群中，<strong>混合使用多种编程模型</strong>已成为绝对主流：</p>
+<hr>
+<h3 id="slide-04-现代工程实践混合编程模型">Slide 04 · 现代工程实践：混合编程模型</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-04.jpg" alt="Slide 04：现代工程实践：混合编程模型" loading="lazy" /><figcaption>Slide 04：现代工程实践：混合编程模型</figcaption></figure>
+<p>在现代高性能计算与分布式系统的工程实践中，混合使用多种编程模型已成为主流：</p>
 <ul>
-<li><strong>节点内共享内存 + 节点间消息传递</strong>：在集群的单个多核节点内部使用共享地址空间编程，而在不同计算节点之间使用消息传递（如 OpenMP/Pthreads + MPI）。这种模式在工业界和超算领域极为普遍：在共享内存能够高效实现的范围内（单节点内）享受其编程便利性，在跨节点等高延迟边界则强制要求显式通信。</li>
-<li><strong>类数据并行模型引入有限同步原语</strong>：现代类数据并行（Data-parallel-ish）编程模型（如 CUDA、OpenCL）在核函数（kernel）内部支持共享内存风格的同步原语（如线程块内 <code>__syncthreads()</code> 与共享内存通信），从而允许受限形式的迭代间通信。</li>
+<li><strong>节点内共享地址空间 + 节点间消息传递</strong>：在集群的单个多核计算节点内部采用共享地址空间编程，而在不同计算节点之间采用消息传递编程。
+<ul>
+<li>这种组合在工程实践中非常普遍。</li>
+<li>在共享地址空间能够高效实现的边界内（即单节点内部）充分利用其编程便利性，而在跨节点边界则强制要求显式通信。</li>
+</ul>
+</li>
+<li><strong>类数据并行模型引入共享内存同步原语</strong>：现代类数据并行（Data-parallel-ish）编程模型（如 CUDA、OpenCL）在核函数（kernels）内部支持共享内存风格的同步原语。
+<ul>
+<li>从而允许受限形式的迭代间通信。</li>
+</ul>
+</li>
 </ul>
 <hr>
 <h2 id="2-典型并行科学计算应用案例">2. 典型并行科学计算应用案例</h2>
-<p>在展开并行化方法论之前，先观察两类典型的并行科学计算应用（Slide 5–9），它们分别代表了规则网格计算与不规则树形计算。</p>
-<h3 id="21-海洋洋流模拟slide-67">2.1 海洋洋流模拟（Slide 6–7）</h3>
+<h3 id="slide-05-章节过渡待并行化应用示例">Slide 05 · 章节过渡：待并行化应用示例</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-05.jpg" alt="Slide 05：待并行化应用示例" loading="lazy" /><figcaption>Slide 05：待并行化应用示例</figcaption></figure>
 <ul>
-<li><strong>问题离散化</strong>：将三维海洋体积切分为若干层切片，每层切片表示为一个<strong>二维网格（2D Grid）</strong>；同时将海洋随时间的演化过程按固定时间步长 $\Delta t$ 进行离散化。</li>
-<li><strong>计算需求</strong>：高精度模拟要求极小的时间步长 $\Delta t$ 与极高分辨率的二维网格（图示源自 Culler, Singh, and Gupta 经典教材）。</li>
-<li><strong>依赖关系分析（Slide 7）</strong>：在一个时间步的海洋模拟计算图中，方框代表作用于各网格上的计算，连线表示不同网格计算之间的数据依赖关系。
+<li>本节标题页：<strong>待并行化的应用示例</strong>（Examples of applications to parallelize）。接下来将通过海洋洋流模拟与星系演化两个经典科学计算应用，观察实际问题中的并行性与数据依赖结构。</li>
+</ul>
+<hr>
+<h3 id="slide-06-案例一海洋洋流模拟">Slide 06 · 案例一：海洋洋流模拟</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-06.jpg" alt="Slide 06：海洋洋流模拟" loading="lazy" /><figcaption>Slide 06：海洋洋流模拟</figcaption></figure>
 <ul>
-<li>该应用同时存在两类并行性：<strong>单个网格内部的并行性（数据并行）</strong>，以及<strong>不同网格操作之间的任务级并行性</strong>。</li>
-<li>为了简化实现，典型实现通常仅挖掘网格内部的数据并行性。后文详述的“二维网格求解器（Grid Solver）”示例即对应海洋模拟中执行迭代松弛求解的核心环节。</li>
+<li><strong>空间离散化</strong>：将三维海洋体积切分为若干水平切片，每一层切片表示为一个二维网格（2D grid）。</li>
+<li><strong>时间离散化</strong>：以离散时间步长 $\Delta t$ 刻画海洋状态随时间的演化过程。</li>
+<li><strong>精度与计算量</strong>：高精度模拟需要极小的时间步长 $\Delta t$ 以及高分辨率的空间网格。</li>
+<li><strong>图示解析</strong>：左侧展示了堆叠的多层二维水平切片构成的三维海洋模型；右侧将其中一层切片放大，呈现为规则排列的二维网格点阵列（红黑交替着色的网格点，预示了后文将介绍的红黑网格迭代求解方式）。</li>
+<li><em>图源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-07-海洋模拟中的依赖关系在哪里">Slide 07 · 海洋模拟中的依赖关系在哪里？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-07.jpg" alt="Slide 07：海洋模拟中的依赖关系分析" loading="lazy" /><figcaption>Slide 07：海洋模拟中的依赖关系分析</figcaption></figure>
+<ul>
+<li><strong>副标题</strong>：海洋模拟单个时间步中的依赖关系（Dependencies in one time step of ocean simulation）。</li>
+<li><strong>图示符号说明</strong>：
+<ul>
+<li>图中的每个<strong>方框</strong>（Boxes）对应作用于某个或某组二维网格上的计算操作。</li>
+<li>连接方框的<strong>线条</strong>（Lines）表达不同网格计算之间的数据依赖关系。</li>
+</ul>
+</li>
+<li><strong>单时间步计算依赖图自上而下分解</strong>：
+<ol>
+<li>顶层多条可并行的网格初始化与预处理分支：
+<ul>
+<li>将 $\psi_1$ 的拉普拉斯算子存入 $W1_1$；将 $\psi_3$ 的拉普拉斯算子存入 $W1_3$；合并后对 $W1_1$ 和 $W1_3$ 的各列加上 $f$ 值；再计算 $(W_1, T_1)$ 与 $(W1_3, T_3)$ 的雅可比行列式存入 $W5_1, W5_3$。</li>
+<li>将 $\psi_1, \psi_3$ 复制到 $T_1, T_3$；将 $\psi_{1M}, \psi_{3M}$ 复制到 $\psi_1, \psi_3$；再将 $T_1, T_3$ 复制回 $\psi_{1M}, \psi_{3M}$。</li>
+<li>将 $\psi_1 - \psi_3$ 存入 $W2$，同时将计算出的 $\psi_2$ 值存入 $W3$；随后将 $(W2, W3)$ 的雅可比行列式存入 $W6$。</li>
+<li>初始化 $\gamma_a$ 与 $\gamma_b$；依次计算 $\psi_{1M}, \psi_{3M}$ 的拉普拉斯算子存入 $W7_{1,3}$、$W7_{1,3}$ 的拉普拉斯算子存入 $W4_{1,3}$、以及 $W4_{1,3}$ 的拉普拉斯算子存回 $W7_{1,3}$。</li>
+</ul>
+</li>
+<li>汇合更新 $\gamma$ 表达式（<code>Update the γ expressions</code>）。</li>
+<li><strong>红框高亮环节 1</strong>：求解 $\psi_a$ 的方程并将结果存入 $\gamma_a$（<code>Solve the equation for ψ_a and put the result in γ_a</code>）。</li>
+<li>计算 $\psi_a$ 的积分（<code>Compute the integral of ψ_a</code>）。</li>
+<li>分支并行：左侧计算 $\psi = \psi_a + C(t)\psi_b$（注：$\psi_a$ 以及当前的 $\psi$ 维护在 $\gamma_a$ 矩阵中）；右侧为 <strong>红框高亮环节 2</strong>：求解 $\Phi$ 的方程并将结果存入 $\gamma_b$（<code>Solve the equation for Φ and put result in γ_b</code>）。</li>
+<li>利用 $\psi$ 和 $\Phi$ 更新 $\psi_1$ 与 $\psi_3$。</li>
+<li>更新流函数（streamfunction）累计和，并判定是否终止程序。</li>
+</ol>
+</li>
+<li><strong>红色标注说明</strong>：后文详细剖析的「网格求解器（grid solver）」示例，正对应图中被两个红框标出的核心方程求解阶段。</li>
+<li><strong>并行性总结</strong>：该应用中既存在<strong>单个网格内部的并行性</strong>（数据并行），也存在<strong>跨不同网格操作的任务级并行性</strong>。为简化实现，实际程序通常仅利用数据并行性。</li>
+<li><em>图源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-08-案例二星系演化与-barnes-hut-算法">Slide 08 · 案例二：星系演化与 Barnes-Hut 算法</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-08.jpg" alt="Slide 08：星系演化与 Barnes-Hut 算法" loading="lazy" /><figcaption>Slide 08：星系演化与 Barnes-Hut 算法</figcaption></figure>
+<ul>
+<li><strong>副标题</strong>：Barnes-Hut 算法（Barnes-Hut algorithm）。</li>
+<li><strong>物理建模与复杂度分析</strong>：
+<ul>
+<li>将整个星系表示为由 $N$ 个粒子组成的集合（可将每个粒子视为一颗恒星）。</li>
+<li>目标是计算每个粒子因万有引力所受到的合力：
+<ul>
+<li><strong>朴素算法复杂度为 $O(N^2)$</strong>：由于万有引力具有无限作用范围，每个粒子都必须与其余所有粒子相互作用。</li>
+<li><strong>远场近似优化</strong>：万有引力大小随距离迅速衰减，因此算法通过将遥远星团近似为单个质点来换取显著的性能提升。</li>
+<li><strong>最终结果</strong>：得到一种时间复杂度为 $O(N \lg N)$ 的高效算法，用于计算所有恒星之间的引力。</li>
 </ul>
 </li>
 </ul>
-<h3 id="22-星系演化与-barnes-hut-算法slide-89">2.2 星系演化与 Barnes-Hut 算法（Slide 8–9）</h3>
+</li>
+<li><strong>图示解析</strong>：
 <ul>
-<li><strong>物理建模</strong>：将星系表示为 $N$ 个粒子（恒星）的集合，计算每个粒子所受的万有引力。</li>
-<li><strong>复杂度演进</strong>：
-<ul>
-<li><strong>朴素算法</strong>：复杂度为 $O(N^2)$。由于引力具有无限作用范围，每个粒子都必须与其余所有 $N-1$ 个粒子计算两两引力。</li>
-<li><strong>远场近似</strong>：引力大小随距离平方反比迅速衰减，因此可以将远处的一团恒星整体近似为位于其质心处的单一质点（treat as single mass），以换取巨大性能提升。</li>
-<li><strong>Barnes-Hut 算法</strong>：通过层次化空间划分，将所有恒星间引力计算的总体复杂度降至 $O(N \lg N)$。</li>
+<li>黑色实心点标注为「正在计算受力的目标恒星」（Star on which forces are being computed）。</li>
+<li>其紧邻左侧的空心圆标注为「距离过近而无法近似的恒星」（Star too close to approximate），必须直接逐对精确计算引力。</li>
+<li>下方小方框内含 4 颗恒星，标注为「距离足够远、可近似至质心的较小星团（视作单一质量体）」（Small group far enough away to approximate to center of mass / treat as single mass）。</li>
+<li>右上方大方框内含大量恒星，标注为「距离足够远、可整体近似的大型星团（视作单一质量体）」（Large group far enough away to approximate / treat as single mass）。</li>
 </ul>
 </li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/06_progbasics_s09.png" alt="Barnes-Hut 树空间划分与四叉树结构（Slide 9）：左侧展示二维空间域的递归四分划分，目标恒星（红点）与远方星团（绿框，边长 L）质心相距 D；右侧为对应的四叉树，叶节点存储单个恒星，内部节点存储子树质心与总质量。" loading="lazy" /><figcaption>Barnes-Hut 树空间划分与四叉树结构（Slide 9）：左侧展示二维空间域的递归四分划分，目标恒星（红点）与远方星团（绿框，边长 L）质心相距 D；右侧为对应的四叉树，叶节点存储单个恒星，内部节点存储子树质心与总质量。</figcaption></figure>
+<hr>
+<h3 id="slide-09-barnes-hut-四叉树结构与遍历">Slide 09 · Barnes-Hut 四叉树结构与遍历</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-09.jpg" alt="Slide 09：Barnes-Hut 四叉树空间划分与数据结构" loading="lazy" /><figcaption>Slide 09：Barnes-Hut 四叉树空间划分与数据结构</figcaption></figure>
 <ul>
-<li><strong>Barnes-Hut 四叉树（Quad-Tree）结构与遍历规则（Slide 9）</strong>：
+<li><strong>图示解析</strong>：
 <ul>
-<li><strong>叶节点（Leaf nodes）</strong>：代表单个恒星粒子。</li>
-<li><strong>内部节点（Interior nodes）</strong>：存储其下属所有子粒子的<strong>质心位置（center of mass）</strong>以及<strong>聚合总质量（aggregate mass）</strong>。</li>
-<li><strong>引力计算遍历</strong>：为计算某一粒子所受合力，从根节点开始遍历四叉树并累加作用力。设当前内部节点对应空间区域的边长为 $L$，该区域质心到目标粒子的距离为 $D$，预设精度阈值为 $\theta$：
-<ul>
-<li>若满足远场条件 $\frac{L}{D} < \theta$，则直接使用该内部节点的聚合质量与质心计算近似引力，不再向下遍历；</li>
-<li>否则递归进入其子节点继续细化计算。</li>
+<li><strong>左图（空间域，Spatial Domain）</strong>：将二维空间递归地四等分为更小的正方形区域，粒子密集处划分更深，稀疏处划分更浅。图中用绿色方框标出一个边长为 $L$ 的子区域，该区域内部包含若干聚集粒子；一条红色虚线连接绿色子区域的中心与右侧的红色目标恒星，其长度记为距离 $D$。</li>
+<li><strong>右图（天体的四叉树表示，Quad-Tree Representation of Bodies）</strong>：与左侧空间划分一一对应。白色空心圆代表内部节点，黑色实心圆代表叶节点（单个恒星），红色实心圆对应目标恒星，绿色高亮空心圆对应左侧绿色方框所代表的内部节点。</li>
 </ul>
 </li>
-<li><strong>访问代价</strong>：单个粒子预期访问的树节点数量级约为：</li>
+<li><strong>数据结构与引力计算规则</strong>：
+<ul>
+<li><strong>叶节点</strong>（Leaf nodes）：表示单个恒星粒子。</li>
+<li><strong>内部节点</strong>（Interior nodes）：存储其子树中所有天体的<strong>质心位置</strong>（center of mass）以及<strong>聚合总质量</strong>（aggregate mass）。</li>
+<li><strong>树遍历计算合力</strong>：为计算每个天体所受的合力，从根节点起遍历四叉树并不断累加其余天体施加的引力：
+<ul>
+<li>若满足远场判据 $\frac{L}{D} < \theta$，则直接使用该内部节点的聚合总质量与质心计算近似引力；否则继续向下递归访问其子节点。</li>
+</ul>
+</li>
+<li><strong>预期访问节点数</strong>：单个天体在遍历中预期触及的节点数量级约为：</li>
 </ul>
 </li>
 </ul>
 <p>\[\text{Expected nodes touched} \sim \frac{\lg N}{\theta^2}\]</p>
 <hr>
-<h2 id="3-创建并行程序的思维框架与四步法">3. 创建并行程序的思维框架与四步法</h2>
-<h3 id="31-并行化思维过程与加速比定义slide-1011">3.1 并行化思维过程与加速比定义（Slide 10–11）</h3>
-<p>构建并行程序的总体思维路径可归纳为三个核心动作：</p>
+<h2 id="3-创建并行程序的方法论四步法与-amdahl-定律">3. 创建并行程序的方法论：四步法与 Amdahl 定律</h2>
+<h3 id="slide-10-创建并行程序的思维过程与加速比">Slide 10 · 创建并行程序的思维过程与加速比</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-10.jpg" alt="Slide 10：创建并行程序的思维过程与加速比定义" loading="lazy" /><figcaption>Slide 10：创建并行程序的思维过程与加速比定义</figcaption></figure>
+<ul>
+<li><strong>思维过程</strong>（Thought process）：
 <ol>
 <li><strong>识别可并行执行的工作</strong>（Identify work that can be performed in parallel）；</li>
-<li><strong>划分工作及其关联数据</strong>（Partition work and associated data）；</li>
+<li><strong>划分工作，并同步划分与工作相关联的数据</strong>（Partition work, and also data associated with the work）；</li>
 <li><strong>管理数据访问、通信与同步</strong>（Manage data access, communication, and synchronization）。</li>
 </ol>
-<p>对于固定规模的计算问题，并行化最核心的目标之一是<strong>加速比（Speedup）</strong>：</p>
-<p>\[\text{Speedup}(P \text{ processors}) = \frac{\text{Time}(1 \text{ processor})}{\text{Time}(P \text{ processors})}\]</p>
-<blockquote>
-<p>除加速比外，并行化的其他常见目标还包括追求更高的资源效率（成本、芯片面积、功耗等），或求解超出单机内存容量的大规模问题。</p>
-</blockquote>
-<p>借鉴 Culler、Singh 与 Gupta 的经典并行架构框架，从待解问题到并行硬件执行被系统地划分为四个阶段（Slide 11）：</p>
-<pre><code class="hljs language-text">待解问题 (Problem to solve)
-   │
-   ▼  【1. 分解 Decomposition】
-子问题 / 任务 (Subproblems: &quot;tasks&quot;, &quot;work to do&quot;)
-   │
-   ▼  【2. 分配 Assignment】
-并行线程 / 工作者 (Parallel Threads: &quot;workers&quot;)
-   │
-   ▼  【3. 编排 Orchestration】
-并行程序 (Parallel program: communicating threads)
-   │
-   ▼  【4. 映射 Mapping】
-并行机器上的执行 (Execution on parallel machine)
-</code></pre>
-<blockquote>
-<p><strong>职责归属说明</strong>：上述四个阶段的职责既可以由<strong>程序员</strong>显式承担，也可以由<strong>系统</strong>（编译器、运行时系统、底层硬件）自动承担，或在实践中由二者共同分担。</p>
-</blockquote>
-<hr>
-<h3 id="32-阶段一分解decomposition与-amdahl-定律slide-1218">3.2 阶段一：分解（Decomposition）与 Amdahl 定律（Slide 12–18）</h3>
-<h4>分解的核心目标（Slide 12）</h4>
-<ul>
-<li><strong>定义</strong>：将原始问题拆分为可以并发执行的若干<strong>任务（tasks）</strong>。</li>
-<li><strong>静态与动态</strong>：分解不必在程序启动前静态完成，新的任务可以在程序执行过程中动态识别并生成。</li>
-<li><strong>基本原则</strong>：至少创建足够多的任务，以使机器上的所有执行单元保持繁忙。</li>
-<li><strong>最关键环节</strong>：<strong>识别任务之间的数据依赖关系（或者识别依赖的缺失）</strong>。</li>
-</ul>
-<h4>Amdahl 定律：依赖关系决定并行加速上限（Slide 13–17）</h4>
-<p>设 $S$ 为串行执行中<strong>本质上必须串行（inherently sequential）</strong>的部分所占的时间比例（由于存在真数据依赖，无法并行执行），则无论投入多少处理器，并行执行所能达到的最大加速比必受限于：</p>
-<p>\[\text{Max Speedup} \le \frac{1}{S}\]</p>
-<p>更一般地，在 $P$ 个处理器上，最大加速比公式为（Slide 17）：</p>
-<p>\[\text{Speedup}(P) \le \frac{1}{S + \frac{1 - S}{P}}\]</p>
-<p>课件以 $S = 0.01$、$S = 0.05$ 与 $S = 0.1$ 三条曲线展示了处理器数量增长时的加速比饱和现象：即便只有 $10\%$ 的串行部分（$S=0.1$），最大加速比永远无法超过 $10\times$；即使 $S=0.05$，上限也仅为 $20\times$；只有在 $S=0.01$ 时，上限才达到 $100\times$。</p>
-<h4>简单案例：二维图像亮度翻倍与求均值（Slide 14–16）</h4>
-<p>考虑对一幅 $N \times N$ 图像执行两步计算：</p>
-<ul>
-<li><strong>Step 1</strong>：将所有像素亮度翻倍（每个网格元素完全独立），串行耗时 $\sim N^2$。</li>
-<li><strong>Step 2</strong>：计算所有像素值的平均值，串行耗时 $\sim N^2$。</li>
-<li><strong>串行实现总时间</strong>：$T_{\text{seq}} \approx 2N^2$。</li>
-</ul>
-<p><strong>第一次并行尝试（Slide 15）</strong>：使用 $P$ 个处理器，Step 1 并行执行（耗时 $N^2 / P$），Step 2 保持串行（耗时 $N^2$）：</p>
-<p>\[\text{Speedup} = \frac{2N^2}{\frac{N^2}{P} + N^2} = \frac{2}{\frac{1}{P} + 1} \le 2\]</p>
-<p>由于 Step 2 占据了原始计算量的一半（$S = 0.5$），无论 $P$ 多大，整体加速比永远不可能超过 $2\times$。</p>
-<p><strong>改进方案：并行化 Step 2（Slide 16）</strong>：Step 1 并行执行（耗时 $N^2 / P$）；Step 2 中各处理器先并行计算各自子区域的局部和（partial sums，耗时 $N^2 / P$），随后串行合并 $P$ 个局部和（开销为 $P$）：</p>
-<p>\[T_{\text{par}} = \frac{N^2}{P} + \left(\frac{N^2}{P} + P\right) = \frac{2N^2}{P} + P\]</p>
-<p>\[\text{Speedup} = \frac{2N^2}{\frac{2N^2}{P} + P} = \frac{P}{1 + \frac{P^2}{2N^2}}\]</p>
-<p>当问题规模远大于处理器数（$N \gg P$）时，合并局部和的串行开销项 $\frac{P^2}{2N^2} \to 0$，加速比趋近于理想的线性加速 $\text{Speedup} \to P$。</p>
-<h4>谁负责分解？（Slide 18）</h4>
-<ul>
-<li>在绝大多数情况下，分解由<strong>程序员</strong>负责。</li>
-<li><strong>自动并行化编译器的困境</strong>：对通用串行程序进行自动分解至今仍是极具挑战的研究难题。编译器必须精确分析程序并识别所有依赖；如果依赖关系取决于运行时输入数据（data-dependent，编译期未知），静态分析将束手无策。学界仅在简单规则循环嵌套（simple loop nests）上取得了一定成果，面向复杂通用代码的“魔法自动并行编译器”尚未实现。</li>
-</ul>
-<hr>
-<h3 id="33-阶段二分配assignmentslide-1923">3.3 阶段二：分配（Assignment）（Slide 19–23）</h3>
-<h4>分配的定义与目标（Slide 19–20）</h4>
-<ul>
-<li><strong>定义</strong>：将分解出的“任务（tasks，要做的事情）”指派给具体的“并行线程（threads，工作者 workers）”。</li>
-<li><strong>核心目标</strong>：
-<ol>
-<li><strong>负载均衡（Balance workload）</strong>：避免部分工作线程过早空闲；</li>
-<li><strong>降低通信开销（Reduce communication costs）</strong>：将共享数据的任务尽量分配给同一工作者。</li>
-</ol>
 </li>
-<li><strong>执行时机</strong>：既可在编译期/启动前<strong>静态分配（static）</strong>，也可在运行期间<strong>动态分配（dynamic）</strong>。</li>
-<li><strong>职责分工</strong>：虽然分解大多由程序员完成，但许多并行语言与运行时系统都会接管“分配”阶段的工作。</li>
+<li><strong>核心优化目标之一：加速比</strong>（Speedup）*
+<ul>
+<li>对于固定规模的计算问题，使用 $P$ 个处理器时的加速比定义为：</li>
 </ul>
-<h4>实例 1：ISPC 中的静态显式分配 vs 系统托管分配（Slide 21）</h4>
-<figure class="book-figure"><img src="../assets/images/06_progbasics_s21.png" alt="ISPC 中的任务分配对比（Slide 21）：左侧为程序员通过 `programCount` 与 `programIndex` 手动执行的静态交错分配；右侧通过 `foreach` 构造向系统暴露独立迭代，由 ISPC 编译器/运行时管理任务到程序实例的分配。" loading="lazy" /><figcaption>ISPC 中的任务分配对比（Slide 21）：左侧为程序员通过 <code>programCount</code> 与 <code>programIndex</code> 手动执行的静态交错分配；右侧通过 <code>foreach</code> 构造向系统暴露独立迭代，由 ISPC 编译器/运行时管理任务到程序实例的分配。</figcaption></figure>
-<p>左侧代码按循环迭代分解工作，并由<strong>程序员手动管理静态交错（interleaved）分配</strong>，将迭代以步长 <code>programCount</code> 交错分配给各 ISPC 程序实例：</p>
+</li>
+</ul>
+<p>\[\text{Speedup}(P\text{ processors}) = \frac{\text{Time}(1\text{ processor})}{\text{Time}(P\text{ processors})}\]</p>
+<ul>
+<li><strong>脚注 &lt;/strong&gt;*：并行化的其他目标还包括实现更高的资源效率（成本、芯片面积、功耗等），或者求解规模超出单台机器内存容量的更大问题。</li>
+</ul>
+<hr>
+<h3 id="slide-11-并行程序构建四步法全景图">Slide 11 · 并行程序构建四步法全景图</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-11.jpg" alt="Slide 11：并行程序构建四步法全景图" loading="lazy" /><figcaption>Slide 11：并行程序构建四步法全景图</figcaption></figure>
+<p>本页引用 Culler、Singh 与 Gupta 的经典并行编程架构图，展示从待解问题到物理硬件执行的四个核心阶段：</p>
+<ol>
+<li><strong>待解问题</strong>（Problem to solve）
+<ul>
+<li>经由 <strong>分解</strong>（Decomposition）$\longrightarrow$ 拆分为多个不同粒度的 <strong>子问题</strong>（Subproblems，亦称「任务 tasks」或「待做工作 work to do」，图中以宽度各异的圆角矩形表示）。</li>
+</ul>
+</li>
+<li><strong>子问题 / 任务</strong>
+<ul>
+<li>经由 <strong>分配</strong>（Assignment）$\longrightarrow$ 指派给一组 <strong>并行线程</strong>（Parallel Threads∗∗，亦称「工作者 workers」，图中以 8 个虚线方框表示）。</li>
+</ul>
+</li>
+<li><strong>并行线程 / 工作者</strong>
+<ul>
+<li>经由 <strong>编排</strong>（Orchestration）$\longrightarrow$ 组织为包含显式或隐式交互的 <strong>并行程序</strong>（Parallel program，即相互通信的线程集合，图中在 8 个虚线方框之间添加了错综复杂的有向通信箭头）。</li>
+</ul>
+</li>
+<li><strong>并行程序</strong>
+<ul>
+<li>经由 <strong>映射</strong>（Mapping）$\longrightarrow$ 落脚到 <strong>并行机器上的物理执行</strong>（Execution on parallel machine，图中以 4 个多核处理器核心结构示意图表示）。</li>
+</ul>
+</li>
+</ol>
+<ul>
+<li><strong>右下角核心提示</strong>：上述四个阶段的职责既可以由<strong>程序员</strong>承担，也可以由<strong>系统</strong>（编译器、运行时系统、硬件）承担，或者由二者共同分担！</li>
+<li><strong>脚注 ∗∗</strong>：此处选用「线程（Threads）」作为通用术语（I had to pick a term）。</li>
+<li><em>图源注记：改编自 Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-12-阶段一分解decomposition">Slide 12 · 阶段一：分解（Decomposition）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-12.jpg" alt="Slide 12：分解阶段的核心概念" loading="lazy" /><figcaption>Slide 12：分解阶段的核心概念</figcaption></figure>
+<ul>
+<li><strong>定义</strong>：将原始问题拆解为能够并行执行的若干任务（tasks）。
+<ul>
+<li>分解不必在运行前静态完成。</li>
+<li>在程序执行过程中，可以动态识别并产生新的任务。</li>
+</ul>
+</li>
+<li><strong>核心思想</strong>：至少创建足够数量的任务，以使目标机器上的所有执行单元都保持繁忙。</li>
+<li><strong>分解阶段的关键所在</strong>：<strong>识别依赖关系</strong>（或者说，识别依赖关系的缺失）。</li>
+</ul>
+<hr>
+<h3 id="slide-13-amdahl-定律依赖限制最大并行加速比">Slide 13 · Amdahl 定律：依赖限制最大并行加速比</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-13.jpg" alt="Slide 13：Amdahl 定律：依赖限制最大加速比" loading="lazy" /><figcaption>Slide 13：Amdahl 定律：依赖限制最大加速比</figcaption></figure>
+<ul>
+<li>设想你正在运行自己最常用的串行程序……</li>
+<li>令 $S$ 表示该串行程序执行时间中<strong>本质上必须串行</strong>（inherently sequential）的部分所占的比例（即由于数据依赖而无法并行执行的部分）。</li>
+<li>那么，通过并行执行所能获得的最大加速比必然满足：</li>
+</ul>
+<p>\[\text{Maximum Speedup} \le \frac{1}{S}\]</p>
+<hr>
+<h3 id="slide-14-简单案例二维图像两步计算的串行基准">Slide 14 · 简单案例：二维图像两步计算的串行基准</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-14.jpg" alt="Slide 14：二维图像两步计算的串行基准" loading="lazy" /><figcaption>Slide 14：二维图像两步计算的串行基准</figcaption></figure>
+<ul>
+<li><strong>问题设定</strong>：考虑对一幅 $N \times N$ 的像素图像（右侧示意图）执行两步计算：
+<ul>
+<li><strong>步骤 1</strong>（Step 1）：将所有像素的亮度翻倍（每个网格元素上的计算彼此完全独立）。</li>
+<li><strong>步骤 2</strong>（Step 2）：计算所有像素值的平均值。</li>
+</ul>
+</li>
+<li><strong>程序的串行实现</strong>：
+<ul>
+<li>两个步骤均需约 $N^2$ 的时间，因此总执行时间约为 $2N^2$。</li>
+</ul>
+</li>
+<li><strong>执行剖面图解析</strong>（左下角）：横轴为执行时间（Execution time），纵轴为并行度（Parallelism）。在串行实现中，并行度恒为 $1$：紫色矩形代表步骤 1（宽 $N^2$、高 $1$），紧接其后的绿色矩形代表步骤 2（宽 $N^2$、高 $1$）。</li>
+</ul>
+<hr>
+<h3 id="slide-15-第一次并行尝试使用-p-个处理器">Slide 15 · 第一次并行尝试（使用 $P$ 个处理器）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-15.jpg" alt="Slide 15：第一次并行尝试（仅并行化步骤 1）" loading="lazy" /><figcaption>Slide 15：第一次并行尝试（仅并行化步骤 1）</figcaption></figure>
+<ul>
+<li><strong>并行策略</strong>：
+<ul>
+<li><strong>步骤 1</strong>：<strong>并行执行</strong>，阶段 1 耗时为 $N^2 / P$。</li>
+<li><strong>步骤 2</strong>：<strong>串行执行</strong>，阶段 2 耗时为 $N^2$。</li>
+</ul>
+</li>
+<li><strong>整体性能分析</strong>：</li>
+</ul>
+<p>\[\text{Speedup} \le \frac{2n^2}{\dfrac{n^2}{p} + n^2}\]</p>
+<p>\[\text{Speedup} \le 2\]</p>
+<ul>
+<li><strong>执行剖面图对比</strong>（右侧上下两图）：
+<ul>
+<li><strong>上图（串行程序）</strong>：步骤 1（紫，宽 $N^2$、高 $1$）与步骤 2（绿，宽 $N^2$、高 $1$）顺次执行。</li>
+<li><strong>下图（并行程序）</strong>：步骤 1（紫）被压缩为宽 $N^2 / P$、高 $P$ 的窄高矩形，但步骤 2（绿）仍维持宽 $N^2$、高 $1$ 的长条。由于步骤 2 占据了原始工作量的一半，无论投入多少处理器 $P$，总加速比永远不可能超过 $2\times$。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-16-改进方案并行化步骤-2">Slide 16 · 改进方案：并行化步骤 2</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-16.jpg" alt="Slide 16：并行化步骤 2（局部和规约）" loading="lazy" /><figcaption>Slide 16：并行化步骤 2（局部和规约）</figcaption></figure>
+<ul>
+<li><strong>改进策略</strong>：
+<ul>
+<li><strong>步骤 1</strong>：并行执行，阶段 1 耗时为 $N^2 / P$。</li>
+<li><strong>步骤 2</strong>：先<strong>并行计算局部和</strong>（partial sums），再<strong>串行合并最终结果</strong>，阶段 2 耗时为 $N^2 / P + P$。</li>
+</ul>
+</li>
+<li><strong>整体性能分析</strong>：</li>
+</ul>
+<p>\[\text{Speedup} \le \frac{2n^2}{\dfrac{2n^2}{p} + p}\]</p>
+<ul>
+<li><strong>关键结论</strong>（Note）：当问题规模远大于处理器数量（$N \gg P$）时，$\text{speedup} \to P$。</li>
+<li><strong>执行剖面图解析</strong>（右下角）：
+<ul>
+<li>紫色矩形（步骤 1）与绿色矩形（步骤 2 的并行局部求和）均以满并行度 $P$ 运行，宽度各为 $N^2 / P$。</li>
+<li>末尾紧跟一个被红圈标出的窄矮黄色矩形，高度为 $1$、宽度为 $P$，标注为「<strong>额外开销：合并局部和</strong>」（overhead: combining the partial sums）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-17-amdahl-定律的一般形式与加速比曲线">Slide 17 · Amdahl 定律的一般形式与加速比曲线</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-17.jpg" alt="Slide 17：Amdahl 定律一般公式与加速比曲线" loading="lazy" /><figcaption>Slide 17：Amdahl 定律一般公式与加速比曲线</figcaption></figure>
+<ul>
+<li><strong>定义</strong>：令 $S$ 表示总工作量中本质上必须串行执行的比例。</li>
+<li><strong>通用公式</strong>：在 $P$ 个处理器上可达到的最大加速比由下式给出：</li>
+</ul>
+<p>\[\text{speedup} \le \frac{1}{s + \dfrac{1 - s}{p}}\]</p>
+<ul>
+<li><strong>曲线图解析</strong>：横轴为处理器数量（Processors，刻度 $0$ 至 $64$），纵轴为最大加速比（Max Speedup，刻度 $0$ 至 $40$），绘制了三条不同串行比例 $S$ 对应的理论加速比上限曲线：
+<ul>
+<li><strong>$S = 0.01$</strong>（$1\%$ 串行）：在 $64$ 个处理器上接近 $39\times$（极限渐近值为 $100\times$），加速比随核数增长仍保持明显上升。</li>
+<li><strong>$S = 0.05$</strong>（$5\%$ 串行）：在 $64$ 个处理器上仅约 $15.4\times$（极限渐近值为 $20\times$），增长明显趋缓。</li>
+<li><strong>$S = 0.1$</strong>（$10\%$ 串行）：在 $64$ 个处理器上已基本饱和于约 $8.8\times$（极限渐近值仅为 $10\times$），继续增加处理器几乎不再带来收益。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-18-分解谁来负责执行分解">Slide 18 · 分解：谁来负责执行分解？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-18.jpg" alt="Slide 18：分解职责归属与自动并行化编译器的挑战" loading="lazy" /><figcaption>Slide 18：分解职责归属与自动并行化编译器的挑战</figcaption></figure>
+<ul>
+<li><strong>谁负责执行分解？</strong>
+<ul>
+<li>在绝大多数情况下：由<strong>程序员</strong>负责。</li>
+</ul>
+</li>
+<li><strong>自动并行化面临的困境</strong>：对串行程序进行自动分解至今仍是一个极具挑战性的研究课题（在通用场景下极为困难）：
+<ul>
+<li>编译器必须能够精确分析整个程序并识别出所有依赖关系。</li>
+<li>若依赖关系取决于运行时输入数据（data dependent，在编译期不可知），编译器将难以静态判定。</li>
+<li>研究人员目前仅在简单规则循环嵌套（simple loop nests）上取得了一定程度的成功。</li>
+<li>面向复杂通用代码的「魔法自动并行化编译器」（magic parallelizing compiler）至今仍未实现。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-19-阶段二分配assignment位置示意">Slide 19 · 阶段二：分配（Assignment）位置示意</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-19.jpg" alt="Slide 19：四步法中的分配阶段" loading="lazy" /><figcaption>Slide 19：四步法中的分配阶段</figcaption></figure>
+<ul>
+<li>本页在并行程序构建四步法全景图中用红圈高亮标出第二阶段——<strong>分配</strong>（Assignment），即从「子问题 / 任务」过渡到「并行线程 / 工作者（workers）」的桥梁。</li>
+<li><em>脚注 ∗∗：沿用前文约定，以「线程（Threads）」作为工作者的统称</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-20-分配阶段的定义目标与职责分工">Slide 20 · 分配阶段的定义、目标与职责分工</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-20.jpg" alt="Slide 20：分配阶段的定义与核心目标" loading="lazy" /><figcaption>Slide 20：分配阶段的定义与核心目标</figcaption></figure>
+<ul>
+<li><strong>核心定义</strong>：将分解出的任务分配给具体的线程∗∗。
+<ul>
+<li>将「任务（tasks）」理解为<strong>待做的事情</strong>（things to do）。</li>
+<li>将「线程（threads）」理解为<strong>干活的工作者</strong>（workers）。</li>
+</ul>
+</li>
+<li><strong>核心目标</strong>：<strong>均衡工作负载</strong>（balance workload），同时<strong>降低通信开销</strong>（reduce communication costs）。</li>
+<li><strong>执行时机</strong>：既可以静态完成（statically），也可以在程序执行过程中动态完成（dynamically during execution）。</li>
+<li><strong>职责分工</strong>：尽管分解阶段通常仍由程序员承担，但许多并行编程语言与运行时系统已经接管了「分配」阶段的职责。</li>
+<li><em>脚注 ∗∗：这里仍暂用「线程」一词指代工作者，稍后会在具体示例中进一步阐明</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-21-ispc-中的任务分配示例手动静态-vs-系统托管">Slide 21 · ISPC 中的任务分配示例：手动静态 vs 系统托管</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-21.jpg" alt="Slide 21：ISPC 中的静态手动分配与 foreach 系统托管分配对比" loading="lazy" /><figcaption>Slide 21：ISPC 中的静态手动分配与 foreach 系统托管分配对比</figcaption></figure>
+<p>本页左右并排对比了在 ISPC 中实现泰勒级数求解 <code>sinx</code> 的两种分配写法：</p>
+<h4>左侧代码：程序员管理的静态交错分配</h4>
 <pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(
     uniform <span class="hljs-type">int</span> N,
     uniform <span class="hljs-type">int</span> terms,
@@ -247,11 +451,11 @@
         <span class="hljs-type">int</span> idx = i + programIndex;
         <span class="hljs-type">float</span> value = x[idx];
         <span class="hljs-type">float</span> numer = x[idx] * x[idx] * x[idx];
-        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3!</span>
+        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
         uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
 
         <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
-        { 
+        {
             value += sign * numer / denom;
             numer *= x[idx] * x[idx];
             denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>);
@@ -261,10 +465,17 @@
     }
 }
 </code></pre>
-<blockquote>
-<p><em>注：原始课件左侧末行写为 <code>result[i] = value;</code>（实为笔误，正确语义应写入 <code>result[idx] = value;</code>）。此处忠实保留原课件代码。</em></p>
-</blockquote>
-<p>右侧代码同样按循环迭代分解工作，但利用 <code>foreach</code> 语法将独立任务直接暴露给系统，由<strong>系统负责分配迭代到 ISPC 程序实例</strong>（该抽象为动态分配留出了空间，不过当前 ISPC 实现仍采用静态分配）：</p>
+<ul>
+<li><strong>分解方式</strong>：按循环迭代分解工作。</li>
+<li><strong>程序员管理的分配</strong>（Programmer-managed assignment）：
+<ul>
+<li><strong>静态分配</strong>（Static assignment）。</li>
+<li>以<strong>交错</strong>（interleaved）方式将循环迭代分配给各个 ISPC 程序实例（步长为 <code>programCount</code>，每个实例偏移量为 <code>programIndex</code>）。</li>
+</ul>
+</li>
+<li><em>校注：原课件左侧代码倒数第 3 行的 <code>result[i] = value;</code> 实为笔误，正确下标应为 <code>result[idx]</code>；此处按原课件逐字保留</em>。</li>
+</ul>
+<h4>右侧代码：利用 <code>foreach</code> 由系统管理分配</h4>
 <pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">sinx</span><span class="hljs-params">(
     uniform <span class="hljs-type">int</span> N,
     uniform <span class="hljs-type">int</span> terms,
@@ -275,11 +486,11 @@
     {
         <span class="hljs-type">float</span> value = x[i];
         <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
-        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;  <span class="hljs-comment">// 3!</span>
+        uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
         uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
 
         <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;=terms; j++)
-        { 
+        {
             value += sign * numer / denom;
             numer *= x[i] * x[i];
             denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>);
@@ -289,8 +500,18 @@
     }
 }
 </code></pre>
-<h4>实例 2：使用 Pthreads 的静态分块分配（Slide 22）</h4>
-<p>以下 <code>pthreads</code> 示例展示了<strong>程序员管理的静态分块（blocked）分配</strong>：将数组前半部分指派给新创建的子线程，后半部分由主线程执行：</p>
+<ul>
+<li><strong>分解方式</strong>：同样按循环迭代分解工作。</li>
+<li><strong>系统管理的分配</strong>（System-manages assignment）：
+<ul>
+<li>图中红框高亮的 <code>foreach</code> 语言结构直接向系统暴露了彼此独立的迭代工作。</li>
+<li>由系统负责管理迭代任务到 ISPC 程序实例的分配（该语言抽象为动态分配留出了空间，不过当前的 ISPC 实现仍采用静态分配）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-22-使用-pthreads-的静态分块分配示例">Slide 22 · 使用 Pthreads 的静态分块分配示例</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-22.jpg" alt="Slide 22：使用 Pthreads 的静态分块分配示例" loading="lazy" /><figcaption>Slide 22：使用 Pthreads 的静态分块分配示例</figcaption></figure>
 <pre><code class="hljs language-c"><span class="hljs-keyword">typedef</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span>
     <span class="hljs-type">int</span> N, terms;
     <span class="hljs-type">float</span>* x, *result;
@@ -300,6 +521,7 @@
 {
     <span class="hljs-type">pthread_t</span> thread_id;
     my_args args;
+
     args.N = N/<span class="hljs-number">2</span>;
     args.terms = terms;
     args.x = x;
@@ -310,6 +532,7 @@
 
     <span class="hljs-comment">// do work on second half of array in main thread</span>
     sinx(N - args.N, terms, x + args.N, result + args.N);
+
     pthread_join(thread_id, <span class="hljs-literal">NULL</span>);
 }
 
@@ -319,10 +542,19 @@
     sinx(args-&gt;N, args-&gt;terms, args-&gt;x, args-&gt;result); <span class="hljs-comment">// do work</span>
 }
 </code></pre>
-<blockquote>
-<p><em>注：原课件 <code>my_thread_start</code> 中指针变量定义为 <code>thread_args</code>，调用处简写为 <code>args-&gt;...</code>；且标准 <code>pthread_create</code> 回调签名返回 <code>void*</code>。此处按原课件伪代码保留。</em></p>
-</blockquote>
-<h4>实例 3：使用 ISPC Tasks 的动态分配（Slide 23）</h4>
+<ul>
+<li><strong>分解方式</strong>：按循环迭代分解工作。</li>
+<li><strong>程序员管理的分配</strong>：
+<ul>
+<li><strong>静态分配</strong>（Static assignment）。</li>
+<li>以<strong>分块</strong>（blocked）方式将迭代分配给各个 pthread（数组前半部分交由新派生的子线程处理，数组后半部分交由主线程处理）。</li>
+</ul>
+</li>
+<li><em>校注：原课件伪代码中 <code>my_thread_start</code> 返回类型简写为 <code>void</code>（标准 POSIX 接口为 <code>void*</code>），且内部变量名 <code>thread_args</code> 在下一行简写为 <code>args-&gt;...</code>；此处忠实保留原课件代码</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-23-使用-ispc-tasks-的动态分配">Slide 23 · 使用 ISPC Tasks 的动态分配</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-23.jpg" alt="Slide 23：使用 ISPC Tasks 实现运行时动态分配" loading="lazy" /><figcaption>Slide 23：使用 ISPC Tasks 实现运行时动态分配</figcaption></figure>
 <pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">foo</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* input,
          uniform <span class="hljs-type">float</span>* output,
          uniform <span class="hljs-type">int</span> N)</span>
@@ -331,126 +563,257 @@
     launch[<span class="hljs-number">100</span>] my_ispc_task(input, output, N);
 }
 </code></pre>
-<p>在此模式下，程序员仅通过 <code>launch[100]</code> 创建 100 个任务放入任务列表（<code>task 0, task 1, ..., task 99</code>），由 ISPC 运行时维护一个指向下一待执行任务的指针（<code>Next task ptr</code>）。工作线程（如 <code>Worker thread 0..3</code>）每当完成当前任务，就自动检查任务队列并为自己领取下一个未完成任务，从而实现<strong>运行时动态分配与负载均衡</strong>。</p>
-<hr>
-<h3 id="34-阶段三编排orchestrationslide-2425">3.4 阶段三：编排（Orchestration）（Slide 24–25）</h3>
-<p>编排阶段将分配好任务的并行线程组织为一个完整、高效且正确的<strong>通信并行程序</strong>，具体涵盖四项任务：</p>
-<ol>
-<li><strong>结构化通信（Structuring communication）</strong>；</li>
-<li><strong>添加必要的同步机制以维护依赖关系（Adding synchronization）</strong>；</li>
-<li><strong>在内存中合理组织数据结构（Organizing data structures in memory）</strong>；</li>
-<li><strong>调度任务执行顺序（Scheduling tasks）</strong>。</li>
-</ol>
-<p><strong>核心目标</strong>：降低通信与同步开销、保持数据引用的时空局部性（locality）、减少运行时额外开销。底层的硬件机器细节会深刻影响编排决策——例如，若目标机器的同步原语代价极高，程序就应当更稀疏地使用同步。</p>
-<hr>
-<h3 id="35-阶段四硬件映射mapping-to-hardware与计算数据划分视角slide-2628">3.5 阶段四：硬件映射（Mapping to Hardware）与计算/数据划分视角（Slide 26–28）</h3>
-<h4>映射到硬件执行单元（Slide 26–27）</h4>
-<p>映射阶段负责将逻辑上的“线程（workers）”绑定到具体的物理硬件执行单元，其执行主体因系统层级而异：</p>
 <ul>
-<li><strong>示例 1（操作系统映射）</strong>：OS 将 <code>pthread</code> 映射到某个 CPU 核心的硬件执行上下文（HW execution context）。</li>
-<li><strong>示例 2（编译器映射）</strong>：编译器将 ISPC 程序实例（program instances）映射到 CPU 的 SIMD 向量指令通道（vector instruction lanes）。</li>
-<li><strong>示例 3（硬件映射）</strong>：GPU 硬件调度器将 CUDA 线程块（thread blocks）映射到各个 GPU 核心（SM）。</li>
+<li><strong>运行时职责</strong>：ISPC 运行时负责将任务动态分配给工作线程（ISPC runtime assign tasks to worker threads）。</li>
+<li><strong>图示解析</strong>：
+<ul>
+<li>中部绘制了一个包含 100 个待执行任务的任务列表（<code>List of tasks: task 0, task 1, task 2, task 3, task 4, ..., task 99</code>），上方有一个红色向下箭头指向 <code>task 4</code>，标注为「下一任务指针」（<code>Next task ptr</code>），表示前 4 个任务已被领取。</li>
+<li>底部为 4 个工作线程方框（<code>Worker thread 0</code> 至 <code>Worker thread 3</code>）。</li>
 </ul>
-<p>两类值得重点关注的映射权衡策略：</p>
-<ul>
-<li><strong>将协作紧密的相关线程映射到同一处理器</strong>：最大化缓存局部性与片上数据共享，最小化跨核通信与同步成本。</li>
-<li><strong>将互补的无关线程映射到同一处理器</strong>：例如将一个<strong>带宽受限（bandwidth limited）</strong>线程与一个<strong>计算受限（compute limited）</strong>线程共置在同一处理器上，以提高硬件功能单元与内存总线的综合利用率。</li>
-</ul>
-<h4>分解计算还是分解数据？（Slide 28）</h4>
-<p>通常情况下，一个问题之所以计算量大、需要并行化，正是因为它需要操作海量数据。</p>
-<ul>
-<li>尽管前文将并行化描述为“划分计算”，但在规则数据结构（如 $N \times N$ 矩阵/网格）问题中，将其视为<strong>划分数据（计算随数据走，computations go with the data）</strong>往往同样自然且等价。</li>
-<li>然而，在许多复杂应用中，待做任务与数据之间的对应关系并不清晰（例如动态任务树或图搜索），此时从“划分计算”的视角切入会更加直接。</li>
+</li>
+<li><strong>分配策略</strong>（Assignment policy）：每当工作线程完成当前手头的任务后，便会自动检查任务列表，并为自己领取下一个尚未完成的任务。</li>
 </ul>
 <hr>
-<h2 id="4-完整案例剖析二维网格-pde-求解器2d-grid-solver">4. 完整案例剖析：二维网格 PDE 求解器（2D Grid Solver）</h2>
-<p>以下以 Culler、Singh 与 Gupta 教材中的经典二维偏微分方程（PDE）迭代求解器为例，完整走通并行化四步法，并横跨三大编程模型逐一实现（Slide 29–62）。</p>
-<h3 id="41-串行-gauss-seidel-求解算法slide-3031">4.1 串行 Gauss-Seidel 求解算法（Slide 30–31）</h3>
-<p>问题定义：在一个 $(N+2) \times (N+2)$ 的二维网格上（内部包含 $N \times N$ 个待求解点，最外圈为固定边界条件），反复执行 <strong>Gauss-Seidel 迭代扫描</strong>，直至网格数值变化量低于收敛阈值 <code>TOLERANCE</code>。每个内部网格点的五点模板（5-point stencil）更新公式为：</p>
-<p>\[A[i,j] \leftarrow 0.2 \times \big(A[i,j] + A[i,j-1] + A[i-1,j] + A[i,j+1] + A[i+1,j]\big)\]</p>
-<p>串行 C 风格伪代码如下（Slide 31）：</p>
+<h3 id="slide-24-阶段三编排orchestration位置示意">Slide 24 · 阶段三：编排（Orchestration）位置示意</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-24.jpg" alt="Slide 24：四步法中的编排阶段" loading="lazy" /><figcaption>Slide 24：四步法中的编排阶段</figcaption></figure>
+<ul>
+<li>本页在并行程序构建四步法全景图中用红圈高亮标出第三阶段——<strong>编排</strong>（Orchestration），即将分配好任务的独立并行线程组织为彼此协同通信的完整并行程序。</li>
+</ul>
+<hr>
+<h3 id="slide-25-编排阶段的核心内容与硬件影响">Slide 25 · 编排阶段的核心内容与硬件影响</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-25.jpg" alt="Slide 25：编排阶段涵盖的工作、目标与机器细节影响" loading="lazy" /><figcaption>Slide 25：编排阶段涵盖的工作、目标与机器细节影响</figcaption></figure>
+<ul>
+<li><strong>编排涵盖的四项核心任务</strong>（Involves）：
+<ul>
+<li><strong>结构化通信</strong>（Structuring communication）；</li>
+<li><strong>在必要处添加同步机制以维护依赖关系</strong>（Adding synchronization to preserve dependencies if necessary）；</li>
+<li><strong>在内存中合理组织数据结构</strong>（Organizing data structures in memory）；</li>
+<li><strong>调度任务的执行顺序</strong>（Scheduling tasks）。</li>
+</ul>
+</li>
+<li><strong>核心目标</strong>（Goals）：降低通信与同步开销、保持数据引用的局部性（locality of data reference）、减少额外运行时开销等。</li>
+<li><strong>底层硬件的影响</strong>：目标机器的体系结构细节会深刻影响上述众多决策——例如，若某台机器上的同步原语代价极高，程序员就应当更稀疏地使用同步。</li>
+</ul>
+<hr>
+<h3 id="slide-26-阶段四映射到硬件mapping-to-hardware位置示意">Slide 26 · 阶段四：映射到硬件（Mapping to hardware）位置示意</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-26.jpg" alt="Slide 26：四步法中的硬件映射阶段" loading="lazy" /><figcaption>Slide 26：四步法中的硬件映射阶段</figcaption></figure>
+<ul>
+<li>本页在并行程序构建四步法全景图中用红圈高亮标出第四阶段——<strong>映射</strong>（Mapping），即将并行程序中的逻辑线程映射到并行机器的物理硬件执行单元上。</li>
+</ul>
+<hr>
+<h3 id="slide-27-映射到硬件跨层示例与调度权衡">Slide 27 · 映射到硬件：跨层示例与调度权衡</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-27.jpg" alt="Slide 27：硬件映射的典型实例与策略权衡" loading="lazy" /><figcaption>Slide 27：硬件映射的典型实例与策略权衡</figcaption></figure>
+<ul>
+<li><strong>定义</strong>：将逻辑上的「线程（workers）」映射到具体的硬件执行单元（hardware execution units）。</li>
+<li><strong>三个不同系统层级的映射实例</strong>：
+<ul>
+<li><strong>示例 1：由操作系统完成映射</strong>——例如，操作系统将 <code>pthread</code> 映射到某个 CPU 核心的硬件执行上下文（HW execution context）。</li>
+<li><strong>示例 2：由编译器完成映射</strong>——将 ISPC 程序实例（program instances）映射到 CPU 的 SIMD 向量指令通道（vector instruction lanes）。</li>
+<li><strong>示例 3：由硬件完成映射</strong>——（如上周课程所述）GPU 硬件调度器将 CUDA 线程块（thread blocks）映射到各个 GPU 核心。</li>
+</ul>
+</li>
+<li><strong>值得关注的两类映射决策权衡</strong>：
+<ul>
+<li><strong>将相关的协作线程放置在同一处理器上</strong>：最大化缓存局部性与片上数据共享，最小化跨处理器通信与同步成本。</li>
+<li><strong>将无关的互补线程放置在同一处理器上</strong>：例如一个线程受限于内存带宽（bandwidth limited），另一个线程受限于算力（compute limited），将二者共置可更充分地利用硬件资源。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-28-思考分解计算还是分解数据">Slide 28 · 思考：分解计算还是分解数据？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-28.jpg" alt="Slide 28：分解计算与分解数据的双重视角" loading="lazy" /><figcaption>Slide 28：分解计算与分解数据的双重视角</figcaption></figure>
+<ul>
+<li><strong>图示</strong>：上方再次展示 $N \times N$ 的二维图像数据网格。</li>
+<li><strong>核心观点</strong>：
+<ul>
+<li>通常情况下，一个问题之所以需要大量计算（因而需要并行化），正是因为它涉及处理海量数据。</li>
+<li>前文将并行化程序的过程描述为<strong>划分计算</strong>（partitioning computation）的行为。</li>
+<li>在许多场景下，将其视为<strong>划分数据</strong>（partitioning data，即「计算随数据走」，computations go with the data）同样完全合理且等价。</li>
+<li>然而，仍有许多计算问题中，待完成的工作（「任务」）与数据之间的对应关系并不清晰；在这些场景下，从「划分计算」的视角来思考会更加自然。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="4-实战案例二维网格-pde-求解器与依赖重构">4. 实战案例：二维网格 PDE 求解器与依赖重构</h2>
+<h3 id="slide-29-章节过渡一个完整的并行编程实例">Slide 29 · 章节过渡：一个完整的并行编程实例</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-29.jpg" alt="Slide 29：并行编程实例章节封面" loading="lazy" /><figcaption>Slide 29：并行编程实例章节封面</figcaption></figure>
+<ul>
+<li>本节标题页：<strong>一个并行编程示例</strong>（A parallel programming example）。接下来将以经典的二维网格求解器为例，完整走通分解、分配、编排，并分别用数据并行、共享地址空间和消息传递三种模型加以实现。</li>
+</ul>
+<hr>
+<h3 id="slide-30-二维网格偏微分方程pde求解器问题定义">Slide 30 · 二维网格偏微分方程（PDE）求解器问题定义</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-30.jpg" alt="Slide 30：二维网格 PDE 求解器与五点模板更新" loading="lazy" /><figcaption>Slide 30：二维网格 PDE 求解器与五点模板更新</figcaption></figure>
+<ul>
+<li><strong>问题描述</strong>：在一个 $(N+2) \times (N+2)$ 的二维网格上求解偏微分方程（PDE）。</li>
+<li><strong>迭代解法</strong>：在网格上反复执行 <strong>Gauss-Seidel 扫描</strong>（Gauss-Seidel sweeps），直至达到收敛条件。</li>
+<li><strong>五点模板更新公式</strong>：</li>
+</ul>
+<pre><code class="hljs language-c">A[i,j] = <span class="hljs-number">0.2</span> * (A[i,j] + A[i,j<span class="hljs-number">-1</span>] + A[i<span class="hljs-number">-1</span>,j]
+                + A[i,j+<span class="hljs-number">1</span>] + A[i+<span class="hljs-number">1</span>,j]);
+</code></pre>
+<ul>
+<li><strong>图示解析</strong>：虚线框内为待更新的 $N \times N$ 内部网格点，虚线框外的一圈黑点为固定边界条件。左上角高亮展示了一个待更新的橙色内部点及其上、下、左、右 4 个蓝色相邻网格点（4 条箭头指向中心橙色点），直观呈现五点模板的数据依赖。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-31-网格求解器的串行算法伪代码">Slide 31 · 网格求解器的串行算法伪代码</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-31.jpg" alt="Slide 31：网格求解器的串行类 C 伪代码" loading="lazy" /><figcaption>Slide 31：网格求解器的串行类 C 伪代码</figcaption></figure>
+<ul>
+<li><strong>副标题</strong>：下方给出串行算法的类 C 伪代码（C-like pseudocode for sequential algorithm is provided below）。</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">const</span> <span class="hljs-type">int</span> n;
 <span class="hljs-type">float</span>* A;                    <span class="hljs-comment">// assume allocated to grid of N+2 x N+2 elements</span>
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">(<span class="hljs-type">float</span>* A)</span> {
+
     <span class="hljs-type">float</span> diff, prev;
     <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
 
     <span class="hljs-keyword">while</span> (!done) {                       <span class="hljs-comment">// outermost loop: iterations</span>
-        diff = <span class="hljs-number">0.f</span>;                      
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;n i++) {            <span class="hljs-comment">// iterate over non-border points of grid</span>
+        diff = <span class="hljs-number">0.f</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;n i++) {          <span class="hljs-comment">// iterate over non-border points of grid</span>
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;n; j++) {
                 prev = A[i,j];
                 A[i,j] = <span class="hljs-number">0.2f</span> * (A[i,j] + A[i,j<span class="hljs-number">-1</span>] + A[i<span class="hljs-number">-1</span>,j] +
                                  A[i,j+<span class="hljs-number">1</span>] + A[i+<span class="hljs-number">1</span>,j]);
-                diff += <span class="hljs-built_in">fabs</span>(A[i,j] - prev);    <span class="hljs-comment">// compute amount of change</span>
+                diff += <span class="hljs-built_in">fabs</span>(A[i,j] - prev);  <span class="hljs-comment">// compute amount of change</span>
             }
         }
-        <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)         <span class="hljs-comment">// quit if converged</span>
+
+        <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)       <span class="hljs-comment">// quit if converged</span>
             done = <span class="hljs-literal">true</span>;
     }
 }
 </code></pre>
-<blockquote>
-<p><em>注：原课件第 10 行循环条件写作 <code>for (int i=1; i&lt;n i++)</code>（省略了分号，且严格来说 $N \times N$ 内部点对应索引 $1 \dots N$，即 <code>&lt;= n</code> 或 <code>&lt; n+1</code>）。</em></p>
-</blockquote>
-<hr>
-<h3 id="42-第一步识别依赖与算法重构从对角线波前到红黑着色slide-3238">4.2 第一步：识别依赖与算法重构——从对角线波前到红黑着色（Slide 32–38）</h3>
-<h4>原始 Gauss-Seidel 的真依赖链（Slide 32–33）</h4>
-<p>在按行优先顺序原地（in-place）更新 <code>A[i,j]</code> 时：</p>
 <ul>
-<li>同一行中，每个元素依赖其<strong>左侧</strong>刚更新完的元素 <code>A[i,j-1]</code>；</li>
-<li>同一列中，每个元素依赖其<strong>上方</strong>刚更新完的元素 <code>A[i-1,j]</code>。</li>
+<li><em>校注：原课件外层 <code>for</code> 循环中写作 <code>for (int i=1; i&lt;n i++)</code>（遗漏了分号，且完整遍历 $N \times N$ 内部点时上界应为 <code>&lt;= n</code> 或 <code>&lt; n+1</code>）；此处忠实按原课件保留</em>。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/06_progbasics_s33.png" alt="识别二维网格求解器的依赖关系（Slide 33）：红色箭头表示行内从左到右、列内从上到下的真数据依赖，蓝色斜线标出了可以并行执行的反对角线（anti-diagonals）。" loading="lazy" /><figcaption>识别二维网格求解器的依赖关系（Slide 33）：红色箭头表示行内从左到右、列内从上到下的真数据依赖，蓝色斜线标出了可以并行执行的反对角线（anti-diagonals）。</figcaption></figure>
-<p>由此可见，沿着<strong>反对角线（diagonals）</strong>方向存在相互独立的网格点：</p>
+<hr>
+<h3 id="slide-32-第一步识别依赖关系问题分解阶段">Slide 32 · 第一步：识别依赖关系（问题分解阶段）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-32.jpg" alt="Slide 32：识别原始 Gauss-Seidel 扫描中的行列真数据依赖" loading="lazy" /><figcaption>Slide 32：识别原始 Gauss-Seidel 扫描中的行列真数据依赖</figcaption></figure>
 <ul>
-<li><strong>优点</strong>：确实存在并行性！潜在实现策略为：（1）将同一条对角线上的网格单元划分为任务；（2）并行更新这些单元；（3）完成后推进到下一条对角线。</li>
-<li><strong>缺点</strong>：这种独立工作极难高效利用：
+<li><strong>依赖关系分析</strong>：在按行优先顺序原地更新数组 <code>A</code> 时：
 <ul>
-<li>在扫描的起始和末尾阶段，对角线极短，<strong>并行度严重不足</strong>；</li>
-<li>每完成一条对角线就必须进行一次全局同步，<strong>同步过于频繁</strong>（单次扫描多达 $2N-1$ 次同步）。</li>
+<li><strong>每一行中的每个元素都依赖于其左侧相邻元素</strong>（Each row element depends on element to left，即 <code>A[i,j-1]</code> 在本轮扫描中已先被更新）。</li>
+<li><strong>每一列中的每个元素都依赖于其上方前一行对应元素</strong>（课件原文写为 Each column depends on previous column / 图中红色竖直向下箭头明确表明每个节点依赖其正上方节点 <code>A[i-1,j]</code>）。</li>
+</ul>
+</li>
+<li><strong>图示解析</strong>：在 $N \times N$ 内部网格上布满向右和向下的红色有向箭头，刻画了逐点更新时严格的数据流依赖网络。</li>
+</ul>
+<hr>
+<h3 id="slide-33-识别依赖沿反对角线的并行性与局限">Slide 33 · 识别依赖：沿反对角线的并行性与局限</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-33.jpg" alt="Slide 33：沿反对角线的独立工作及其局限性" loading="lazy" /><figcaption>Slide 33：沿反对角线的独立工作及其局限性</figcaption></figure>
+<ul>
+<li><strong>核心发现</strong>（红色标题）：<strong>沿着反对角线方向存在彼此独立的工作！</strong>（There is independent work along the diagonals!）
+<ul>
+<li>图中在原有红色依赖箭头网络上叠加了多条蓝色的左下—右上斜线（反对角线），处于同一条蓝线上的网格点之间不存在相互依赖。</li>
+</ul>
+</li>
+<li><strong>有利之处</strong>（Good）：并行性确实存在！</li>
+<li><strong>一种可能的实现策略</strong>：
+<ol>
+<li>将同一条对角线上的网格单元划分为独立任务；</li>
+<li>并行更新这些网格单元的值；</li>
+<li>当前对角线全部更新完毕后，推进至下一条对角线。</li>
+</ol>
+</li>
+<li><strong>不利之处</strong>（Bad）：这种独立工作很难高效利用：
+<ul>
+<li>在计算扫描的开始与结束阶段，对角线长度极短，<strong>可用并行度很低</strong>；</li>
+<li><strong>同步过于频繁</strong>（每完成一条对角线就需要同步一次）。</li>
 </ul>
 </li>
 </ul>
-<h4>借助领域知识重构算法：红黑着色（Red-Black Coloring）（Slide 34–35）</h4>
-<p>核心思想：<strong>通过改变算法，使其更适合并行化</strong>。</p>
+<hr>
+<h3 id="slide-34-换个思路通过重构算法简化并行化">Slide 34 · 换个思路：通过重构算法简化并行化</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-34.jpg" alt="Slide 34：通过改变算法使问题更易于并行化" loading="lazy" /><figcaption>Slide 34：通过改变算法使问题更易于并行化</figcaption></figure>
 <ul>
-<li>改变网格单元的更新顺序：新算法仍然迭代收敛到（近似）相同的解，只是收敛轨迹与中间浮点数值有所不同，最终依然满足误差阈值要求。</li>
-<li><strong>关键洞察</strong>：我们必须具备求解线性方程组的 Gauss-Seidel 方法的<strong>领域知识（domain knowledge）</strong>，才能确认这种重排对应用而言在数学上是合法且允许的。</li>
+<li><strong>核心思路</strong>：通过<strong>改变算法本身</strong>，将其转化为更适合并行化的版本，从而大幅提升性能。
+<ul>
+<li>具体做法：改变网格单元的更新顺序。</li>
+<li>新算法依然会迭代收敛到（近似）相同的解，只是收敛路径有所不同。</li>
+<li>注意：迭代过程中计算出的中间浮点数值会与原串行顺序不同，但最终结果仍然会收敛至允许的误差阈值（error threshold）之内。</li>
+<li><strong>领域知识的重要性</strong>：确实，我们需要具备求解线性方程组的 <strong>Gauss-Seidel 方法</strong> 这一领域知识，才能判断这种更新顺序的重排对该应用而言是数学上合法且允许的。</li>
 </ul>
-<p><strong>红黑着色策略（Slide 35）</strong>：将二维网格按国际象棋棋盘格交替染为<strong>红（Red）</strong>与<strong>黑（Black）</strong>两色（任何红点的上下左右 4 个邻点全为黑点，反之亦然）：</p>
-<ol>
-<li>并行更新<strong>所有红点</strong>（彼此无任何依赖）；</li>
-<li>待所有红点更新完毕后，并行更新<strong>所有黑点</strong>（严格满足黑点对红点新值的依赖）；</li>
-<li>重复上述过程直至收敛。</li>
-</ol>
-<h4>分配方案与通信量对比（Slide 36–38）</h4>
-<p>在红黑求解器中，每次完整迭代的数据流与依赖关系如下（Slide 37）：</p>
-<ol>
-<li>并行执行红点更新；</li>
-<li>等待所有处理器完成更新（Wait）；</li>
-<li>将更新后的红点数据通信给其他处理器；</li>
-<li>并行执行黑点更新；</li>
-<li>等待所有处理器完成更新（Wait）；</li>
-<li>将更新后的黑点数据通信给其他处理器；</li>
-<li>重复执行。</li>
-</ol>
-<p>对于如何将网格单元分配给各个处理器（如按行交错分配 vs 按连续行块/二维块分配，Slide 36、38）：</p>
-<ul>
-<li><strong>哪一种更好？</strong> 取决于目标运行系统的硬件特征。</li>
-<li><strong>通信量对比（Slide 38）</strong>：<strong>分块分配（Blocked assignment）</strong>比交错分配需要跨处理器传输少得多的边界数据——因为块内部元素的邻居大多位于同一处理器本地，只有区块边界上的元素才需要发送给相邻处理器。</li>
+</li>
 </ul>
 <hr>
-<h3 id="43-数据并行模型实现slide-3940">4.3 数据并行模型实现（Slide 39–40）</h3>
-<p>以下是二维网格求解器的<strong>数据并行</strong>伪代码（为简化展示，仅写出红点更新部分）：</p>
-<pre><code class="hljs language-c"><span class="hljs-type">const</span> <span class="hljs-type">int</span> n;                         
+<h3 id="slide-35-新方法基于红黑着色重排网格更新顺序">Slide 35 · 新方法：基于红黑着色重排网格更新顺序</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-35.jpg" alt="Slide 35：红黑着色网格更新策略" loading="lazy" /><figcaption>Slide 35：红黑着色网格更新策略</figcaption></figure>
+<ul>
+<li><strong>图示解析</strong>：整个 $(N+2) \times (N+2)$ 网格按国际象棋棋盘格交替染为<strong>红色</strong>与<strong>黑色</strong>。观察左上角任意一个红点，指向它的上、下、左、右 4 个邻居全部为黑点；反之，任意一个黑点的 4 个邻居也全部为红点。</li>
+<li><strong>并行迭代步骤</strong>：
+<ol>
+<li><strong>并行更新所有红点</strong>（Update all red cells in parallel，红点之间零依赖）；</li>
+<li>待所有红点更新完成后，<strong>并行更新所有黑点</strong>（Update all black cells in parallel，严格尊重黑点对最新红点值的依赖）；</li>
+<li>不断重复上述两步，直至算法收敛（Repeat until convergence）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-36-工作分配方案对比分块分配-vs-交错分配">Slide 36 · 工作分配方案对比：分块分配 vs 交错分配</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-36.jpg" alt="Slide 36：分块分配与交错分配方案对比" loading="lazy" /><figcaption>Slide 36：分块分配与交错分配方案对比</figcaption></figure>
+<ul>
+<li><strong>图示解析</strong>（以 12 行网格分配给 4 个处理器 <code>P1</code>–<code>P4</code> 为例）：
+<ul>
+<li><strong>左侧：分块分配</strong>（Blocked Assignment）：每个处理器分得连续的 3 行——<code>P1</code> 负责第 1–3 行，<code>P2</code> 负责第 4–6 行，<code>P3</code> 负责第 7–9 行，<code>P4</code> 负责第 10–12 行。</li>
+<li><strong>右侧：交错分配</strong>（Interleaved Assignment）：按行循环轮流分配——第 1、5、9 行归 <code>P1</code>，第 2、6、10 行归 <code>P2</code>，第 3、7、11 行归 <code>P3</code>，第 4、8、12 行归 <code>P4</code>。</li>
+</ul>
+</li>
+<li><strong>关键提问</strong>：哪一种分配方式更好？这真的重要吗？（Which is better? Does it matter?）</li>
+<li><strong>回答</strong>：取决于运行该程序的目标计算机系统（it depends on the system this program is running on）。</li>
+</ul>
+<hr>
+<h3 id="slide-37-审视红黑求解器的依赖关系与数据流">Slide 37 · 审视红黑求解器的依赖关系与数据流</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-37.jpg" alt="Slide 37：红黑求解器每次迭代的数据流与同步步骤" loading="lazy" /><figcaption>Slide 37：红黑求解器每次迭代的数据流与同步步骤</figcaption></figure>
+<ul>
+<li><strong>单次完整迭代的 7 个步骤</strong>：
+<ol>
+<li>并行执行红点更新；</li>
+<li>等待所有处理器完成红点更新（Wait）；</li>
+<li><strong>将更新后的红点数据通信给其他处理器</strong>（红色高亮）；</li>
+<li>并行执行黑点更新；</li>
+<li>等待所有处理器完成黑点更新（Wait）；</li>
+<li><strong>将更新后的黑点数据通信给其他处理器</strong>（红色高亮）；</li>
+<li>重复上述过程。</li>
+</ol>
+</li>
+<li><strong>右侧执行时序图解析</strong>：4 条向下的黑色粗箭头代表处理器 <code>P1</code>、<code>P2</code>、<code>P3</code>、<code>P4</code> 的时间线。依次穿过灰色横条 <code>Compute red cells</code>、黄色同步条 <code>Wait</code>、相邻处理器间交叉的红色双向数据交换箭头、灰色横条 <code>Compute black cells</code>、第二个黄色同步条 <code>Wait</code>，以及相邻处理器间交叉的黑色双向数据交换箭头。</li>
+</ul>
+<hr>
+<h3 id="slide-38-不同分配方案引发的通信量对比">Slide 38 · 不同分配方案引发的通信量对比</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-38.jpg" alt="Slide 38：分块分配与交错分配的通信量对比" loading="lazy" /><figcaption>Slide 38：分块分配与交错分配的通信量对比</figcaption></figure>
+<ul>
+<li><strong>图例说明</strong>：灰色阴影条代表<strong>每次迭代中必须发送给处理器 <code>P2</code> 的数据</strong>（data that must be sent to P2 each iteration）。</li>
+<li><strong>定量对比</strong>：
+<ul>
+<li><strong>左侧（分块分配）</strong>：<code>P2</code> 拥有连续的第 4–6 行，其内部第 5 行的上下邻居全在 <code>P2</code> 本地，唯有边界处需要邻居数据——因此每轮迭代仅需接收 <strong>2 行</strong>数据（<code>P1</code> 的最底行与 <code>P3</code> 的最顶行）。</li>
+<li><strong>右侧（交错分配）</strong>：<code>P2</code> 拥有的每一行（第 2、6、10 行）的上下紧邻行全部分属 <code>P1</code> 和 <code>P3</code>——因此每轮迭代必须接收高达 <strong>6 行</strong>数据（<code>P1</code> 的全部 3 行与 <code>P3</code> 的全部 3 行）。</li>
+</ul>
+</li>
+<li><strong>核心结论</strong>：<strong>分块分配</strong>（Blocked assignment）在处理器之间需要通信传输的数据量远少于交错分配。</li>
+</ul>
+<hr>
+<h2 id="5-数据并行模型实现">5. 数据并行模型实现</h2>
+<h3 id="slide-39-章节过渡求解器的数据并行表达">Slide 39 · 章节过渡：求解器的数据并行表达</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-39.jpg" alt="Slide 39：数据并行模型实现章节封面" loading="lazy" /><figcaption>Slide 39：数据并行模型实现章节封面</figcaption></figure>
+<ul>
+<li>本节标题页：<strong>求解器的数据并行表达</strong>（Data-parallel expression of solver）。</li>
+</ul>
+<hr>
+<h3 id="slide-40-二维网格求解器的数据并行伪代码">Slide 40 · 二维网格求解器的数据并行伪代码</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-40.jpg" alt="Slide 40：二维网格求解器的数据并行实现与四步法对应关系" loading="lazy" /><figcaption>Slide 40：二维网格求解器的数据并行实现与四步法对应关系</figcaption></figure>
+<ul>
+<li><strong>注记</strong>：为简化伪代码展示，此处仅写出红点更新部分（just showing red-cell update）。</li>
+</ul>
+<pre><code class="hljs language-c"><span class="hljs-type">const</span> <span class="hljs-type">int</span> n;
 <span class="hljs-type">float</span>* A = allocate(n+<span class="hljs-number">2</span>, n+<span class="hljs-number">2</span>));   <span class="hljs-comment">// allocate grid</span>
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">(<span class="hljs-type">float</span>* A)</span> {
+
     <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
     <span class="hljs-type">float</span> diff = <span class="hljs-number">0.f</span>;
-
     <span class="hljs-keyword">while</span> (!done) {
         for_all (red cells (i,j)) {
             <span class="hljs-type">float</span> prev = A[i,j];
@@ -458,31 +821,51 @@
                              A[i+<span class="hljs-number">1</span>,j] + A[i,j+<span class="hljs-number">1</span>]);
             reduceAdd(diff, <span class="hljs-built_in">abs</span>(A[i,j] - prev));
         }
+
         <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)
-            done = <span class="hljs-literal">true</span>;    
+            done = <span class="hljs-literal">true</span>;
     }
 }
 </code></pre>
-<p>从四步法视角审视该实现：</p>
 <ul>
-<li><strong>分解（Decomposition）</strong>：由程序员通过 <code>for_all</code> 显式指明——每个独立网格元素构成一份独立任务。</li>
-<li><strong>分配（Assignment）</strong>：完全抽象隐藏，交由系统决定（程序员甚至无需指定）。</li>
-<li><strong>编排（Orchestration）</strong>：由系统自动处理：
+<li><strong>右侧红字四步法标注解析</strong>：
 <ul>
-<li><code>for_all</code> 代码块结束处存在一个<strong>隐式屏障（implicit wait）</strong>，确保所有工作线程完成后再回到串行控制流；</li>
-<li>使用系统内置通信原语 <code>reduceAdd</code> 完成全局误差累加规约。</li>
+<li><strong>分解</strong>（Decomposition，红框指向 <code>for_all (red cells (i,j))</code>）：每个独立的网格元素构成一份独立的工作任务。</li>
+<li><strong>分配</strong>（Assignment）：<code>???</code>——完全对程序员隐藏，由底层系统自主决定。</li>
+<li><strong>编排——内置通信原语</strong>（红箭头指向 <code>reduceAdd</code>）：由系统自动处理（使用系统内置的规约通信原语 <code>reduceAdd</code>）。</li>
+<li><strong>编排——隐式同步屏障</strong>（红箭头指向 <code>for_all</code> 闭合花括号 <code>}</code>）：由系统自动处理——<code>for_all</code> 代码块的结束处隐含一次全局等待（implicit wait），确保所有工作线程执行完毕后才返回至串行控制流。</li>
+</ul>
+</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h2 id="6-共享地址空间spmd模型实现与同步优化">6. 共享地址空间（SPMD）模型实现与同步优化</h2>
+<h3 id="slide-41-章节过渡共享地址空间spmd-线程表达">Slide 41 · 章节过渡：共享地址空间（SPMD 线程）表达</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-41.jpg" alt="Slide 41：共享地址空间模型实现章节封面" loading="lazy" /><figcaption>Slide 41：共享地址空间模型实现章节封面</figcaption></figure>
+<ul>
+<li>本节标题页：<strong>求解器的共享地址空间（结合 SPMD 线程）表达</strong>（Shared address space (with SPMD threads) expression of solver）。</li>
+</ul>
+<hr>
+<h3 id="slide-42-共享地址空间与-spmd-执行模型中的同步原语">Slide 42 · 共享地址空间与 SPMD 执行模型中的同步原语</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-42.jpg" alt="Slide 42：共享地址空间 SPMD 模型的同步原语" loading="lazy" /><figcaption>Slide 42：共享地址空间 SPMD 模型的同步原语</figcaption></figure>
+<ul>
+<li><strong>副标题</strong>：SPMD（单程序多数据）执行模型（SPMD execution model）。</li>
+<li><strong>核心要点</strong>：
+<ul>
+<li><strong>程序员必须显式负责同步</strong>（Programmer is responsible for synchronization）。</li>
+<li><strong>两类最常用的同步原语</strong>：
+<ul>
+<li><strong>锁</strong>（Locks）：提供互斥（mutual exclusion）机制，保证同一时刻最多只有一个线程进入临界区（critical region）。</li>
+<li><strong>屏障</strong>（Barriers）：阻塞等待，直到所有参与线程均到达该同步点。</li>
 </ul>
 </li>
 </ul>
-<hr>
-<h3 id="44-共享地址空间spmd-线程模型实现slide-4152">4.4 共享地址空间（SPMD 线程）模型实现（Slide 41–52）</h3>
-<p>在共享地址空间结合 <strong>SPMD（Single Program, Multiple Data）</strong> 执行模型下，所有线程执行同一份 <code>solve</code> 函数，程序员必须显式负责同步（Slide 42）。两类最常用的同步原语为：</p>
-<ul>
-<li><strong>锁（Locks）</strong>：提供互斥（mutual exclusion），保证同一时刻仅有一个线程进入临界区；</li>
-<li><strong>屏障（Barriers）</strong>：阻塞等待，直至所有参与线程均到达该同步点。</li>
+</li>
+<li><strong>右侧图示</strong>：沿用 4 个处理器（<code>P1</code>–<code>P4</code>）的红黑迭代执行时序图，黄色 <code>Wait</code> 横条正对应需要由程序员显式插入的屏障同步点。</li>
 </ul>
-<h4>初始版本（Slide 43）</h4>
-<p>假设 <code>n</code>、<code>done</code>、<code>diff</code>、<code>myLock</code>、<code>myBarrier</code> 和网格数组 <code>A</code> 均为全体线程可见的全局变量，每个 SPMD 实例根据各自不同的 <code>threadId</code> 计算所负责的行区间：</p>
+<hr>
+<h3 id="slide-43-共享地址空间求解器spmd-初始版本伪代码">Slide 43 · 共享地址空间求解器（SPMD 初始版本伪代码）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-43.jpg" alt="Slide 43：共享地址空间求解器 SPMD 初始版本伪代码" loading="lazy" /><figcaption>Slide 43：共享地址空间求解器 SPMD 初始版本伪代码</figcaption></figure>
 <pre><code class="hljs language-c"><span class="hljs-type">int</span>     n;                  <span class="hljs-comment">// grid size</span>
 <span class="hljs-type">bool</span>    done = <span class="hljs-literal">false</span>;
 <span class="hljs-type">float</span>   diff = <span class="hljs-number">0.0</span>;
@@ -493,14 +876,14 @@ BARRIER myBarrier;
 <span class="hljs-type">float</span>* A = allocate(n+<span class="hljs-number">2</span>, n+<span class="hljs-number">2</span>);
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">(<span class="hljs-type">float</span>* A)</span> {
+
     <span class="hljs-type">int</span> threadId = getThreadId();
     <span class="hljs-type">int</span> myMin = <span class="hljs-number">1</span> + (threadId * n / NUM_PROCESSORS);
-    <span class="hljs-type">int</span> myMax = myMin + (n / NUM_PROCESSORS)  
+    <span class="hljs-type">int</span> myMax = myMin + (n / NUM_PROCESSORS)
 
     <span class="hljs-keyword">while</span> (!done) {
         diff = <span class="hljs-number">0.f</span>;
         barrier(myBarrier, NUM_PROCESSORS);
-
         <span class="hljs-keyword">for</span> (j=myMin to myMax) {
             <span class="hljs-keyword">for</span> (i = red cells in this row) {
                 <span class="hljs-type">float</span> prev = A[i,j];
@@ -512,41 +895,132 @@ BARRIER myBarrier;
             }
         }
         barrier(myBarrier, NUM_PROCESSORS);
-        <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)            <span class="hljs-comment">// check convergence, all threads get same answer</span>
+        <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)      <span class="hljs-comment">// check convergence, all threads get same answer</span>
             done = <span class="hljs-literal">true</span>;
         barrier(myBarrier, NUM_PROCESSORS);
     }
 }
 </code></pre>
-<blockquote>
-<p><em>注：原课件伪代码中保留了若干笔误（如 <code>A[i+1,j], A[i,j+1]</code> 中的逗号实为 <code>+</code>，以及行末括号/分号），此处按原样呈现。</em></p>
-</blockquote>
-<h4>回顾：为什么必须保证互斥？（Slide 44–45）</h4>
-<p>对共享变量执行 <code>diff += delta</code> 在机器指令层分为三步：</p>
+<ul>
+<li><strong>图中标注解析</strong>：
+<ul>
+<li><strong>灰色虚线框</strong>（全局变量区）：假定这些变量均为所有线程共享可见的全局变量（global variables accessible to all threads）。</li>
+<li><strong>黑色箭头指向 <code>solve</code> 函数</strong>：假定全体线程均执行同一个 <code>solve</code> 函数（SPMD 风格）。</li>
+<li><strong>红框指向 <code>getThreadId()</code></strong>：每个 SPMD 实例获取到的 <code>threadId</code> 值各不相同，用于计算当前线程所负责处理的网格区域。</li>
+<li><strong>双红箭头指向 <code>myMin</code>/<code>myMax</code> 与 <code>for (j=myMin to myMax)</code></strong>：每个线程自行计算其负责更新的连续行范围（分块分配）。</li>
+<li><strong>红框标出内层加锁区</strong>：对全局误差 <code>diff</code> 的更新被包裹在 <code>lock(myLock)</code> 与 <code>unlock(myLock)</code> 之间。</li>
+</ul>
+</li>
+<li><em>校注：原课件伪代码中保留了若干笔误（例如 <code>A[i+1,j], A[i,j+1]</code> 中间的逗号实为 <code>+</code>，以及个别缺失的分号与多余右括号），此处忠实保留原貌</em>。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-44-回顾为什么必须保证互斥">Slide 44 · 回顾：为什么必须保证互斥？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-44.jpg" alt="Slide 44：回顾并发读改写引发的数据竞争与互斥必要性" loading="lazy" /><figcaption>Slide 44：回顾并发读改写引发的数据竞争与互斥必要性</figcaption></figure>
+<ul>
+<li><strong>底层指令拆解</strong>：每个线程在执行 <code>diff += delta</code> 时，在寄存器与内存层面实际执行三条指令：
 <ol>
-<li>将 <code>diff</code> 从内存加载到寄存器 <code>r1</code>（<code>r1 ← diff</code>）；</li>
-<li>将寄存器 <code>r2</code> 加到 <code>r1</code>（<code>r1 ← r1 + r2</code>）；</li>
-<li>将 <code>r1</code> 写回内存 <code>diff</code>（<code>diff ← r1</code>）。</li>
+<li>将内存中 <code>diff</code> 的值加载到寄存器 <code>r1</code>（<code>r1 ← diff</code>）；</li>
+<li>将寄存器 <code>r2</code> 加到寄存器 <code>r1</code>（<code>r1 ← r1 + r2</code>）；</li>
+<li>将寄存器 <code>r1</code> 的值写回内存 <code>diff</code>（<code>diff ← r1</code>）。</li>
 </ol>
-<p>若线程 <code>T0</code> 与 <code>T1</code> 在初始 <code>diff = 0</code>、<code>r2 = 1</code> 时发生如下交错执行，便会导致<strong>更新丢失（lost update）</strong>：</p>
-<pre><code class="hljs language-text">时间   T0                  T1                  状态说明
-────────────────────────────────────────────────────────────
-t1     r1 ← diff                               T0 读入 0
-t2                         r1 ← diff           T1 读入 0
-t3     r1 ← r1 + r2                            T0 将本地 r1 置为 1
-t4                         r1 ← r1 + r2        T1 将本地 r1 置为 1
-t5     diff ← r1                               T0 向 diff 写入 1
-t6                         diff ← r1           T1 向 diff 写入 1（正确值应为 2！）
+</li>
+<li><strong>一种可能的交错执行序列</strong>（假定初始值 <code>diff = 0</code>，<code>r2 = 1</code>）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>步骤</th>
+<th>线程 <code>T0</code></th>
+<th>线程 <code>T1</code></th>
+<th>执行状态说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>r1 ← diff</code></td>
+<td></td>
+<td><code>T0</code> 读入数值 <code>0</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td></td>
+<td><code>r1 ← diff</code></td>
+<td><code>T1</code> 读入数值 <code>0</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>r1 ← r1 + r2</code></td>
+<td></td>
+<td><code>T0</code> 将其本地 <code>r1</code> 设为 <code>1</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td></td>
+<td><code>r1 ← r1 + r2</code></td>
+<td><code>T1</code> 将其本地 <code>r1</code> 设为 <code>1</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>diff ← r1</code></td>
+<td></td>
+<td><code>T0</code> 将 <code>1</code> 写回 <code>diff</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td></td>
+<td><code>diff ← r1</code></td>
+<td><code>T1</code> 将 <code>1</code> 写回 <code>diff</code>（一次累加丢失，正确结果本应为 <code>2</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>结论</strong>：必须将这三条指令作为一个<strong>原子操作</strong>（atomic）整体执行，不容打断。</li>
+</ul>
+<hr>
+<h3 id="slide-45-保障原子性的三种常见机制">Slide 45 · 保障原子性的三种常见机制</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-45.jpg" alt="Slide 45：保障原子性的三种常见机制" loading="lazy" /><figcaption>Slide 45：保障原子性的三种常见机制</figcaption></figure>
+<ol>
+<li><strong>在临界区外包裹互斥锁的加锁/解锁操作</strong>（Lock/unlock mutex around a critical section）：</li>
+</ol>
+<pre><code class="hljs language-c">LOCK(mylock);
+<span class="hljs-comment">// critical section</span>
+UNLOCK(mylock);
 </code></pre>
-<p>因此必须将这三条指令作为一个<strong>原子操作（atomic）</strong>执行。常见保护机制（Slide 45）：</p>
-<ol>
-<li>在临界区外包裹互斥锁：<code>LOCK(mylock); /* critical section */ UNLOCK(mylock);</code></li>
-<li>硬件支持的原子读-改-写（atomic read-modify-write）内建指令：<code>atomicAdd(x, 10);</code></li>
-<li>某些编程语言提供一等（first-class）代码块原子语义：<code>atomic { /* critical section */ }</code></li>
+<ol start="2">
+<li><strong>部分编程语言对代码块原子性提供一等语言级支持</strong>（Some languages have first-class support for atomicity of code blocks）：</li>
 </ol>
-<h4>性能瓶颈诊断与局部累加优化（Slide 46–47）</h4>
-<p>Slide 43 版本的致命性能缺陷在于：<strong>在内层 <code>(i, j)</code> 循环的每一次迭代中都执行了 <code>lock(myLock)</code> / <code>unlock(myLock)</code></strong>！这会导致严重的锁竞争与全部线程在临界区串行化。</p>
-<p><strong>优化方案（Slide 47）</strong>：每个工作线程先将误差变化量累加至自己的<strong>线程局部变量 <code>myDiff</code></strong> 中，等本轮全部网格点计算完成后，再仅加锁一次完成全局规约（每个线程每轮迭代只加锁 1 次，而非每网格点 1 次）：</p>
+<pre><code class="hljs language-c">atomic {
+    <span class="hljs-comment">// critical section</span>
+}
+</code></pre>
+<ol start="3">
+<li><strong>调用硬件支持的原子读-改-写内建指令</strong>（Intrinsics for hardware-supported atomic read-modify-write operations）：</li>
+</ol>
+<pre><code class="hljs language-c">atomicAdd(x, <span class="hljs-number">10</span>);
+</code></pre>
+<hr>
+<h3 id="slide-46-性能诊断spmd-初始版本存在什么性能隐患">Slide 46 · 性能诊断：SPMD 初始版本存在什么性能隐患？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-46.jpg" alt="Slide 46：SPMD 初始版本的性能隐患提问" loading="lazy" /><figcaption>Slide 46：SPMD 初始版本的性能隐患提问</figcaption></figure>
+<ul>
+<li><strong>课堂提问</strong>：你能发现这段共享地址空间求解器实现中潜藏的性能问题吗？（Do you see a potential performance problem with this implementation?）</li>
+<li><strong>红框高亮位置</strong>：问题精准指向最内层 <code>(i, j)</code> 循环体内的：</li>
+</ul>
+<pre><code class="hljs language-c">lock(myLock)
+diff += <span class="hljs-built_in">abs</span>(A[i,j] - prev));
+unlock(myLock);
+</code></pre>
+<ul>
+<li><strong>问题根源</strong>：每更新一个网格元素都要争抢一次全局锁 <code>myLock</code>，导致极其严重的锁竞争（lock contention）以及所有处理器核心的串行化停顿，彻底抵消了并行计算的收益。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-47-性能优化局部累加后再执行全局规约">Slide 47 · 性能优化：局部累加后再执行全局规约</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-47.jpg" alt="Slide 47：通过线程局部累加优化大幅降低加锁频次" loading="lazy" /><figcaption>Slide 47：通过线程局部累加优化大幅降低加锁频次</figcaption></figure>
+<ul>
+<li><strong>优化策略</strong>：先在每个线程本地累加局部和（partial sum），在本轮迭代结束时再执行一次全局规约（Improve performance by accumulating into partial sum locally, then complete reduction globally at the end of the iteration）。</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">int</span>     n;                  <span class="hljs-comment">// grid size</span>
 <span class="hljs-type">bool</span>    done = <span class="hljs-literal">false</span>;
 <span class="hljs-type">float</span>   diff = <span class="hljs-number">0.0</span>;
@@ -557,16 +1031,15 @@ BARRIER myBarrier;
 <span class="hljs-type">float</span>* A = allocate(n+<span class="hljs-number">2</span>, n+<span class="hljs-number">2</span>);
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">(<span class="hljs-type">float</span>* A)</span> {
-    <span class="hljs-type">float</span> myDiff; 
+    <span class="hljs-type">float</span> myDiff;
     <span class="hljs-type">int</span> threadId = getThreadId();
     <span class="hljs-type">int</span> myMin = <span class="hljs-number">1</span> + (threadId * n / NUM_PROCESSORS);
-    <span class="hljs-type">int</span> myMax = myMin + (n / NUM_PROCESSORS)  
+    <span class="hljs-type">int</span> myMax = myMin + (n / NUM_PROCESSORS)
 
     <span class="hljs-keyword">while</span> (!done) {
         <span class="hljs-type">float</span> myDiff = <span class="hljs-number">0.f</span>;
         diff = <span class="hljs-number">0.f</span>;
         barrier(myBarrier, NUM_PROCESSORS);
-
         <span class="hljs-keyword">for</span> (j=myMin to myMax) {
             <span class="hljs-keyword">for</span> (i = red cells in this row) {
                 <span class="hljs-type">float</span> prev = A[i,j];
@@ -574,47 +1047,87 @@ BARRIER myBarrier;
                                  A[i+<span class="hljs-number">1</span>,j], A[i,j+<span class="hljs-number">1</span>]);
                 myDiff += <span class="hljs-built_in">abs</span>(A[i,j] - prev));
             }
-        }
         lock(myLock);
         diff += myDiff;
         unlock(myLock);
         barrier(myBarrier, NUM_PROCESSORS);
-
-        <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)            <span class="hljs-comment">// check convergence, all threads get same answer</span>
+        <span class="hljs-keyword">if</span> (diff/(n*n) &lt; TOLERANCE)      <span class="hljs-comment">// check convergence, all threads get same answer</span>
             done = <span class="hljs-literal">true</span>;
         barrier(myBarrier, NUM_PROCESSORS);
     }
 }
 </code></pre>
-<h4>屏障剖析与“三屏障 → 单屏障”优化（Slide 48–50）</h4>
-<p><strong>屏障语义（Slide 48）</strong>：<code>barrier(num_threads)</code> 是一种<strong>保守的（conservative）</strong>依赖表达方式，它将计算划分为清晰阶段——在任何线程开始屏障之后的任何计算之前，所有线程在屏障之前的全部计算都必须完成。</p>
-<p><strong>为什么 Slide 47 循环体内需要三个屏障？（Slide 49）</strong></p>
+<ul>
+<li><strong>图中红色标注解析</strong>：
+<ul>
+<li>红色箭头指向 <code>myDiff += abs(A[i,j] - prev));</code>：计算每个工作线程私有的局部和（compute per worker partial sum），无需任何加锁。</li>
+<li>红框与箭头指向外移后的 <code>lock(myLock); diff += myDiff; unlock(myLock);</code>：现在<strong>每个线程每轮迭代只需加锁一次</strong>，而非每次 <code>(i,j)</code> 内层循环迭代都加锁！（Now only lock once per thread, not once per <code>(i,j)</code> loop iteration!）</li>
+</ul>
+</li>
+<li><em>校注：原课件中 <code>for (j=myMin to myMax) {</code> 处漏写了一个闭合大括号 <code>}</code>，其真实语义是 <code>lock(myLock)</code> 位于外层 <code>j</code> 循环结束之后；另外原课件 <code>while</code> 循环体首行 <code>float myDiff = 0.f;</code> 遮蔽了外部声明的 <code>myDiff</code>，属于课件伪代码笔误</em>。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-48-屏障同步原语barrier深度解析">Slide 48 · 屏障同步原语（Barrier）深度解析</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-48.jpg" alt="Slide 48：屏障同步原语的语义与阶段划分" loading="lazy" /><figcaption>Slide 48：屏障同步原语的语义与阶段划分</figcaption></figure>
+<ul>
+<li><strong>接口形式</strong>：<code>barrier(num_threads)</code></li>
+<li><strong>核心语义</strong>：
+<ul>
+<li>屏障是一种<strong>保守的</strong>（conservative）依赖表达方式。</li>
+<li>屏障将并行计算清晰地划分为前后相继的若干<strong>阶段</strong>（phases）。</li>
+<li>强顺序保证：<strong>所有线程在屏障之前的全部计算必须全部完成，任何线程才能开始执行屏障之后的任何计算</strong>。</li>
+</ul>
+</li>
+<li><strong>右侧图示</strong>：4 条线程时间线（<code>P1</code>–<code>P4</code>）被两条标有 <code>Barrier</code> 的黄色横条隔开，明确界定了 <code>Compute red cells</code>、数据交换与 <code>Compute black cells</code> 的阶段边界。</li>
+</ul>
+<hr>
+<h3 id="slide-49-深入思考为什么循环体中需要三个屏障">Slide 49 · 深入思考：为什么循环体中需要三个屏障？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-49.jpg" alt="Slide 49：剖析共享地址空间求解器中三个屏障的作用" loading="lazy" /><figcaption>Slide 49：剖析共享地址空间求解器中三个屏障的作用</figcaption></figure>
+<ul>
+<li><strong>课堂提问</strong>：为什么上述 <code>while</code> 循环体内一共出现了<strong>三个屏障</strong>（图中三个红色矩形框分别标出三处 <code>barrier(myBarrier, NUM_PROCESSORS);</code>）？</li>
+<li><strong>逐一剖析三处屏障缺一不可的原因</strong>：
 <ol>
-<li><strong>第 1 个屏障</strong>（<code>diff = 0.f;</code> 之后）：保证所有线程都已将 <code>diff</code> 清零完毕，防止跑得快的线程已经完成计算并执行 <code>diff += myDiff</code> 后，慢线程才执行 <code>diff = 0.f</code> 把结果抹零。</li>
-<li><strong>第 2 个屏障</strong>（<code>diff += myDiff;</code> 之后）：保证所有线程都已将各自的 <code>myDiff</code> 累加到全局 <code>diff</code>，且所有网格点更新已完毕，之后各线程才能读取完整的 <code>diff</code> 进行收敛判断（以及防止进入下一阶段读到旧网格值）。</li>
-<li><strong>第 3 个屏障</strong>（<code>if (diff/(n*n) &lt; TOLERANCE) done = true;</code> 之后）：保证所有线程都已完成对当前轮 <code>diff</code> 的读取与 <code>done</code> 的判定，防止快线程提前进入下一轮 <code>while</code> 循环把 <code>diff</code> 重置为 <code>0.f</code> 破坏慢线程的收敛判断。</li>
+<li><strong>第 1 个屏障</strong>（紧接 <code>diff = 0.f;</code> 之后）：防止某个执行较快的线程完成网格更新并把 <code>myDiff</code> 累加到全局 <code>diff</code> 后，另一个执行较慢的线程才执行到 <code>diff = 0.f;</code>，把前者刚写入的结果意外清零。</li>
+<li><strong>第 2 个屏障</strong>（紧接 <code>unlock(myLock);</code> 之后）：确保所有线程均已完成网格点更新以及全局 <code>diff</code> 累加，之后各个线程读取 <code>diff</code> 进行收敛判断时才能看到完整且一致的总误差值。</li>
+<li><strong>第 3 个屏障</strong>（紧接 <code>if (diff/(n*n) &lt; TOLERANCE) done = true;</code> 之后）：确保所有线程都已经读完当前轮次的 <code>diff</code> 并完成 <code>done</code> 的判定，防止跑得快的线程抢先进入下一轮 <code>while</code> 循环把 <code>diff</code> 重置为 <code>0.f</code>，从而破坏慢线程的收敛检查。</li>
 </ol>
-<p><strong>单屏障优化版本（Slide 50）</strong>：核心思想是<strong>用空间换依赖消除（Trade off footprint for removing dependencies）</strong>——这是并行编程中极为常见的技术。通过在连续迭代中轮换使用 3 份独立的 <code>diff</code> 变量（<code>float diff[3]</code>），消除跨迭代针对同一 <code>diff</code> 变量的反依赖（WAR/WAW），将每轮迭代的屏障数量从 3 个缩减至仅 1 个：</p>
+</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-50-同步优化共享地址空间求解器的单屏障版本">Slide 50 · 同步优化：共享地址空间求解器的单屏障版本</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-50.jpg" alt="Slide 50：通过三副本 diff 数组将三屏障缩减为单屏障" loading="lazy" /><figcaption>Slide 50：通过三副本 diff 数组将三屏障缩减为单屏障</figcaption></figure>
+<ul>
+<li><strong>核心优化思想</strong>（Idea）：
+<ul>
+<li>在连续的循环迭代中<strong>轮换使用不同的 <code>diff</code> 变量副本</strong>，从而消除跨迭代的写后读/读后写（反依赖与输出依赖）冲突！</li>
+<li><strong>用内存空间换取依赖消除</strong>（Trade off footprint for removing dependencies!）——这是并行编程中极其常见且实用的经典技巧。</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">int</span>     n;               <span class="hljs-comment">// grid size</span>
 <span class="hljs-type">bool</span>    done = <span class="hljs-literal">false</span>;
 LOCK    myLock;
 BARRIER myBarrier;
-<span class="hljs-type">float</span> diff[<span class="hljs-number">3</span>];  <span class="hljs-comment">// global diff, but now 3 copies</span>
+<span class="hljs-type">float</span> diff[<span class="hljs-number">3</span>];           <span class="hljs-comment">// global diff, but now 3 copies</span>
+
 <span class="hljs-type">float</span> *A = allocate(n+<span class="hljs-number">2</span>, n+<span class="hljs-number">2</span>);
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">(<span class="hljs-type">float</span>* A)</span> {
-    <span class="hljs-type">float</span> myDiff;   <span class="hljs-comment">// thread local variable</span>
-    <span class="hljs-type">int</span> index = <span class="hljs-number">0</span>;  <span class="hljs-comment">// thread local variable</span>
+    <span class="hljs-type">float</span> myDiff;        <span class="hljs-comment">// thread local variable</span>
+    <span class="hljs-type">int</span> index = <span class="hljs-number">0</span>;       <span class="hljs-comment">// thread local variable</span>
+
     diff[<span class="hljs-number">0</span>] = <span class="hljs-number">0.0f</span>;
     barrier(myBarrier, NUM_PROCESSORS);  <span class="hljs-comment">// one-time only: just for init</span>
 
     <span class="hljs-keyword">while</span> (!done) {
         myDiff = <span class="hljs-number">0.0f</span>;
         <span class="hljs-comment">//</span>
-        <span class="hljs-comment">// perform computation (accumulate locally into myDiff) </span>
+        <span class="hljs-comment">// perform computation (accumulate locally into myDiff)</span>
         <span class="hljs-comment">//</span>
         lock(myLock);
-        diff[index] += myDiff;    <span class="hljs-comment">// atomically update global diff</span>
+        diff[index] += myDiff;           <span class="hljs-comment">// atomically update global diff</span>
         unlock(myLock);
         diff[(index+<span class="hljs-number">1</span>) % <span class="hljs-number">3</span>] = <span class="hljs-number">0.0f</span>;
         barrier(myBarrier, NUM_PROCESSORS);
@@ -624,48 +1137,107 @@ BARRIER myBarrier;
     }
 }
 </code></pre>
-<h4>更精细的依赖表达：点对点同步（Slide 51）</h4>
-<p>屏障虽然简单，但属于<strong>粗粒度、保守的全局依赖</strong>（要求所有线程在屏障前的工作全部完成）。如果显式刻画特定线程间的精细依赖，就能释放更多并行度。例如两个线程之间的生产者-消费者同步：</p>
+<ul>
+<li><strong>机制解析</strong>：
+<ul>
+<li>全局 <code>diff</code> 扩展为 3 份副本 <code>float diff[3]</code>（红字标出），每个线程维护私有索引 <code>index</code>（初值为 <code>0</code>）。</li>
+<li>循环开始前仅执行一次初始化屏障，确保 <code>diff[0]</code> 已清零。</li>
+<li>在第 <code>k</code> 轮迭代中，各线程累加至 <code>diff[index]</code>，同时提前将下一轮要用的 <code>diff[(index+1) % 3]</code> 清零，随后经过循环体内<strong>唯一的红框屏障</strong>。屏障之后，所有线程安全读取完整的 <code>diff[index]</code> 进行收敛判定（若收敛则直接 <code>break</code>），而下一轮即便快线程提前进入并清零 <code>diff[(index+2) % 3]</code>，也完全不会干扰慢线程仍在读取的 <code>diff[index]</code>——这正是需要 <strong>3 份</strong>（而非 2 份）副本的根本原因。</li>
+</ul>
+</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-51-进阶讨论更精细的依赖表达点对点同步">Slide 51 · 进阶讨论：更精细的依赖表达（点对点同步）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-51.jpg" alt="Slide 51：屏障的保守性与基于标志位的点对点生产者-消费者同步" loading="lazy" /><figcaption>Slide 51：屏障的保守性与基于标志位的点对点生产者-消费者同步</figcaption></figure>
+<ul>
+<li><strong>屏障的局限性</strong>：简单易用，但过于保守（粗粒度依赖）——程序运行到屏障之前，所有线程的全部工作都必须完成，任何线程才能开始下一阶段。</li>
+<li><strong>精细依赖表达的价值</strong>：显式指定具体的点对点依赖关系可以暴露出更多并行性，从而提升性能。
+<ul>
+<li><strong>示例</strong>：两个线程 <code>T0</code> 与 <code>T1</code>，其中一个生产结果，另一个消费该结果：</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-comment">// Thread T0 (Producer)              // Thread T1 (Consumer)</span>
-<span class="hljs-comment">// produce x, then let T1 know       // do stuff independent of x here</span>
-x = <span class="hljs-number">1</span>;                               <span class="hljs-keyword">while</span> (flag == <span class="hljs-number">0</span>);
-flag = <span class="hljs-number">1</span>;                            print x;
-<span class="hljs-comment">// do more work here...</span>
+<span class="hljs-comment">// produce x, then let T1 know       // do stuff independent</span>
+                                     <span class="hljs-comment">// of x here</span>
+x = <span class="hljs-number">1</span>;
+flag = <span class="hljs-number">1</span>;                            <span class="hljs-keyword">while</span> (flag == <span class="hljs-number">0</span>);
+<span class="hljs-comment">// do more work here...              print x;</span>
 </code></pre>
-<p>上述通过 <code>flag</code> 实现的点对点同步，本质上就是一个<strong>长度为 1 的消息队列</strong>。</p>
-<h4>数据并行 vs 共享地址空间模型对比总结（Slide 52）</h4>
+<ul>
+<li><strong>本质洞察</strong>：上述通过共享变量 <code>x</code> 与标志位 <code>flag</code> 构建的同步机制，实质上就是实现了一个<strong>长度为 1 的消息队列</strong>（<code>T0 → [ buffer ] → T1</code>）。</li>
+<li><strong>右下角红字警示</strong>：<strong>并非真正的屏障</strong>（Not a real barrier）——<code>T0</code> 写入 <code>flag = 1</code> 后无需等待 <code>T1</code>，可以立刻继续执行后续工作；<code>T1</code> 在等待 <code>flag</code> 之前也可以并行处理与 <code>x</code> 无关的任务（注：在真实弱内存序硬件上还需配合内存栅栏或原子 release/acquire 语义）。</li>
+</ul>
+<hr>
+<h3 id="slide-52-小结两种编程模型下的求解器实现对比">Slide 52 · 小结：两种编程模型下的求解器实现对比</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-52.jpg" alt="Slide 52：数据并行与共享地址空间模型下的同步与通信机制对比" loading="lazy" /><figcaption>Slide 52：数据并行与共享地址空间模型下的同步与通信机制对比</figcaption></figure>
+<p>本页系统总结了二维网格求解器在前两种编程模型下的核心机制差异：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>维度</th>
-<th>数据并行编程模型（Data-Parallel）</th>
-<th>共享地址空间模型（Shared Address Space）</th>
+<th>对比维度</th>
+<th>数据并行编程模型（Data-parallel）</th>
+<th>共享地址空间模型（Shared address space）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>同步机制</strong></td>
-<td>单一逻辑控制流，<code>forall</code> 循环迭代由系统并行执行（循环体末尾存在隐式屏障）</td>
-<td>对共享变量需显式互斥（如锁）；使用屏障表达计算阶段之间的依赖</td>
+<td><strong>同步机制</strong>（Synchronization）</td>
+<td>单一逻辑控制流，但 <code>forall</code> 循环的各次迭代可由系统自动并行化（<code>forall</code> 循环体末尾存在<strong>隐式屏障</strong>）</td>
+<td>访问共享变量必须显式保障互斥（例如使用锁）；使用<strong>显式屏障</strong>表达不同计算阶段之间的依赖关系</td>
 </tr>
 <tr>
-<td><strong>通信机制</strong></td>
-<td>隐式蕴含在 loads/stores 中（类似共享地址空间）；对复杂通信模式提供内置原语（如 <code>reduce</code>）</td>
-<td>完全隐式蕴含在对共享变量的 loads/stores 操作中</td>
+<td><strong>通信机制</strong>（Communication）</td>
+<td>隐式蕴含在内存加载与存储操作中（与共享地址空间类似）；针对更复杂的通信模式提供专用内置原语（如 <code>reduce</code>）</td>
+<td>完全隐式蕴含在对共享变量的内存加载与存储（loads/stores）操作中</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h3 id="45-消息传递模型实现slide-5362">4.5 消息传递模型实现（Slide 53–62）</h3>
-<h4>分布式地址空间架构与数据复制（Slide 54–56）</h4>
-<p>在消息传递机器（如通过网络互联的多台工作站集群，每台机器拥有独立的处理器、本地缓存和本地内存，Slide 54）中：</p>
+<h2 id="7-消息传递模型实现与通信机制">7. 消息传递模型实现与通信机制</h2>
+<h3 id="slide-53-章节过渡求解器的消息传递表达">Slide 53 · 章节过渡：求解器的消息传递表达</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-53.jpg" alt="Slide 53：消息传递模型实现章节封面" loading="lazy" /><figcaption>Slide 53：消息传递模型实现章节封面</figcaption></figure>
 <ul>
-<li>每个线程（进程）运行在<strong>完全独立的私有地址空间</strong>中，不存在共享地址空间抽象，也没有共享变量；</li>
-<li>线程间全部的通信与同步都必须通过<strong>显式发送与接收消息</strong>完成。</li>
+<li>本节标题页：<strong>求解器的消息传递表达</strong>（Message-passing expression of solver）。</li>
 </ul>
-<p>对于 4 线程求解器，整个网格数据被切分为 4 份独立的内存分配，分别驻留在 4 个私有地址空间中（Slide 55）。为了正确完成边界网格点的五点模板计算，程序必须引入<strong>数据复制（Data Replication）</strong>——即 <strong>幽灵单元（Ghost Cells）</strong>（Slide 56）。</p>
-<figure class="book-figure"><img src="../assets/images/06_progbasics_s56.png" alt="消息传递模型中的数据复制与幽灵单元（Slide 56）：四个线程各自拥有私有地址空间。红点更新完毕后，Thread 1 发送底行、Thread 3 发送顶行给 Thread 2，存入 Thread 2 私有数组首尾两行的白色幽灵单元（Ghost Cells），随后 Thread 2 即可独立完成下一阶段的黑点更新。" loading="lazy" /><figcaption>消息传递模型中的数据复制与幽灵单元（Slide 56）：四个线程各自拥有私有地址空间。红点更新完毕后，Thread 1 发送底行、Thread 3 发送顶行给 Thread 2，存入 Thread 2 私有数组首尾两行的白色幽灵单元（Ghost Cells），随后 Thread 2 即可独立完成下一阶段的黑点更新。</figcaption></figure>
-<p><strong>幽灵单元（Ghost Cells）</strong>：指从远程地址空间复制而来的网格边界单元；在习惯术语中，通常称这些幽灵单元所承载的数据由相邻远程线程所“拥有（owned）”。如上图所示，Thread 2 的接收逻辑如下：</p>
+<hr>
+<h3 id="slide-54-消息传递架构下的并行网格求解器构想">Slide 54 · 消息传递架构下的并行网格求解器构想</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-54.jpg" alt="Slide 54：消息传递机器的典型硬件配置示意图" loading="lazy" /><figcaption>Slide 54：消息传递机器的典型硬件配置示意图</figcaption></figure>
+<ul>
+<li><strong>模型核心特征</strong>：
+<ul>
+<li>每个线程（进程）都拥有完全独立的私有地址空间。
+<ul>
+<li><strong>不存在共享地址空间抽象</strong>（即没有任何共享变量）。</li>
+</ul>
+</li>
+<li>线程之间全部的通信与同步都必须通过显式发送和接收消息（sending/receiving messages）完成。</li>
+</ul>
+</li>
+<li><strong>典型硬件配置示例</strong>：由两台独立工作站组成的集群（你甚至可以直接用 CMU GHC 机房里的机器自行搭建这样一个集群）。</li>
+<li><strong>下方架构图解析</strong>：两台独立的计算机（<code>Computer 1</code> 与 <code>Computer 2</code>），各自包含独立的处理器（<code>Processor</code>）、本地缓存（<code>Local Cache</code>）和本地内存（<code>Memory</code>），二者之间仅通过底部的互联网络（<code>Network</code>）相连接。</li>
+</ul>
+<hr>
+<h3 id="slide-55-消息传递模型独立私有地址空间的数据划分">Slide 55 · 消息传递模型：独立私有地址空间的数据划分</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-55.jpg" alt="Slide 55：四线程各自拥有独立私有地址空间的网格数据划分" loading="lazy" /><figcaption>Slide 55：四线程各自拥有独立私有地址空间的网格数据划分</figcaption></figure>
+<ul>
+<li><strong>图示解析</strong>：
+<ul>
+<li>图中展示了一个包含 <strong>4 个线程</strong>（<code>Thread 1</code> 至 <code>Thread 4</code>）的求解器配置。</li>
+<li>整个二维网格数据被划分为 <strong>4 份独立的内存分配</strong>（四个独立的矩形框分别代表 <code>Thread 1 Address Space</code> 至 <code>Thread 4 Address Space</code>），每份包含 3 行网格点，驻留在对应线程的私有地址空间中（即四个按线程私有的数组）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-56-数据复制与幽灵单元ghost-cells">Slide 56 · 数据复制与幽灵单元（Ghost Cells）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-56.jpg" alt="Slide 56：消息传递模型中的数据复制与幽灵单元机制" loading="lazy" /><figcaption>Slide 56：消息传递模型中的数据复制与幽灵单元机制</figcaption></figure>
+<ul>
+<li><strong>核心需求</strong>：由于网格数据分别存放在四个独立的地址空间（四个私有数组）中，为了正确执行程序，现在<strong>必须引入数据复制</strong>（Data replication is now required to correctly execute the program）。</li>
+<li><strong>示例说明</strong>（右上角）：当红点处理阶段完成后，Thread 1 与 Thread 3 分别向 Thread 2 发送一行边界数据——因为 Thread 2 需要最新的红点数据才能在下一阶段正确更新黑点。</li>
+<li><strong>幽灵单元定义</strong>（Ghost cells）：指从远程地址空间复制而来的网格单元（图中 Thread 2 地址空间首尾两行以白色空心圆表示，红箭头从 <code>Thread 1</code> 底行向下 <code>Send row</code>、从 <code>Thread 3</code> 顶行向上 <code>Send row</code> 写入）。按照习惯说法，幽灵单元中所存放的数据通常被认为由相邻的其他线程所「拥有」（owned）。</li>
+<li><strong>Thread 2 的接收逻辑伪代码</strong>（右下角）：</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">float</span>* local_data = allocate(N+<span class="hljs-number">2</span>, rows_per_thread+<span class="hljs-number">2</span>);
 
 <span class="hljs-type">int</span> tid = get_thread_id();
@@ -678,10 +1250,16 @@ recv(&amp;local_data[rows_per_thread+<span class="hljs-number">1</span>,<span cl
 <span class="hljs-comment">// Thread 2 now has data necessary to perform</span>
 <span class="hljs-comment">// future computation</span>
 </code></pre>
-<h4>消息传递版网格求解器伪代码（Slide 57–58）</h4>
+<hr>
+<h3 id="slide-57-消息传递版网格求解器完整伪代码">Slide 57 · 消息传递版网格求解器完整伪代码</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-57.jpg" alt="Slide 57：消息传递版网格求解器伪代码与阶段标注" loading="lazy" /><figcaption>Slide 57：消息传递版网格求解器伪代码与阶段标注</figcaption></figure>
+<ul>
+<li><strong>总体特征</strong>：整体结构与共享地址空间版本非常相似，但现在所有的跨线程通信都显式体现在消息的 <code>send</code> 与 <code>recv</code> 调用之中。</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">int</span> N;
 <span class="hljs-type">int</span> tid = get_thread_id();
 <span class="hljs-type">int</span> rows_per_thread = N / get_num_threads();
+
 <span class="hljs-type">float</span>* localA = allocate(rows_per_thread+<span class="hljs-number">2</span>, N+<span class="hljs-number">2</span>);
 
 <span class="hljs-comment">// assume localA is initialized with starting values</span>
@@ -691,6 +1269,7 @@ recv(&amp;local_data[rows_per_thread+<span class="hljs-number">1</span>,<span cl
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">()</span> {
     <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
     <span class="hljs-keyword">while</span> (!done) {
+
         <span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
 
         <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>)
@@ -706,7 +1285,7 @@ recv(&amp;local_data[rows_per_thread+<span class="hljs-number">1</span>,<span cl
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;rows_per_thread+<span class="hljs-number">1</span>; i++) {
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;n+<span class="hljs-number">1</span>; j++) {
                 <span class="hljs-type">float</span> prev = localA[i,j];
-                localA[i,j] = <span class="hljs-number">0.2</span> * (localA[i<span class="hljs-number">-1</span>,j] + localA[i,j] + localA[i+<span class="hljs-number">1</span>,j] + 
+                localA[i,j] = <span class="hljs-number">0.2</span> * (localA[i<span class="hljs-number">-1</span>,j] + localA[i,j] + localA[i+<span class="hljs-number">1</span>,j] +
                                      localA[i,j<span class="hljs-number">-1</span>] + localA[i,j+<span class="hljs-number">1</span>]);
                 my_diff += <span class="hljs-built_in">fabs</span>(localA[i,j] - prev);
             }
@@ -725,57 +1304,104 @@ recv(&amp;local_data[rows_per_thread+<span class="hljs-number">1</span>,<span cl
                 done = <span class="hljs-literal">true</span>;
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;get_num_threads()<span class="hljs-number">-1</span>; i++)
                 send(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
-        } 
+        }
     }
 }
 </code></pre>
-<blockquote>
-<p><em>注：原课件伪代码中 <code>for (int i=1; i&lt;get_num_threads()-1; i++)</code> 漏掉了最后一个线程 <code>get_num_threads()-1</code>（应为 <code>&lt; get_num_threads()</code>），且存在 <code>mydiff</code> / <code>my_diff</code>、<code>MSD_ID_DONE</code> / <code>MSG_ID_DONE</code> 拼写微差；此处保持原课件逐字忠实。</em></p>
-</blockquote>
-<p><strong>消息传递实现的关键工程要点（Slide 58）</strong>：</p>
 <ul>
-<li><strong>计算索引</strong>：数组下标是相对于<strong>本地私有地址空间</strong>的局部坐标，而非全局网格坐标。</li>
-<li><strong>批量传输（Bulk transfer）</strong>：通信按<strong>整行</strong>批量打包传输，而非逐个元素发送，以摊薄消息启动延迟。</li>
-<li><strong>通信即同步</strong>：同步同样通过消息收发隐式完成（可思考如何基于 <code>send</code>/<code>recv</code> 构造互斥锁、屏障与条件标志）。</li>
-<li><strong>高层集合通信原语</strong>：为简化编程，消息传递库（如 MPI）通常在 <code>send</code>/<code>recv</code> 之上封装高层集合原语，例如将上述收敛判定改写为：</li>
+<li><strong>左侧红色四段式结构标注</strong>：
+<ol>
+<li><strong>向「邻居线程」收发幽灵行</strong>（Send and receive ghost rows to &quot;neighbor threads&quot;，灰底高亮了 4 条 <code>send</code>/<code>recv</code> 语句）；</li>
+<li><strong>执行网格计算</strong>（与共享地址空间版本的求解器完全一致）；</li>
+<li><strong>所有非 0 号线程将本地 <code>my_diff</code> 发送给线程 0，并等待接收 <code>done</code> 标志</strong>；</li>
+<li><strong>线程 0 汇总计算全局 <code>diff</code>，判定终止条件，并将结果广播发回所有其他线程</strong>。</li>
+</ol>
+</li>
+<li><em>校注：原课件伪代码中 <code>for (int i=1; i&lt;get_num_threads()-1; i++)</code> 遗漏了最后一个线程 <code>get_num_threads()-1</code>（正确循环条件应为 <code>&lt; get_num_threads()</code>），且存在 <code>mydiff</code>/<code>my_diff</code>、<code>n</code>/<code>N</code> 与 <code>MSD_ID_DONE</code>/<code>MSG_ID_DONE</code> 的拼写微差；此处按原课件忠实呈现</em>。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-58-消息传递示例的工程要点与高层原语">Slide 58 · 消息传递示例的工程要点与高层原语</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-58.jpg" alt="Slide 58：消息传递求解器的工程要点与高层集合通信原语" loading="lazy" /><figcaption>Slide 58：消息传递求解器的工程要点与高层集合通信原语</figcaption></figure>
+<ul>
+<li><strong>计算</strong>（Computation）：
+<ul>
+<li>数组索引是相对于<strong>本地私有地址空间</strong>的局部坐标，而非全局网格坐标。</li>
+</ul>
+</li>
+<li><strong>通信</strong>（Communication）：
+<ul>
+<li>完全通过发送和接收消息完成。</li>
+<li><strong>批量传输</strong>（Bulk transfer）：每次按<strong>整行</strong>打包通信，而非逐个元素发送，以摊销消息通信的启动开销。</li>
+</ul>
+</li>
+<li><strong>同步</strong>（Synchronization）：
+<ul>
+<li>同样通过消息的发送与接收隐式完成。</li>
+<li>延伸思考：试想如何仅基于消息收发机制来实现互斥锁（mutual exclusion）、屏障（barriers）和条件标志（flags）。</li>
+</ul>
+</li>
+<li><strong>高层集合通信原语</strong>：为简化开发，消息传递库（如 MPI）通常会在底层 <code>send</code>/<code>recv</code> 之上封装更高级的集合原语。例如，上一页末尾繁琐的全局误差规约与广播逻辑可被大幅精简为：</li>
 </ul>
 <pre><code class="hljs language-c">reduce_add(<span class="hljs-number">0</span>, &amp;my_diff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>));        <span class="hljs-comment">// add up all my_diffs, return result to thread 0</span>
 <span class="hljs-keyword">if</span> (pid == <span class="hljs-number">0</span> &amp;&amp; my_diff/(N*N) &lt; TOLERANCE)
     done = <span class="hljs-literal">true</span>;
 broadcast(<span class="hljs-number">0</span>, &amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), MSG_DONE);   <span class="hljs-comment">// thread 0 sends done to all threads</span>
 </code></pre>
-<h4>同步（阻塞）收发语义与死锁陷阱（Slide 59–61）</h4>
-<p><strong>同步阻塞 <code>send()</code> / <code>recv()</code> 语义（Slide 59）</strong>：</p>
+<hr>
+<h3 id="slide-59-同步阻塞发送与接收语义">Slide 59 · 同步（阻塞）发送与接收语义</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-59.jpg" alt="Slide 59：同步阻塞式 send 与 recv 的握手时序图" loading="lazy" /><figcaption>Slide 59：同步阻塞式 send 与 recv 的握手时序图</figcaption></figure>
 <ul>
-<li><code>send()</code>：仅当发送方收到确认（ACK），表明消息数据已经安全落入接收方地址空间时才返回。</li>
-<li><code>recv()</code>：仅当接收到的消息数据已经复制到接收方地址空间，并且已向发送方回发 ACK 时才返回。</li>
+<li><strong><code>send()</code> 语义</strong>：当发送方收到确认（acknowledgement），证实消息数据已经落入接收方的地址空间后，该调用才返回。</li>
+<li><strong><code>recv()</code> 语义</strong>：当接收到的消息数据已经复制到接收方的地址空间，并且已向发送方回发确认（acknowledgement）后，该调用才返回。</li>
+<li><strong>下方交互时序图解析</strong>：</li>
 </ul>
-<pre><code class="hljs language-text">Sender:                                  Receiver:
-Call SEND(foo)
-  Copy &#x27;foo&#x27; -&gt; network buffer
-  Send message ────────────────────────► Call RECV(bar)
-                                           Receive message
-                                           Copy data into &#x27;bar&#x27;
-  Receive ack ◄─────────────────────────   Send ack
-SEND() returns                           RECV() returns
+<pre><code class="hljs language-text">发送方 (Sender):                                接收方 (Receiver):
+-------------------------------------------------------------------------------
+调用 SEND(foo)                                  调用 RECV(bar)
+将发送方地址空间中缓冲区 &#x27;foo&#x27; 的数据复制到网络缓冲区
+发送消息 (Send message) ──────────────────────► 接收消息 (Receive message)
+                                                将数据复制到接收方地址空间的缓冲区 &#x27;bar&#x27;
+接收确认 (Receive ack)  ◄────────────────────── 发送确认 (Send ack)
+SEND() 返回                                     RECV() 返回
 </code></pre>
-<p><strong>为什么 Slide 57 的代码在使用同步 <code>send</code>/<code>recv</code> 时存在严重问题？（Slide 60）</strong></p>
+<hr>
+<h3 id="slide-60-思考题同步收发为何会导致严重问题如何修复">Slide 60 · 思考题：同步收发为何会导致严重问题？如何修复？</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-60.jpg" alt="Slide 60：同步收发下的死锁问题思考题" loading="lazy" /><figcaption>Slide 60：同步收发下的死锁问题思考题</figcaption></figure>
 <ul>
-<li><strong>死锁（Deadlock）！</strong> 在 Slide 57 中，<strong>所有线程都先调用 <code>send()</code>，之后才调用 <code>recv()</code></strong>。由于同步 <code>send()</code> 必须等到目标线程调用 <code>recv()</code> 并返回 ACK 才会解除阻塞，相邻线程都在等待对方接收自己发出的行数据，却没有任何线程能执行到 <code>recv()</code>，导致系统永久死锁。</li>
+<li><strong>核心问题</strong>：如果 Slide 57 中的消息传递求解器底层使用的是<strong>同步（阻塞式）<code>send</code>/<code>recv</code></strong>，其实现就会存在一个极其严重的问题！
+<ul>
+<li><strong>为什么？</strong>（Why?）</li>
+<li><strong>在仍然坚持使用同步 <code>send</code>/<code>recv</code> 的前提下，该如何修复它？</strong>（How can we fix it? while still using synchronous send/recv）</li>
 </ul>
-<p><strong>同步模式下的死锁修复方案（Slide 61）</strong>：采用<strong>奇偶配对（Even-Odd Pairing）</strong>通信顺序——偶数编号线程（<code>tid % 2 == 0</code>）先发后收，奇数编号线程（<code>tid % 2 == 1</code>）先收后发，彻底打破循环等待：</p>
+</li>
+<li><strong>原理解析（衔接下一页）</strong>：在 Slide 57 中，<strong>所有线程都在第一时间先调用 <code>send()</code>，随后才调用 <code>recv()</code></strong>。在同步阻塞语义下，每个线程的 <code>send()</code> 都在等待相邻线程调用 <code>recv()</code> 并回发确认，但所有相邻线程本身也都卡在各自的 <code>send()</code> 调用中，无人能推进到 <code>recv()</code>，最终导致全系统<strong>永久死锁</strong>（Deadlock）。</li>
+</ul>
+<hr>
+<h3 id="slide-61-修复死锁后的消息传递求解器奇偶配对通信">Slide 61 · 修复死锁后的消息传递求解器（奇偶配对通信）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-61.jpg" alt="Slide 61：通过奇偶配对通信打破死锁的消息传递求解器" loading="lazy" /><figcaption>Slide 61：通过奇偶配对通信打破死锁的消息传递求解器</figcaption></figure>
+<ul>
+<li><strong>修复策略</strong>：采用<strong>奇偶配对</strong>（Even-Odd Pairing）调整相邻线程的收发顺序，彻底消除循环等待：
+<ul>
+<li><strong>偶数编号线程</strong>（Even-numbered threads）：<strong>先发后收</strong>（先 <code>sendDown(); recvDown();</code>，再 <code>sendUp(); recvUp();</code>）；</li>
+<li><strong>奇数编号线程</strong>（Odd-numbered threads）：<strong>先收后发</strong>（先 <code>recvUp(); sendUp();</code>，再 <code>recvDown(); sendDown();</code>）。</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">int</span> N;
 <span class="hljs-type">int</span> tid = get_thread_id();
 <span class="hljs-type">int</span> rows_per_thread = N / get_num_threads();
+
 <span class="hljs-type">float</span>* localA = allocate(rows_per_thread+<span class="hljs-number">2</span>, N+<span class="hljs-number">2</span>);
 
 <span class="hljs-comment">// assume localA is initialized with starting values</span>
-<span class="hljs-comment">// assume MSG_ID_ROW, MSG_ID_DONE, MSG_ID_DIFF are constants used as msg</span>
+<span class="hljs-comment">// assume MSG_ID_ROW, MSG_ID_DONE, MSG_ID_DIFF are constants used as msg ids</span>
 <span class="hljs-comment">//////////////////////////////////////</span>
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">solve</span><span class="hljs-params">()</span> {
     <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
     <span class="hljs-keyword">while</span> (!done) {
+
         <span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
 
         <span class="hljs-keyword">if</span> (tid % <span class="hljs-number">2</span> == <span class="hljs-number">0</span>) {
@@ -808,43 +1434,74 @@ SEND() returns                           RECV() returns
                 done = <span class="hljs-literal">true</span>;
             <span class="hljs-keyword">if</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;gen_num_threads()<span class="hljs-number">-1</span>; i++)
                 send(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
-        } 
+        }
     }
 }
 </code></pre>
-<blockquote>
-<p><em>注：原课件第 23 行循环边界误写为 <code>rows_per_thread-1</code>（应为 <code>rows_per_thread+1</code>），第 42 行误写为 <code>if (int i=1; i&lt;gen_num_threads()-1; i++)</code>（应为 <code>for (int i=1; i&lt;get_num_threads(); i++)</code>）。此处按原课件忠实记录，并在精学版给出完整可运行修正实现。</em></p>
-</blockquote>
-<h4>非阻塞异步收发（Non-Blocking Asynchronous <code>send</code> / <code>recv</code>）（Slide 62）</h4>
-<p>为消除阻塞等待并实现通信与计算重叠，消息传递系统提供非阻塞异步接口：</p>
 <ul>
-<li><strong><code>send()</code></strong>：调用后<strong>立即返回</strong>一个句柄 <code>h1</code>。由于消息打包与发送在后台与主线程并发执行，调用线程在确认发送完成前<strong>不得修改</strong>传入 <code>send()</code> 的缓冲区 <code>foo</code>，但可以立即去执行其他不依赖 <code>foo</code> 的计算工作。</li>
-<li><strong><code>recv()</code></strong>：仅向系统登记“将来要接收某条消息”的意图，调用后<strong>立即返回</strong>句柄 <code>h2</code>。调用线程可在等待消息到达期间继续执行其他计算。</li>
-<li><strong>状态检查</strong>：通过 <code>checksend(h1)</code> 确认 <code>foo</code> 已发送完毕（此后可安全复写 <code>foo</code>）；通过 <code>checkrecv(h2)</code> 确认数据已写入 <code>bar</code>（此后可安全读取 <code>bar</code>）。</li>
-</ul>
-<pre><code class="hljs language-text">Sender:                                  Receiver:
-Call SEND(foo) ──► returns handle h1     Call RECV(bar) ──► returns handle h2
-  [后台并发] Copy &#x27;foo&#x27; -&gt; net buffer      [后台并发] 等待并接收消息
-  [后台并发] Send message ───────────────► [后台并发] Copy data into &#x27;bar&#x27;
-  (主线程同时执行其他计算...)                (主线程同时执行其他计算...)
-Call CHECKSEND(h1)                       Call CHECKRECV(h2)
-  // 确认发送完成，现可安全修改 &#x27;foo&#x27;         // 确认接收完成，现可安全读取 &#x27;bar&#x27;
-</code></pre>
-<hr>
-<h2 id="5-本讲总结slide-63">5. 本讲总结（Slide 63）</h2>
+<li><strong>左下角通信时序图解析</strong>（<code>T0</code> 至 <code>T5</code> 共 6 个线程，横轴为时间 <code>time</code>）：
 <ol>
-<li><strong>Amdahl 定律</strong>：并行程序的总体最大加速比严格受限于程序中固有的串行执行比例 $S$。</li>
-<li><strong>构建并行程序的四大环节</strong>：
+<li><strong>第一拍</strong>：偶数线程向下发送（<code>T0→T1</code>、<code>T2→T3</code>、<code>T4→T5</code>，红色向下 <code>send</code> 箭头），奇数线程向上接收（黑色向上箭头），完美配对不阻塞；</li>
+<li><strong>第二拍</strong>：奇数线程向上回发（<code>T1→T0</code>、<code>T3→T2</code>、<code>T5→T4</code>，红色向上 <code>send</code> 箭头），偶数线程向下接收（黑色向下箭头）；</li>
+<li><strong>第三拍</strong>：偶数线程向上发送（<code>T2→T1</code>、<code>T4→T3</code>，红色向上 <code>send</code> 箭头），奇数线程向下接收（黑色向下箭头）；</li>
+<li><strong>第四拍</strong>：奇数线程向下回发（<code>T1→T2</code>、<code>T3→T4</code>，红色向下 <code>send</code> 箭头），偶数线程向上接收（黑色向上箭头）。</li>
+</ol>
 <ul>
-<li><strong>分解（Decomposition）</strong>：识别依赖并切分出独立可并行任务；</li>
-<li><strong>分配（Assignment）</strong>：将任务指派给工作线程以均衡负载、减少通信；</li>
-<li><strong>编排（Orchestration）</strong>：协调工作线程的通信、同步与内存数据布局；</li>
-<li><strong>映射（Mapping）</strong>：将逻辑工作线程映射到物理硬件执行单元。</li>
-<li>在实际工程中，这四个阶段并非完全割裂，而是<strong>高度相互关联</strong>的。</li>
+<li>经过四拍无死锁握手，所有线程均安全完成了上下边界幽灵行的双向交换。</li>
 </ul>
 </li>
-<li><strong>课程推进脉络</strong>：本讲的重点在于<strong>识别依赖关系（Identifying dependencies）</strong>；接下来的课程（Lecture 07–08）将进一步深入<strong>发掘局部性（Identifying locality）</strong>与<strong>降低同步/通信开销（Reducing synchronization &amp; communication）</strong>。</li>
-</ol>
+<li><em>校注：原课件右侧伪代码末尾包含几处明显笔误（<code>i&lt;rows_per_thread-1</code> 应为 <code>+1</code>，<code>if (int i=1; i&lt;gen_num_threads()-1; i++)</code> 实为 <code>for</code> 与 <code>get_num_threads()</code>）；此处忠实保留原课件内容并作校注说明</em>。</li>
+<li><em>案例来源注记：Culler, Singh, and Gupta</em>。</li>
+</ul>
+<hr>
+<h3 id="slide-62-非阻塞异步发送与接收non-blocking-asynchronous-sendrecv">Slide 62 · 非阻塞异步发送与接收（Non-blocking Asynchronous Send/Recv）</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-62.jpg" alt="Slide 62：非阻塞异步 send 与 recv 的并发执行时序图" loading="lazy" /><figcaption>Slide 62：非阻塞异步 send 与 recv 的并发执行时序图</figcaption></figure>
+<ul>
+<li><strong><code>send()</code> 语义</strong>：<strong>调用立即返回</strong>（call returns immediately）。
+<ul>
+<li>在消息发送完成前，调用线程<strong>不得修改</strong>传入 <code>send()</code> 的缓冲区数据，因为底层消息处理正与应用线程并发执行。</li>
+<li>调用线程在等待消息发送完成的期间，可以继续执行其他计算工作（实现计算与通信重叠）。</li>
+</ul>
+</li>
+<li><strong><code>recv()</code> 语义</strong>：<strong>登记未来接收消息的意图，并立即返回</strong>（posts intent to receive in the future, returns immediately）。
+<ul>
+<li>通过调用 <code>checksend()</code>、<code>checkrecv()</code> 来查询发送或接收的实际完成状态。</li>
+<li>调用线程在等待消息到达期间，同样可以继续执行其他计算工作。</li>
+</ul>
+</li>
+<li><strong>下方并发时序图解析</strong>（<strong>图中红色文字表示与应用线程并发执行的后台操作</strong>，<code>RED TEXT = executes concurrently with application thread</code>）：</li>
+</ul>
+<pre><code class="hljs language-text">发送方 (Sender):                                接收方 (Receiver):
+-------------------------------------------------------------------------------
+调用 SEND(foo)                                  调用 RECV(bar)
+SEND 立即返回句柄 h1                            RECV(bar) 立即返回句柄 h2
+
+[后台并发] 将 &#x27;foo&#x27; 数据复制到网络缓冲区
+[后台并发] 发送消息 ──────────────────────────► [后台并发] 接收消息
+                                                [后台并发] 消息库将数据复制到 &#x27;bar&#x27;
+
+调用 CHECKSEND(h1)                              调用 CHECKRECV(h2)
+// 若消息已发出，此时线程可安全修改 &#x27;foo&#x27;        // 若消息已收妥，此时线程可安全访问 &#x27;bar&#x27;
+</code></pre>
+<hr>
+<h2 id="8-总结">8. 总结</h2>
+<h3 id="slide-63-本讲总结">Slide 63 · 本讲总结</h3>
+<figure class="book-figure"><img src="../assets/slides/06_progbasics/slide-63.jpg" alt="Slide 63：本讲核心要点总结与后续预告" loading="lazy" /><figcaption>Slide 63：本讲核心要点总结与后续预告</figcaption></figure>
+<ul>
+<li><strong>Amdahl 定律</strong>（Amdahl's Law）
+<ul>
+<li>并行化所能带来的整体最大加速比，严格受限于程序中必须串行执行的比例。</li>
+</ul>
+</li>
+<li><strong>创建并行程序的四个核心方面</strong>（Aspects of creating a parallel program）
+<ul>
+<li><strong>分解</strong>（Decomposition）以创造彼此独立的工作任务、<strong>分配</strong>（Assignment）任务给工作者、<strong>编排</strong>（Orchestration）以协调各工作者对任务的处理与通信同步、以及<strong>映射</strong>（Mapping）到底层物理硬件。</li>
+<li>在接下来的课程中，我们将深入探讨如何在每个阶段做出高质量的工程决策（在实践中，这四个阶段高度相互关联）。</li>
+</ul>
+</li>
+<li><strong>今日聚焦</strong>（Focus today）：<strong>识别依赖关系</strong>（identifying dependencies）。</li>
+<li><strong>近期预告</strong>（Focus soon）：<strong>识别局部性、减少同步开销</strong>（identifying locality, reducing synchronization）。</li>
+</ul>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -852,7 +1509,7 @@ Call CHECKSEND(h1)                       Call CHECKRECV(h2)
         <a class="pager-card next" href="../07_progperf1/"><span class="pager-dir">下一节 (Lec 07) →</span><span class="pager-title">L07 性能优化 I：工作调度</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-并行编程模型回顾与现代混合实践">1. 并行编程模型回顾与现代混合实践</a></li><li class="toc-h3"><a href="#11-三大并行编程模型对比slide-3">1.1 三大并行编程模型对比（Slide 3）</a></li><li class="toc-h3"><a href="#12-现代工程实践混合编程模型slide-4">1.2 现代工程实践：混合编程模型（Slide 4）</a></li><li class="toc-h2"><a href="#2-典型并行科学计算应用案例">2. 典型并行科学计算应用案例</a></li><li class="toc-h3"><a href="#21-海洋洋流模拟slide-67">2.1 海洋洋流模拟（Slide 6–7）</a></li><li class="toc-h3"><a href="#22-星系演化与-barnes-hut-算法slide-89">2.2 星系演化与 Barnes-Hut 算法（Slide 8–9）</a></li><li class="toc-h2"><a href="#3-创建并行程序的思维框架与四步法">3. 创建并行程序的思维框架与四步法</a></li><li class="toc-h3"><a href="#31-并行化思维过程与加速比定义slide-1011">3.1 并行化思维过程与加速比定义（Slide 10–11）</a></li><li class="toc-h3"><a href="#32-阶段一分解decomposition与-amdahl-定律slide-1218">3.2 阶段一：分解（Decomposition）与 Amdahl 定律（Slide 12–18）</a></li><li class="toc-h3"><a href="#33-阶段二分配assignmentslide-1923">3.3 阶段二：分配（Assignment）（Slide 19–23）</a></li><li class="toc-h3"><a href="#34-阶段三编排orchestrationslide-2425">3.4 阶段三：编排（Orchestration）（Slide 24–25）</a></li><li class="toc-h3"><a href="#35-阶段四硬件映射mapping-to-hardware与计算数据划分视角slide-2628">3.5 阶段四：硬件映射（Mapping to Hardware）与计算/数据划分视角（Slide 26–28）</a></li><li class="toc-h2"><a href="#4-完整案例剖析二维网格-pde-求解器2d-grid-solver">4. 完整案例剖析：二维网格 PDE 求解器（2D Grid Solver）</a></li><li class="toc-h3"><a href="#41-串行-gauss-seidel-求解算法slide-3031">4.1 串行 Gauss-Seidel 求解算法（Slide 30–31）</a></li><li class="toc-h3"><a href="#42-第一步识别依赖与算法重构从对角线波前到红黑着色slide-3238">4.2 第一步：识别依赖与算法重构——从对角线波前到红黑着色（Slide 32–38）</a></li><li class="toc-h3"><a href="#43-数据并行模型实现slide-3940">4.3 数据并行模型实现（Slide 39–40）</a></li><li class="toc-h3"><a href="#44-共享地址空间spmd-线程模型实现slide-4152">4.4 共享地址空间（SPMD 线程）模型实现（Slide 41–52）</a></li><li class="toc-h3"><a href="#45-消息传递模型实现slide-5362">4.5 消息传递模型实现（Slide 53–62）</a></li><li class="toc-h2"><a href="#5-本讲总结slide-63">5. 本讲总结（Slide 63）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-课程导言与并行编程模型回顾">1. 课程导言与并行编程模型回顾</a></li><li class="toc-h3"><a href="#slide-01-课程封面并行编程基础">Slide 01 · 课程封面：并行编程基础</a></li><li class="toc-h3"><a href="#slide-02-课程公告">Slide 02 · 课程公告</a></li><li class="toc-h3"><a href="#slide-03-回顾三大并行编程模型">Slide 03 · 回顾：三大并行编程模型</a></li><li class="toc-h3"><a href="#slide-04-现代工程实践混合编程模型">Slide 04 · 现代工程实践：混合编程模型</a></li><li class="toc-h2"><a href="#2-典型并行科学计算应用案例">2. 典型并行科学计算应用案例</a></li><li class="toc-h3"><a href="#slide-05-章节过渡待并行化应用示例">Slide 05 · 章节过渡：待并行化应用示例</a></li><li class="toc-h3"><a href="#slide-06-案例一海洋洋流模拟">Slide 06 · 案例一：海洋洋流模拟</a></li><li class="toc-h3"><a href="#slide-07-海洋模拟中的依赖关系在哪里">Slide 07 · 海洋模拟中的依赖关系在哪里？</a></li><li class="toc-h3"><a href="#slide-08-案例二星系演化与-barnes-hut-算法">Slide 08 · 案例二：星系演化与 Barnes-Hut 算法</a></li><li class="toc-h3"><a href="#slide-09-barnes-hut-四叉树结构与遍历">Slide 09 · Barnes-Hut 四叉树结构与遍历</a></li><li class="toc-h2"><a href="#3-创建并行程序的方法论四步法与-amdahl-定律">3. 创建并行程序的方法论：四步法与 Amdahl 定律</a></li><li class="toc-h3"><a href="#slide-10-创建并行程序的思维过程与加速比">Slide 10 · 创建并行程序的思维过程与加速比</a></li><li class="toc-h3"><a href="#slide-11-并行程序构建四步法全景图">Slide 11 · 并行程序构建四步法全景图</a></li><li class="toc-h3"><a href="#slide-12-阶段一分解decomposition">Slide 12 · 阶段一：分解（Decomposition）</a></li><li class="toc-h3"><a href="#slide-13-amdahl-定律依赖限制最大并行加速比">Slide 13 · Amdahl 定律：依赖限制最大并行加速比</a></li><li class="toc-h3"><a href="#slide-14-简单案例二维图像两步计算的串行基准">Slide 14 · 简单案例：二维图像两步计算的串行基准</a></li><li class="toc-h3"><a href="#slide-15-第一次并行尝试使用-p-个处理器">Slide 15 · 第一次并行尝试（使用 $P$ 个处理器）</a></li><li class="toc-h3"><a href="#slide-16-改进方案并行化步骤-2">Slide 16 · 改进方案：并行化步骤 2</a></li><li class="toc-h3"><a href="#slide-17-amdahl-定律的一般形式与加速比曲线">Slide 17 · Amdahl 定律的一般形式与加速比曲线</a></li><li class="toc-h3"><a href="#slide-18-分解谁来负责执行分解">Slide 18 · 分解：谁来负责执行分解？</a></li><li class="toc-h3"><a href="#slide-19-阶段二分配assignment位置示意">Slide 19 · 阶段二：分配（Assignment）位置示意</a></li><li class="toc-h3"><a href="#slide-20-分配阶段的定义目标与职责分工">Slide 20 · 分配阶段的定义、目标与职责分工</a></li><li class="toc-h3"><a href="#slide-21-ispc-中的任务分配示例手动静态-vs-系统托管">Slide 21 · ISPC 中的任务分配示例：手动静态 vs 系统托管</a></li><li class="toc-h3"><a href="#slide-22-使用-pthreads-的静态分块分配示例">Slide 22 · 使用 Pthreads 的静态分块分配示例</a></li><li class="toc-h3"><a href="#slide-23-使用-ispc-tasks-的动态分配">Slide 23 · 使用 ISPC Tasks 的动态分配</a></li><li class="toc-h3"><a href="#slide-24-阶段三编排orchestration位置示意">Slide 24 · 阶段三：编排（Orchestration）位置示意</a></li><li class="toc-h3"><a href="#slide-25-编排阶段的核心内容与硬件影响">Slide 25 · 编排阶段的核心内容与硬件影响</a></li><li class="toc-h3"><a href="#slide-26-阶段四映射到硬件mapping-to-hardware位置示意">Slide 26 · 阶段四：映射到硬件（Mapping to hardware）位置示意</a></li><li class="toc-h3"><a href="#slide-27-映射到硬件跨层示例与调度权衡">Slide 27 · 映射到硬件：跨层示例与调度权衡</a></li><li class="toc-h3"><a href="#slide-28-思考分解计算还是分解数据">Slide 28 · 思考：分解计算还是分解数据？</a></li><li class="toc-h2"><a href="#4-实战案例二维网格-pde-求解器与依赖重构">4. 实战案例：二维网格 PDE 求解器与依赖重构</a></li><li class="toc-h3"><a href="#slide-29-章节过渡一个完整的并行编程实例">Slide 29 · 章节过渡：一个完整的并行编程实例</a></li><li class="toc-h3"><a href="#slide-30-二维网格偏微分方程pde求解器问题定义">Slide 30 · 二维网格偏微分方程（PDE）求解器问题定义</a></li><li class="toc-h3"><a href="#slide-31-网格求解器的串行算法伪代码">Slide 31 · 网格求解器的串行算法伪代码</a></li><li class="toc-h3"><a href="#slide-32-第一步识别依赖关系问题分解阶段">Slide 32 · 第一步：识别依赖关系（问题分解阶段）</a></li><li class="toc-h3"><a href="#slide-33-识别依赖沿反对角线的并行性与局限">Slide 33 · 识别依赖：沿反对角线的并行性与局限</a></li><li class="toc-h3"><a href="#slide-34-换个思路通过重构算法简化并行化">Slide 34 · 换个思路：通过重构算法简化并行化</a></li><li class="toc-h3"><a href="#slide-35-新方法基于红黑着色重排网格更新顺序">Slide 35 · 新方法：基于红黑着色重排网格更新顺序</a></li><li class="toc-h3"><a href="#slide-36-工作分配方案对比分块分配-vs-交错分配">Slide 36 · 工作分配方案对比：分块分配 vs 交错分配</a></li><li class="toc-h3"><a href="#slide-37-审视红黑求解器的依赖关系与数据流">Slide 37 · 审视红黑求解器的依赖关系与数据流</a></li><li class="toc-h3"><a href="#slide-38-不同分配方案引发的通信量对比">Slide 38 · 不同分配方案引发的通信量对比</a></li><li class="toc-h2"><a href="#5-数据并行模型实现">5. 数据并行模型实现</a></li><li class="toc-h3"><a href="#slide-39-章节过渡求解器的数据并行表达">Slide 39 · 章节过渡：求解器的数据并行表达</a></li><li class="toc-h3"><a href="#slide-40-二维网格求解器的数据并行伪代码">Slide 40 · 二维网格求解器的数据并行伪代码</a></li><li class="toc-h2"><a href="#6-共享地址空间spmd模型实现与同步优化">6. 共享地址空间（SPMD）模型实现与同步优化</a></li><li class="toc-h3"><a href="#slide-41-章节过渡共享地址空间spmd-线程表达">Slide 41 · 章节过渡：共享地址空间（SPMD 线程）表达</a></li><li class="toc-h3"><a href="#slide-42-共享地址空间与-spmd-执行模型中的同步原语">Slide 42 · 共享地址空间与 SPMD 执行模型中的同步原语</a></li><li class="toc-h3"><a href="#slide-43-共享地址空间求解器spmd-初始版本伪代码">Slide 43 · 共享地址空间求解器（SPMD 初始版本伪代码）</a></li><li class="toc-h3"><a href="#slide-44-回顾为什么必须保证互斥">Slide 44 · 回顾：为什么必须保证互斥？</a></li><li class="toc-h3"><a href="#slide-45-保障原子性的三种常见机制">Slide 45 · 保障原子性的三种常见机制</a></li><li class="toc-h3"><a href="#slide-46-性能诊断spmd-初始版本存在什么性能隐患">Slide 46 · 性能诊断：SPMD 初始版本存在什么性能隐患？</a></li><li class="toc-h3"><a href="#slide-47-性能优化局部累加后再执行全局规约">Slide 47 · 性能优化：局部累加后再执行全局规约</a></li><li class="toc-h3"><a href="#slide-48-屏障同步原语barrier深度解析">Slide 48 · 屏障同步原语（Barrier）深度解析</a></li><li class="toc-h3"><a href="#slide-49-深入思考为什么循环体中需要三个屏障">Slide 49 · 深入思考：为什么循环体中需要三个屏障？</a></li><li class="toc-h3"><a href="#slide-50-同步优化共享地址空间求解器的单屏障版本">Slide 50 · 同步优化：共享地址空间求解器的单屏障版本</a></li><li class="toc-h3"><a href="#slide-51-进阶讨论更精细的依赖表达点对点同步">Slide 51 · 进阶讨论：更精细的依赖表达（点对点同步）</a></li><li class="toc-h3"><a href="#slide-52-小结两种编程模型下的求解器实现对比">Slide 52 · 小结：两种编程模型下的求解器实现对比</a></li><li class="toc-h2"><a href="#7-消息传递模型实现与通信机制">7. 消息传递模型实现与通信机制</a></li><li class="toc-h3"><a href="#slide-53-章节过渡求解器的消息传递表达">Slide 53 · 章节过渡：求解器的消息传递表达</a></li><li class="toc-h3"><a href="#slide-54-消息传递架构下的并行网格求解器构想">Slide 54 · 消息传递架构下的并行网格求解器构想</a></li><li class="toc-h3"><a href="#slide-55-消息传递模型独立私有地址空间的数据划分">Slide 55 · 消息传递模型：独立私有地址空间的数据划分</a></li><li class="toc-h3"><a href="#slide-56-数据复制与幽灵单元ghost-cells">Slide 56 · 数据复制与幽灵单元（Ghost Cells）</a></li><li class="toc-h3"><a href="#slide-57-消息传递版网格求解器完整伪代码">Slide 57 · 消息传递版网格求解器完整伪代码</a></li><li class="toc-h3"><a href="#slide-58-消息传递示例的工程要点与高层原语">Slide 58 · 消息传递示例的工程要点与高层原语</a></li><li class="toc-h3"><a href="#slide-59-同步阻塞发送与接收语义">Slide 59 · 同步（阻塞）发送与接收语义</a></li><li class="toc-h3"><a href="#slide-60-思考题同步收发为何会导致严重问题如何修复">Slide 60 · 思考题：同步收发为何会导致严重问题？如何修复？</a></li><li class="toc-h3"><a href="#slide-61-修复死锁后的消息传递求解器奇偶配对通信">Slide 61 · 修复死锁后的消息传递求解器（奇偶配对通信）</a></li><li class="toc-h3"><a href="#slide-62-非阻塞异步发送与接收non-blocking-asynchronous-sendrecv">Slide 62 · 非阻塞异步发送与接收（Non-blocking Asynchronous Send/Recv）</a></li><li class="toc-h2"><a href="#8-总结">8. 总结</a></li><li class="toc-h3"><a href="#slide-63-本讲总结">Slide 63 · 本讲总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
